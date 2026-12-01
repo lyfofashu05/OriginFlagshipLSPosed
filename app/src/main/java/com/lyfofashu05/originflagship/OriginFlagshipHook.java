@@ -3,9 +3,15 @@ package com.lyfofashu05.originflagship;
 import android.app.ActivityManager;
 import android.app.Application;
 import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.provider.Settings;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ImageView;
 
 import java.lang.reflect.Method;
 import java.util.Collections;
@@ -187,6 +193,44 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
         } catch (Throwable ignored) {}
     }
 
+    private static void makeMusicCardGlassy(View root, ClassLoader cl) {
+        if (root == null) return;
+        float radiusPx = 62f;
+        try {
+            stripDarkContainerBg(root, 0);
+
+            GradientDrawable glassBg = new GradientDrawable();
+            glassBg.setColor(0x28FFFFFF);
+            glassBg.setCornerRadius(radiusPx);
+            glassBg.setStroke(2, 0x33FFFFFF);
+            root.setBackground(glassBg);
+
+            Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
+            if (vBlurUtils != null) {
+                XposedHelpers.callStaticMethod(vBlurUtils, "setBlurEffect", root, 1);
+                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialAlpha", root, 0.22f);
+                XposedHelpers.callStaticMethod(vBlurUtils, "setBlurCornerRadius", root, radiusPx);
+                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialG2Style", root, true);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void stripDarkContainerBg(View v, int depth) {
+        if (v == null || depth > 5) return;
+        if (depth > 0 && v instanceof ViewGroup) {
+            Drawable bg = v.getBackground();
+            if (bg instanceof ColorDrawable || bg instanceof GradientDrawable) {
+                v.setBackground(null);
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                stripDarkContainerBg(vg.getChildAt(i), depth + 1);
+            }
+        }
+    }
+
     private static void patchClassLoader(final ClassLoader cl, final String source) {
         if (cl == null) return;
         synchronized (PATCHED_CLS) {
@@ -209,13 +253,12 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             try { XposedHelpers.setStaticObjectField(cls, "PRODUCT_SERIES", "X"); fieldCount++; } catch (Throwable ignored) {}
         }
 
-        // 1. FORCE SOLID WHITE FILL ON BOTH VOLUME & BRIGHTNESS SLIDERS (VivoQsSeekBar.mProgressView)
+        // 1. Solid white progress fill on VivoQsSeekBar
         Class<?> qsSeekBar = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsSeekBar", cl
         );
         if (qsSeekBar != null) {
-            String[] sbHooks = {"addChildrenView", "updateColor", "updateBg", "updateProgress", "onAttachedToWindow"};
-            for (String mName : sbHooks) {
+            for (String mName : new String[]{"addChildrenView", "updateColor", "updateBg", "updateProgress", "onAttachedToWindow"}) {
                 try {
                     XposedBridge.hookAllMethods(qsSeekBar, mName, new XC_MethodHook() {
                         @Override
@@ -228,7 +271,96 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             }
         }
 
-        // 2. SystemPropertiesFacade
+        // 2. Notification Shade Media Card -> IlluminationDrawable
+        Class<?> illumDrawable = XposedHelpers.findClassIfExists(
+                "com.android.systemui.media.controls.ui.drawable.IlluminationDrawable", cl
+        );
+        if (illumDrawable != null) {
+            try {
+                XposedBridge.hookAllMethods(illumDrawable, "draw", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            int bg = XposedHelpers.getIntField(param.thisObject, "backgroundColor");
+                            int glassBg = Color.argb(44, Color.red(bg), Color.green(bg), Color.blue(bg));
+                            XposedHelpers.setIntField(param.thisObject, "backgroundColor", glassBg);
+                            Object paintObj = XposedHelpers.getObjectField(param.thisObject, "paint");
+                            if (paintObj instanceof Paint) ((Paint) paintObj).setColor(glassBg);
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                XposedBridge.hookAllMethods(illumDrawable, "setBackgroundColor", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer) {
+                            int orig = (Integer) param.args[0];
+                            param.args[0] = Color.argb(44, Color.red(orig), Color.green(orig), Color.blue(orig));
+                        }
+                    }
+                });
+                hookCount += 2;
+            } catch (Throwable ignored) {}
+        }
+
+        // 3. 2x2 QS Music Card (VivoQsMixMusicContainer + ControlCenterMediaPlayerView)
+        Class<?> mixMusicContainer = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.systemui.vivoqscenter.view.VivoQsMixMusicContainer", cl
+        );
+        if (mixMusicContainer != null) {
+            try {
+                XposedBridge.hookAllMethods(mixMusicContainer, "onAttachedToWindow", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof View) {
+                            final View v = (View) param.thisObject;
+                            v.post(() -> makeMusicCardGlassy(v, cl));
+                            v.postDelayed(() -> makeMusicCardGlassy(v, cl), 350);
+                        }
+                    }
+                });
+                hookCount++;
+            } catch (Throwable ignored) {}
+        }
+
+        Class<?> ccMediaView = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.systemui.qs.music.ControlCenterMediaPlayerView", cl
+        );
+        if (ccMediaView != null) {
+            for (String mh : new String[]{"initView", "onFinishInflate", "updateThemeColor", "updateBgShape", "primaryColorChange", "notPlayStyle"}) {
+                try {
+                    XposedBridge.hookAllMethods(ccMediaView, mh, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (param.thisObject instanceof View) {
+                                makeMusicCardGlassy((View) param.thisObject, cl);
+                                try {
+                                    Object bgObj = XposedHelpers.getObjectField(param.thisObject, "bg");
+                                    if (bgObj instanceof ImageView) {
+                                        ImageView bgView = (ImageView) bgObj;
+                                        GradientDrawable pill = new GradientDrawable();
+                                        pill.setColor(0x28FFFFFF);
+                                        pill.setCornerRadius(62f);
+                                        pill.setStroke(2, 0x33FFFFFF);
+                                        bgView.setImageDrawable(pill);
+                                        bgView.setBackground(null);
+                                        bgView.setImageTintList(null);
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                        }
+                    });
+                    hookCount++;
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        Class<?> musicBlurCtrl = XposedHelpers.findClassIfExists("com.vivo.blur.VivoMixMusicBlurController", cl);
+        if (musicBlurCtrl != null) {
+            hookCount += hookBooleanMethod(musicBlurCtrl, "supportMaterialBlur", true);
+            hookCount += hookBooleanMethod(musicBlurCtrl, "isBlurNotifDownshift", false);
+        }
+
+        // 4. SystemPropertiesFacade & Core Blur Gates
         Class<?> pluginFacade = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", cl
         );
@@ -252,7 +384,6 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             hookCount += hookIntMethod(pluginFacade, "getPerformanceLevel", 1);
         }
 
-        // 3. Control Center Material Gate
         Class<?> qsCenterWin = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.systemui.vivoqscenter.QSCenterWindowView", cl
         );
@@ -263,7 +394,6 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
         );
         if (superQsPanel != null) hookCount += hookBooleanMethod(superQsPanel, "isShowGradientBlur", true);
 
-        // 4. Core Blur Gates
         Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
         if (vBlurUtils != null) {
             hookCount += hookBooleanMethod(vBlurUtils, "isOriginUiSupportBlur", true);
