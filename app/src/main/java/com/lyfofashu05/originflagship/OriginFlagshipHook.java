@@ -3,14 +3,10 @@ package com.lyfofashu05.originflagship;
 import android.app.ActivityManager;
 import android.app.Application;
 import android.content.Context;
-import android.graphics.Color;
-import android.graphics.drawable.Drawable;
-import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.provider.Settings;
 import android.view.View;
-import android.widget.ProgressBar;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.Set;
@@ -165,36 +161,29 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
         } catch (Throwable ignored) {}
     }
 
-    private static boolean isSliderObject(Object helper) {
-        if (helper == null) return false;
+    private static void forceSolidWhiteProgressView(Object seekBar) {
+        if (seekBar == null) return;
         try {
-            for (Field f : helper.getClass().getDeclaredFields()) {
-                if (View.class.isAssignableFrom(f.getType())) {
-                    f.setAccessible(true);
-                    Object v = f.get(helper);
-                    if (v != null) {
-                        String name = v.getClass().getName().toLowerCase();
-                        if (name.contains("seekbar") || name.contains("slider") || name.contains("brightness") || name.contains("volume")) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
+            Object progObj = XposedHelpers.getObjectField(seekBar, "mProgressView");
+            if (!(progObj instanceof View)) return;
+            View progView = (View) progObj;
 
-    private static void ensureSolidProgressFill(Object obj) {
-        if (!(obj instanceof ProgressBar)) return;
-        try {
-            Drawable d = ((ProgressBar) obj).getProgressDrawable();
-            if (d instanceof LayerDrawable) {
-                Drawable prog = ((LayerDrawable) d).findDrawableByLayerId(android.R.id.progress);
-                if (prog != null) {
-                    prog.mutate().setAlpha(255);
-                    prog.setTint(0xEBFFFFFF);
-                }
-            }
+            try {
+                XposedHelpers.callMethod(progView, "clearBlurBg");
+            } catch (Throwable ignored) {}
+
+            float radius = 48f;
+            try {
+                int r = XposedHelpers.getIntField(seekBar, "mRealRadius");
+                if (r > 0) radius = r;
+            } catch (Throwable ignored) {}
+
+            GradientDrawable fill = new GradientDrawable();
+            fill.setColor(0xEBFFFFFF);
+            fill.setCornerRadius(radius);
+            progView.setBackground(fill);
+            progView.setAlpha(1.0f);
+            progView.setVisibility(View.VISIBLE);
         } catch (Throwable ignored) {}
     }
 
@@ -220,47 +209,18 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             try { XposedHelpers.setStaticObjectField(cls, "PRODUCT_SERIES", "X"); fieldCount++; } catch (Throwable ignored) {}
         }
 
-        // 1. RESTORE SOLID WHITE VOLUME & BRIGHTNESS SLIDER FILL
-        String[] sliderClasses = {
-                "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsSeekBar",
-                "com.vivo.systemuiplugin.systemui.volume.VivoVolumeSeekbar",
-                "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsBrightnessMirrorSeekBar"
-        };
-        for (String sClsName : sliderClasses) {
-            Class<?> sCls = XposedHelpers.findClassIfExists(sClsName, cl);
-            if (sCls == null) continue;
-            try {
-                XposedBridge.hookAllMethods(sCls, "onAttachedToWindow", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        ensureSolidProgressFill(param.thisObject);
-                    }
-                });
-                XposedBridge.hookAllMethods(sCls, "setProgress", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        ensureSolidProgressFill(param.thisObject);
-                    }
-                });
-                hookCount += 2;
-            } catch (Throwable ignored) {}
-        }
-
-        // Exempt slider/seekbar views from VivoEffectHelper.supportBlur so OriginOS uses stock white fill
-        Class<?> effectHelper = XposedHelpers.findClassIfExists(
-                "com.vivo.systemuiplugin.systemui.qs.utils.VivoEffectHelper", cl
+        // 1. FORCE SOLID WHITE FILL ON BOTH VOLUME & BRIGHTNESS SLIDERS (VivoQsSeekBar.mProgressView)
+        Class<?> qsSeekBar = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsSeekBar", cl
         );
-        if (effectHelper != null) {
-            for (String mName : new String[]{"supportBlur", "supportBlurIgnoreFlag"}) {
+        if (qsSeekBar != null) {
+            String[] sbHooks = {"addChildrenView", "updateColor", "updateBg", "updateProgress", "onAttachedToWindow"};
+            for (String mName : sbHooks) {
                 try {
-                    XposedBridge.hookAllMethods(effectHelper, mName, new XC_MethodHook() {
+                    XposedBridge.hookAllMethods(qsSeekBar, mName, new XC_MethodHook() {
                         @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (isSliderObject(param.thisObject)) {
-                                param.setResult(false);
-                            } else {
-                                param.setResult(true);
-                            }
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            forceSolidWhiteProgressView(param.thisObject);
                         }
                     });
                     hookCount++;
@@ -303,7 +263,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
         );
         if (superQsPanel != null) hookCount += hookBooleanMethod(superQsPanel, "isShowGradientBlur", true);
 
-        // 4. Core Blur Gates (for QS tiles, Notification cards & Lockscreen)
+        // 4. Core Blur Gates
         Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
         if (vBlurUtils != null) {
             hookCount += hookBooleanMethod(vBlurUtils, "isOriginUiSupportBlur", true);
@@ -315,6 +275,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
         }
 
         String[] effectViewClasses = {
+                "com.vivo.systemuiplugin.systemui.qs.utils.VivoEffectHelper",
                 "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectConstraintLayout",
                 "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectFrameLayout",
                 "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectImageView",
