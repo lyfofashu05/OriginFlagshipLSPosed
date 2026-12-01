@@ -1,0 +1,1 @@
+-keep class com.lyfofashu05.originflagship.** { *; }

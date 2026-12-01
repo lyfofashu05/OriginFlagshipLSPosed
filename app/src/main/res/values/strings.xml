@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">OriginFlagship Hook</string>
+    <string name="xposed_desc">Unlock OriginOS 6 blur and flagship UI flags safely</string>
+</resources>
