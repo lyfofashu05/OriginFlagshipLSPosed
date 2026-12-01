@@ -3,11 +3,14 @@ package com.lyfofashu05.originflagship;
 import android.app.ActivityManager;
 import android.app.Application;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.provider.Settings;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.ImageView;
 
 import java.lang.reflect.Field;
@@ -214,7 +217,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             } catch (Throwable ignored) {}
         }
 
-        // 1. All SystemPropertiesFacade & PluginPropertiesFacade flagship gates
+        // 1. Flagship SystemPropertiesFacade & PluginPropertiesFacade gates
         Class<?> pluginFacade = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", cl
         );
@@ -257,62 +260,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             hookCount += hookIntMethod(pluginFacade, "getPerformanceLevel", 1);
         }
 
-        Class<?> keyguardProps = XposedHelpers.findClassIfExists(
-                "com.vivo.systemuiplugin.keyguard.util.PluginPropertiesFacade", cl
-        );
-        if (keyguardProps != null) {
-            hookCount += hookBooleanMethod(keyguardProps, "isWaveEffectSupported", true);
-            hookCount += hookBooleanMethod(keyguardProps, "supportFlashChargeEffect", true);
-            hookCount += hookBooleanMethod(keyguardProps, "isSupportNightMode", true);
-            hookCount += hookBooleanMethod(keyguardProps, "isGridReduceProject", false);
-            hookCount += hookBooleanMethod(keyguardProps, "isOptimizeFor4G", false);
-        }
-
-        // 2. VBaseSeekbar & VSeekbarColorEffect -> Keep active slider fill CRISP SOLID WHITE, enable material glass track
-        Class<?> vBaseSeekbar = XposedHelpers.findClassIfExists(
-                "com.originui.widget.vgearseekbar.VBaseSeekbar", cl
-        );
-        if (vBaseSeekbar != null) {
-            String[] sbInitHooks = {"initVSeekbar", "updatePaintColor", "setColorFromSystem", "setSeekbarSystemColorByDayModeRom14", "setSeekbarSystemColorNightModeRom14"};
-            for (String sbh : sbInitHooks) {
-                try {
-                    XposedBridge.hookAllMethods(vBaseSeekbar, sbh, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            try {
-                                XposedHelpers.setIntField(param.thisObject, "mProgressColor", 0xF2FFFFFF);
-                                XposedHelpers.setIntField(param.thisObject, "mUserProgressColor", 0xF2FFFFFF);
-                                XposedHelpers.setIntField(param.thisObject, "mProgressBgColor", 0x2EFFFFFF);
-                            } catch (Throwable ignored) {}
-                        }
-                    });
-                    hookCount++;
-                } catch (Throwable ignored) {}
-            }
-        }
-
-        Class<?> seekbarEffect = XposedHelpers.findClassIfExists(
-                "com.originui.widget.vgearseekbar.VSeekbarColorEffect", cl
-        );
-        if (seekbarEffect != null) {
-            hookCount += hookBooleanMethod(seekbarEffect, "isSupportShowEffectColor", true);
-            hookCount += hookBooleanMethod(seekbarEffect, "isSupportShowThumbMaterial", true);
-            try {
-                XposedBridge.hookAllMethods(seekbarEffect, "initColorEffect", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        try {
-                            XposedHelpers.setBooleanField(param.thisObject, "isSupportSetMaterial", true);
-                            XposedHelpers.setBooleanField(param.thisObject, "isSupportVibrancy", true);
-                            XposedHelpers.setBooleanField(param.thisObject, "isShowEffectColor", true);
-                        } catch (Throwable ignored) {}
-                    }
-                });
-                hookCount++;
-            } catch (Throwable ignored) {}
-        }
-
-        // 3. QS Music Card (ControlCenterMediaPlayerView & Controller) -> Glassy in both playing & not-playing states
+        // 2. DEDICATED QS MUSIC CARD FROSTED GLASS ENGINE (Playing + Not Playing states)
         Class<?> qsPkgUtils = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.systemui.qs.utils.QsPackageUtils", cl
         );
@@ -340,11 +288,37 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         if (param.thisObject instanceof View) {
-                            ((View) param.thisObject).setAlpha(0.30f);
+                            ((View) param.thisObject).setAlpha(0.28f);
                         }
                     }
                 });
                 hookCount++;
+            } catch (Throwable ignored) {}
+        }
+
+        Class<?> coverShadow = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.systemui.qs.music.CoverShadowView", cl
+        );
+        if (coverShadow != null) {
+            try {
+                XposedBridge.hookAllMethods(coverShadow, "setDarkShadow", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Boolean) {
+                            param.args[0] = false;
+                        }
+                    }
+                });
+                XposedBridge.hookAllMethods(coverShadow, "updateShadowView", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            XposedHelpers.setFloatField(param.thisObject, "mDarkShadowAlpha", 0.0f);
+                            XposedHelpers.setFloatField(param.thisObject, "mLightShadowAlpha", 0.12f);
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                hookCount += 2;
             } catch (Throwable ignored) {}
         }
 
@@ -353,15 +327,15 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
         );
         if (ccMediaView != null) {
             String[] mediaHooks = {
-                    "updateThemeColor", "updateBgShape", "primaryColorChange",
-                    "notPlayStyle", "onFinishInflate", "onMusicStateChange", "updateResource"
+                    "initView", "onFinishInflate", "updateThemeColor", "updateBgShape",
+                    "primaryColorChange", "notPlayStyle", "onMusicStateChange", "updateResource"
             };
             for (String mh : mediaHooks) {
                 try {
                     XposedBridge.hookAllMethods(ccMediaView, mh, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            applyGlassyMusicCard(param.thisObject);
+                            applyGlassyQsMusicCard(param.thisObject, cl);
                         }
                     });
                     hookCount++;
@@ -372,15 +346,17 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer) {
-                            param.args[0] = makeTranslucent((Integer) param.args[0], 0x34);
+                            param.args[0] = 0x26FFFFFF;
                         }
                     }
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        applyGlassyMusicCard(param.thisObject);
+                        applyGlassyQsMusicCard(param.thisObject, cl);
                     }
                 });
-                hookCount++;
+                XposedBridge.hookAllMethods(ccMediaView, "getBackgroundColor",
+                        XC_MethodReplacement.returnConstant(0x26FFFFFF));
+                hookCount += 2;
             } catch (Throwable ignored) {}
         }
 
@@ -388,17 +364,21 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                 "com.vivo.systemuiplugin.systemui.qs.music.ControlCenterMediaPlayerController", cl
         );
         if (ccMediaCtrl != null) {
-            String[] ctrlHooks = {"bgColorAnim", "playColorChange", "updateNotPlayState", "updatePlayingState"};
+            String[] ctrlHooks = {"init", "bgColorAnim", "playColorChange", "updateNotPlayState", "updatePlayingState"};
             for (String ch : ctrlHooks) {
                 try {
                     XposedBridge.hookAllMethods(ccMediaCtrl, ch, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             try {
+                                XposedHelpers.setIntField(param.thisObject, "bgColorTo", 0x26FFFFFF);
                                 Object cd = XposedHelpers.getObjectField(param.thisObject, "colorDrawable");
                                 if (cd instanceof ColorDrawable) {
-                                    int c = ((ColorDrawable) cd).getColor();
-                                    ((ColorDrawable) cd).setColor(makeTranslucent(c, 0x34));
+                                    ((ColorDrawable) cd).setColor(0x26FFFFFF);
+                                }
+                                Object mView = XposedHelpers.getObjectField(param.thisObject, "mView");
+                                if (mView != null) {
+                                    applyGlassyQsMusicCard(mView, cl);
                                 }
                             } catch (Throwable ignored) {}
                         }
@@ -415,7 +395,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             hookCount += hookBooleanMethod(musicStyleData, "getIsCoverCard", false);
         }
 
-        // Notification Shade Media Player (AOSP / Vivo MediaControlPanel)
+        // 3. DEDICATED NOTIFICATION SHADE MEDIA PLAYER FROSTED GLASS ENGINE
         String[] notifMediaClasses = {
                 "com.android.systemui.media.controls.ui.controller.MediaControlPanel",
                 "com.android.systemui.media.MediaControlPanel",
@@ -424,18 +404,49 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
         for (String nmClsName : notifMediaClasses) {
             Class<?> nmCls = XposedHelpers.findClassIfExists(nmClsName, cl);
             if (nmCls == null) continue;
+            String[] bindHooks = {"bindPlayer", "attachPlayer", "updateBackground", "updateColors"};
+            for (String bh : bindHooks) {
+                try {
+                    XposedBridge.hookAllMethods(nmCls, bh, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            applyGlassyNotificationMedia(param.thisObject, cl);
+                        }
+                    });
+                    hookCount++;
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        // Also intercept VivoNotificationMediaManager / MediaViewHolder if present
+        String[] mediaHolderClasses = {
+                "com.android.systemui.media.controls.ui.view.MediaViewHolder",
+                "com.android.systemui.media.MediaViewHolder"
+        };
+        for (String mhClsName : mediaHolderClasses) {
+            Class<?> mhCls = XposedHelpers.findClassIfExists(mhClsName, cl);
+            if (mhCls == null) continue;
             try {
-                XposedBridge.hookAllMethods(nmCls, "bindPlayer", new XC_MethodHook() {
+                XposedBridge.hookAllConstructors(mhCls, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        makeMediaPlayerViewGlassy(param.thisObject);
+                        applyGlassyHolderView(param.thisObject, cl);
                     }
                 });
                 hookCount++;
             } catch (Throwable ignored) {}
         }
 
-        // 4. QS Big Cards (VivoSuperQSTileViewImpl) -> Frosted glass cards
+        // 4. Keep VBaseSeekbar slider fill 100% stock & enable material blur
+        Class<?> seekbarEffect = XposedHelpers.findClassIfExists(
+                "com.originui.widget.vgearseekbar.VSeekbarColorEffect", cl
+        );
+        if (seekbarEffect != null) {
+            hookCount += hookBooleanMethod(seekbarEffect, "isSupportShowEffectColor", true);
+            hookCount += hookBooleanMethod(seekbarEffect, "isSupportShowThumbMaterial", true);
+        }
+
+        // 5. QS Big Cards & 3-Layer Material Presets
         Class<?> superTileView = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.systemui.qs.tileimpl.VivoSuperQSTileViewImpl", cl
         );
@@ -459,7 +470,6 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             } catch (Throwable ignored) {}
         }
 
-        // 5. Clamp all ThreeLayerMaterialParams factory presets
         Class<?> materialParamsKt = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.systemui.qs.ui.VivoThreeLayerMaterialParamsKt", cl
         );
@@ -488,59 +498,6 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         clampMasks(param.getResult());
-                    }
-                });
-                hookCount++;
-            } catch (Throwable ignored) {}
-        }
-
-        Class<?> quickSettingsUtils = XposedHelpers.findClassIfExists(
-                "com.vivo.systemuiplugin.systemui.qs.utils.QuickSettingsUtils", cl
-        );
-        if (quickSettingsUtils != null) {
-            hookCount += hookBooleanMethod(quickSettingsUtils, "isSupportPerformanceTile", true);
-        }
-
-        // 6. SuperX Notification & Atom Island Big Cards
-        Class<?> superXUtils = XposedHelpers.findClassIfExists(
-                "com.vivo.notification.template.v2.SuperXUtils", cl
-        );
-        if (superXUtils != null) {
-            hookCount += hookBooleanMethod(superXUtils, "canShowAtomIslandBigCard", true);
-        }
-
-        // 7. Lockscreen Clock Liquid Glass & Surface-Adaptive Vibrancy
-        Class<?> clockCompanion = XposedHelpers.findClassIfExists(
-                "com.vivo.systemuiplugin.keyguard.time.material.entity.ClockMaterial$Companion", cl
-        );
-        if (clockCompanion != null) {
-            hookCount += hookBooleanMethod(clockCompanion, "isGlassSupported", true);
-            hookCount += hookBooleanMethod(clockCompanion, "isBlurSupported", true);
-            hookCount += hookBooleanMethod(clockCompanion, "initGlassSupported", true);
-        }
-
-        String[] vibrancyUtils = {
-                "com.vivo.systemlighteffect.utils.AmbientLightUtils",
-                "com.vivo.systemlighteffect.utils.DebugUtils"
-        };
-        for (String vName : vibrancyUtils) {
-            Class<?> vCls = XposedHelpers.findClassIfExists(vName, cl);
-            if (vCls == null) continue;
-            hookCount += hookBooleanMethod(vCls, "isSupportVibrancy", true);
-            hookCount += hookBooleanMethod(vCls, "isSupportOuterGrowLightVibrancy", true);
-        }
-
-        Class<?> ambientParam = XposedHelpers.findClassIfExists(
-                "com.vivo.systemuiplugin.systemui.qs.utils.AmbientLightParam", cl
-        );
-        if (ambientParam != null) {
-            try {
-                XposedBridge.hookAllMethods(ambientParam, "setDisableVibrancy", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Boolean) {
-                            param.args[0] = false;
-                        }
                     }
                 });
                 hookCount++;
@@ -656,51 +613,86 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
         return "";
     }
 
-    private static void applyGlassyMusicCard(Object playerView) {
+    private static void applyGlassyQsMusicCard(Object playerView, ClassLoader cl) {
         if (!(playerView instanceof View)) return;
         View root = (View) playerView;
         try {
-            if (root.getBackground() != null) {
-                root.getBackground().mutate().setAlpha(52);
-            }
+            XposedHelpers.setIntField(playerView, "bgColor", 0x26FFFFFF);
+            XposedHelpers.setIntField(playerView, "bgColorTo", 0x26FFFFFF);
+        } catch (Throwable ignored) {}
+
+        try {
             Object cd = XposedHelpers.getObjectField(playerView, "colorDrawable");
             if (cd instanceof ColorDrawable) {
-                int c = ((ColorDrawable) cd).getColor();
-                ((ColorDrawable) cd).setColor(makeTranslucent(c, 0x34));
+                ((ColorDrawable) cd).setColor(0x26FFFFFF);
             }
+        } catch (Throwable ignored) {}
+
+        try {
             Object bgObj = XposedHelpers.getObjectField(playerView, "bg");
             if (bgObj instanceof ImageView) {
                 ImageView bgView = (ImageView) bgObj;
                 Drawable d = bgView.getDrawable();
-                if (d != null) d.mutate().setAlpha(52);
+                if (d instanceof ColorDrawable) {
+                    ((ColorDrawable) d).setColor(0x26FFFFFF);
+                } else if (d != null) {
+                    d.mutate().setAlpha(42);
+                }
                 Drawable bd = bgView.getBackground();
-                if (bd != null) bd.mutate().setAlpha(52);
-                bgView.setAlpha(0.32f);
+                if (bd != null) {
+                    bd.mutate().setAlpha(42);
+                }
+                bgView.setImageTintList(ColorStateList.valueOf(0x26FFFFFF));
+                bgView.setBackgroundTintList(ColorStateList.valueOf(0x26FFFFFF));
+                attachNativeBlurToView(bgView, cl);
             }
+        } catch (Throwable ignored) {}
+
+        try {
+            if (root.getBackground() != null) {
+                root.getBackground().mutate().setAlpha(42);
+            }
+            root.setBackgroundTintList(ColorStateList.valueOf(0x26FFFFFF));
+            attachNativeBlurToView(root, cl);
         } catch (Throwable ignored) {}
     }
 
-    private static void makeMediaPlayerViewGlassy(Object controller) {
+    private static void applyGlassyNotificationMedia(Object controller, ClassLoader cl) {
         if (controller == null) return;
         try {
             Object holder = XposedHelpers.getObjectField(controller, "mMediaViewHolder");
-            if (holder == null) return;
-            Object player = XposedHelpers.getObjectField(holder, "player");
-            if (player instanceof View) {
-                View v = (View) player;
-                if (v.getBackground() != null) {
-                    v.getBackground().mutate().setAlpha(58);
-                }
+            if (holder != null) {
+                applyGlassyHolderView(holder, cl);
             }
         } catch (Throwable ignored) {}
     }
 
-    private static int makeTranslucent(int color, int maxAlpha) {
-        int a = Color.alpha(color);
-        if (a > maxAlpha) {
-            return Color.argb(maxAlpha, Color.red(color), Color.green(color), Color.blue(color));
-        }
-        return color;
+    private static void applyGlassyHolderView(Object holder, ClassLoader cl) {
+        if (holder == null) return;
+        try {
+            Object player = XposedHelpers.getObjectField(holder, "player");
+            if (player instanceof View) {
+                View v = (View) player;
+                v.setBackgroundTintList(ColorStateList.valueOf(0x2EFFFFFF));
+                if (v.getBackground() != null) {
+                    v.getBackground().mutate().setAlpha(55);
+                }
+                attachNativeBlurToView(v, cl);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void attachNativeBlurToView(View target, ClassLoader cl) {
+        if (target == null || cl == null) return;
+        try {
+            Class<?> delegator = XposedHelpers.findClassIfExists("com.vivo.blur.VivoMaterialBlurDelegator", cl);
+            if (delegator != null) {
+                XposedHelpers.callStaticMethod(delegator, "setMaterial", target, 1);
+                XposedHelpers.callStaticMethod(delegator, "setMaterialAlpha", target, 0.25f);
+                XposedHelpers.callStaticMethod(delegator, "setMaterialForce", target, true);
+                XposedHelpers.callStaticMethod(delegator, "enableMaterialG2Style", target, true);
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static void clampMasks(Object obj) {
