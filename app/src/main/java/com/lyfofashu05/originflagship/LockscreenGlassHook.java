@@ -1,11 +1,13 @@
 package com.lyfofashu05.originflagship;
 
+import android.app.KeyguardManager;
 import android.content.Context;
 import android.view.View;
 import android.widget.TextView;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -33,6 +35,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
 
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.newSetFromMap(new WeakHashMap<ClassLoader, Boolean>());
+    private static final Map<Object, Boolean> TRACKED_GLASS_BLUR_RENDERS =
+            Collections.synchronizedMap(new WeakHashMap<Object, Boolean>());
     private static final Map<Object, Boolean> TRACKED_GLASS_SHADERS =
             Collections.synchronizedMap(new WeakHashMap<Object, Boolean>());
     private static final Map<View, Runnable> PENDING_GLASS_CLEARS =
@@ -58,6 +62,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
     private static volatile boolean sFrameworkHooked = false;
     private static volatile boolean sIsThemeEditorProcess = false;
     private static volatile boolean sLoggedFirstGlassCall = false;
+    private static volatile Context sAppContext = null;
 
     private static volatile boolean sOrigSpaceCaptured = false;
     private static volatile Object sOrigSupportSpace = Boolean.FALSE;
@@ -67,6 +72,18 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         if (sIsThemeEditorProcess) return true;
         Integer d = KEYGUARD_SPACE_DEPTH.get();
         return d != null && d > 0;
+    }
+
+    private static boolean isKeyguardLockedNow() {
+        if (sIsThemeEditorProcess) return true;
+        Context ctx = sAppContext;
+        if (ctx == null) return true;
+        try {
+            KeyguardManager km = (KeyguardManager) ctx.getSystemService(Context.KEYGUARD_SERVICE);
+            return km == null || km.isKeyguardLocked();
+        } catch (Throwable ignored) {
+            return true;
+        }
     }
 
     private static void captureOriginalSpaceSettings(Class<?> blurSettings) {
@@ -79,10 +96,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         }
     }
 
-    /**
-     * Enables ONLY the Liquid Glass AGSL pipeline (SpaceSystem v2 stays stock globally
-     * so QS panel rendering is untouched).
-     */
     private static void enableLiquidGlassShaderOnly(ClassLoader cl) {
         try {
             Class<?> blurSettings = XposedHelpers.findClassIfExists("android.view.blur.BlurRenderSettings", cl);
@@ -105,10 +118,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {}
     }
 
-    /**
-     * Temporarily exposes SpaceSystem v2 ONLY while executing inside keyguard clock/widget
-     * material code, then immediately restores stock values before returning.
-     */
     private static void enterKeyguardSpaceScope(ClassLoader cl) {
         Integer cur = KEYGUARD_SPACE_DEPTH.get();
         int next = (cur == null ? 0 : cur) + 1;
@@ -160,44 +169,10 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         return false;
     }
 
-    private static void cancelPending(Map<View, Runnable> map, View v) {
-        if (v == null) return;
-        Runnable old = map.remove(v);
-        if (old != null) v.removeCallbacks(old);
-    }
-
-    private static void scheduleDeferred(
-            final Map<View, Runnable> map,
-            final View v,
-            final XC_MethodHook.MethodHookParam param,
-            final ClassLoader cl
-    ) {
-        cancelPending(map, v);
-        final Object target = param.thisObject;
-        final Object[] argsCopy = (param.args != null) ? param.args.clone() : new Object[0];
-        Runnable task = new Runnable() {
-            @Override
-            public void run() {
-                map.remove(v);
-                IN_DEFERRED_CLEAR.set(Boolean.TRUE);
-                enterKeyguardSpaceScope(cl);
-                try {
-                    XposedBridge.invokeOriginalMethod(param.method, target, argsCopy);
-                } catch (Throwable ignored) {
-                } finally {
-                    exitKeyguardSpaceScope(cl);
-                    IN_DEFERRED_CLEAR.set(Boolean.FALSE);
-                }
-            }
-        };
-        map.put(v, task);
-        v.postDelayed(task, SCREEN_OFF_DEFER_MS);
-    }
-
     private static boolean isBlockedNonLockscreenView(Object viewObj) {
         if (!(viewObj instanceof View)) return false;
         Object cur = viewObj;
-        for (int depth = 0; depth < 10 && cur instanceof View; depth++) {
+        for (int depth = 0; depth < 12 && cur instanceof View; depth++) {
             View v = (View) cur;
             String cn = v.getClass().getName().toLowerCase(Locale.ROOT);
             if (cn.contains(".qs.") || cn.contains("qscenter") || cn.contains("superqs")
@@ -285,20 +260,100 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         return false;
     }
 
-    private static boolean isDateElementConfig(Object cfg) {
-        if (cfg == null) return false;
+    private static Object findBlurRenderField(Object obj, int depth) {
+        if (obj == null || depth > 2) return null;
+        Class<?> c = obj.getClass();
+        while (c != null && c != Object.class) {
+            for (Field f : c.getDeclaredFields()) {
+                try {
+                    f.setAccessible(true);
+                    Object val = f.get(obj);
+                    if (val == null) continue;
+                    String vcn = val.getClass().getName();
+                    if ("android.view.blur.VivoBlurRender".equals(vcn)) {
+                        return val;
+                    }
+                    if (depth < 2) {
+                        String fn = f.getName().toLowerCase(Locale.ROOT);
+                        if (fn.contains("blur") || fn.contains("vivo") || fn.contains("rootimpl")) {
+                            Object nested = findBlurRenderField(val, depth + 1);
+                            if (nested != null) return nested;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+            c = c.getSuperclass();
+        }
+        return null;
+    }
+
+    private static void markLockscreenBlurRender(Object blurRender) {
+        if (blurRender == null) return;
+        if (TRACKED_GLASS_BLUR_RENDERS.put(blurRender, Boolean.TRUE) == null) {
+            XposedBridge.log("LockscreenGlassHook -> tracked lockscreen VivoBlurRender");
+        }
+        try { XposedHelpers.setIntField(blurRender, "mSpaceSystemVersion", 2); } catch (Throwable ignored) {}
+        try { XposedHelpers.setIntField(blurRender, "mSpaceSystemLevel", 1); } catch (Throwable ignored) {}
+    }
+
+    private static void trackBlurRenderFromView(View v) {
+        if (v == null || isBlockedNonLockscreenView(v)) return;
+        if (sAppContext == null) {
+            try { sAppContext = v.getContext().getApplicationContext(); } catch (Throwable ignored) {}
+        }
         try {
-            if (XposedHelpers.getBooleanField(cfg, "useDateShadow")) return true;
+            Object vri = XposedHelpers.callMethod(v, "getViewRootImpl");
+            if (vri == null) return;
+            try {
+                Object title = XposedHelpers.callMethod(vri, "getTitle");
+                if (title != null) {
+                    String t = String.valueOf(title).toLowerCase(Locale.ROOT);
+                    if (t.contains("qscenter") || t.contains("superqs") || t.contains("controlcenter")
+                            || t.contains("split") || t.contains("freeform")) {
+                        return;
+                    }
+                }
+            } catch (Throwable ignored) {}
+
+            Object blurRender = findBlurRenderField(vri, 0);
+            if (blurRender != null) {
+                markLockscreenBlurRender(blurRender);
+            }
         } catch (Throwable ignored) {}
-        try {
-            Object res = XposedHelpers.callMethod(cfg, "getUseDateShadow");
-            if (Boolean.TRUE.equals(res)) return true;
-        } catch (Throwable ignored) {}
-        try {
-            String s = String.valueOf(cfg).toLowerCase(Locale.ROOT);
-            if (s.contains("usedateshadow=true")) return true;
-        } catch (Throwable ignored) {}
-        return false;
+    }
+
+    private static void cancelPending(Map<View, Runnable> map, View v) {
+        if (v == null) return;
+        Runnable old = map.remove(v);
+        if (old != null) v.removeCallbacks(old);
+    }
+
+    private static void scheduleDeferred(
+            final Map<View, Runnable> map,
+            final View v,
+            final XC_MethodHook.MethodHookParam param,
+            final ClassLoader cl
+    ) {
+        cancelPending(map, v);
+        final Object target = param.thisObject;
+        final Object[] argsCopy = (param.args != null) ? param.args.clone() : new Object[0];
+        Runnable task = new Runnable() {
+            @Override
+            public void run() {
+                map.remove(v);
+                IN_DEFERRED_CLEAR.set(Boolean.TRUE);
+                enterKeyguardSpaceScope(cl);
+                try {
+                    XposedBridge.invokeOriginalMethod(param.method, target, argsCopy);
+                } catch (Throwable ignored) {
+                } finally {
+                    exitKeyguardSpaceScope(cl);
+                    IN_DEFERRED_CLEAR.set(Boolean.FALSE);
+                }
+            }
+        };
+        map.put(v, task);
+        v.postDelayed(task, SCREEN_OFF_DEFER_MS);
     }
 
     private static String loadLiquidGlassShaderFromVivoRes() {
@@ -331,48 +386,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private static void wrapAllClassMethodsInKeyguardSpaceScope(Class<?> cls, final ClassLoader cl) {
-        if (cls == null) return;
-        for (Method m : cls.getDeclaredMethods()) {
-            if (m.isSynthetic() || m.isBridge()) continue;
-            try {
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        enterKeyguardSpaceScope(cl);
-                    }
-
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        exitKeyguardSpaceScope(cl);
-                    }
-                });
-            } catch (Throwable ignored) {}
-        }
-    }
-
-    private static int hookMatchingBooleanSupportMethods(Class<?> cls) {
-        if (cls == null) return 0;
-        int count = 0;
-        try {
-            for (Method m : cls.getDeclaredMethods()) {
-                if (m.isSynthetic() || m.isBridge()) continue;
-                if (m.getReturnType() != boolean.class) continue;
-                String lower = m.getName().toLowerCase(Locale.ROOT);
-                if (lower.contains("glass") || lower.contains("vitrifi")
-                        || lower.contains("supportblur") || lower.contains("blursupport")
-                        || lower.contains("liquidfusion")) {
-                    if (lower.contains("not") || lower.contains("disable") || lower.contains("unsupport")) {
-                        continue;
-                    }
-                    XposedBridge.hookMethod(m, XC_MethodReplacement.returnConstant(true));
-                    count++;
-                }
-            }
-        } catch (Throwable ignored) {}
-        return count;
-    }
-
     private static void installLockscreenFrameworkHooks(final ClassLoader cl, final boolean isSystemUi) {
         if (sFrameworkHooked) return;
         sFrameworkHooked = true;
@@ -395,42 +408,115 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        // Concrete VivoBlurRender hooks (confirmed from vivo-framework.jar)
+        // Concrete VivoBlurRender: isolate SpaceSystem v2 strictly to tracked lockscreen VivoBlurRender
         try {
             Class<?> vivoBlurRender = XposedHelpers.findClassIfExists("android.view.blur.VivoBlurRender", cl);
             if (vivoBlurRender != null) {
                 XposedBridge.hookAllMethods(vivoBlurRender, "isSupportGlassEffect", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!isCallerFromBlockedNonLockscreenCode()) {
+                        if (sIsThemeEditorProcess
+                                || TRACKED_GLASS_BLUR_RENDERS.containsKey(param.thisObject)
+                                || !isCallerFromBlockedNonLockscreenCode()) {
                             param.setResult(true);
                         }
                     }
                 });
 
-                XC_MethodHook scopedTrue = new XC_MethodHook() {
+                // Whenever initLiquidGlassShader runs, keep SpaceSystem v2 active and track this VivoBlurRender
+                XposedBridge.hookAllMethods(vivoBlurRender, "initLiquidGlassShader", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isInKeyguardSpaceScope()) param.setResult(true);
+                        markLockscreenBlurRender(param.thisObject);
+                        enterKeyguardSpaceScope(cl);
+                        param.setObjectExtra(EXTRA_SCOPED, Boolean.TRUE);
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(param.getObjectExtra(EXTRA_SCOPED))) {
+                            exitKeyguardSpaceScope(cl);
+                        }
+                    }
+                });
+
+                XC_MethodHook trackedTrue = new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (isInKeyguardSpaceScope()
+                                || (TRACKED_GLASS_BLUR_RENDERS.containsKey(param.thisObject) && isKeyguardLockedNow())) {
+                            param.setResult(true);
+                        }
                     }
                 };
-                XC_MethodHook scopedV2 = new XC_MethodHook() {
+                XC_MethodHook trackedV2 = new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isInKeyguardSpaceScope()) param.setResult(2);
+                        if (isInKeyguardSpaceScope()
+                                || (TRACKED_GLASS_BLUR_RENDERS.containsKey(param.thisObject) && isKeyguardLockedNow())) {
+                            param.setResult(2);
+                        }
                     }
                 };
-                XC_MethodHook scopedLevel1 = new XC_MethodHook() {
+                XC_MethodHook trackedLevel1 = new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isInKeyguardSpaceScope()) param.setResult(1);
+                        if (isInKeyguardSpaceScope()
+                                || (TRACKED_GLASS_BLUR_RENDERS.containsKey(param.thisObject) && isKeyguardLockedNow())) {
+                            param.setResult(1);
+                        }
                     }
                 };
 
-                try { XposedBridge.hookAllMethods(vivoBlurRender, "isSupportViewBlur", scopedTrue); } catch (Throwable ignored) {}
-                try { XposedBridge.hookAllMethods(vivoBlurRender, "isSpaceSystemEnabled", scopedTrue); } catch (Throwable ignored) {}
-                try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemVersion", scopedV2); } catch (Throwable ignored) {}
-                try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemLevel", scopedLevel1); } catch (Throwable ignored) {}
+                try { XposedBridge.hookAllMethods(vivoBlurRender, "isSupportViewBlur", trackedTrue); } catch (Throwable ignored) {}
+                try { XposedBridge.hookAllMethods(vivoBlurRender, "isSpaceSystemEnabled", trackedTrue); } catch (Throwable ignored) {}
+                try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemVersion", trackedV2); } catch (Throwable ignored) {}
+                try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemLevel", trackedLevel1); } catch (Throwable ignored) {}
+
+                // Keep SpaceSystem v2 active during lockscreen frame render pass ONLY when locked (never for QS!)
+                XC_MethodHook trackedFrameScope = new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (TRACKED_GLASS_BLUR_RENDERS.containsKey(param.thisObject) && isKeyguardLockedNow()) {
+                            enterKeyguardSpaceScope(cl);
+                            param.setObjectExtra(EXTRA_SCOPED, Boolean.TRUE);
+                        }
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(param.getObjectExtra(EXTRA_SCOPED))) {
+                            exitKeyguardSpaceScope(cl);
+                        }
+                    }
+                };
+                for (String mName : new String[]{"onPreDraw", "draw", "updateBlur", "updateBlurGeometry", "doFrame"}) {
+                    try { XposedBridge.hookAllMethods(vivoBlurRender, mName, trackedFrameScope); } catch (Throwable ignored) {}
+                }
+            }
+
+            // Also wrap VivoBlurRender$VivoBlurFrameCallback.doFrame strictly for tracked lockscreen VivoBlurRender
+            Class<?> frameCb = XposedHelpers.findClassIfExists("android.view.blur.VivoBlurRender$VivoBlurFrameCallback", cl);
+            if (frameCb != null) {
+                XposedBridge.hookAllMethods(frameCb, "doFrame", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        try {
+                            Object outer = XposedHelpers.getObjectField(param.thisObject, "this$0");
+                            if (TRACKED_GLASS_BLUR_RENDERS.containsKey(outer) && isKeyguardLockedNow()) {
+                                enterKeyguardSpaceScope(cl);
+                                param.setObjectExtra(EXTRA_SCOPED, Boolean.TRUE);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(param.getObjectExtra(EXTRA_SCOPED))) {
+                            exitKeyguardSpaceScope(cl);
+                        }
+                    }
+                });
             }
         } catch (Throwable ignored) {}
 
@@ -449,16 +535,13 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if (!isCallerFromBlockedNonLockscreenCode()) {
                                 param.setResult(true);
                             }
-                        } else if (isInKeyguardSpaceScope()
-                                && (key.contains("wallpaper_depth") || key.contains("lockscreen_depth"))) {
-                            param.setResult(true);
                         }
                     }
                 });
             }
         } catch (Throwable ignored) {}
 
-        // Track ONLY RuntimeShader instances compiled from shader_liquid_glass_effect.agsl
+        // Boost ONLY RuntimeShader instances built from shader_liquid_glass_effect.agsl
         try {
             Class<?> rtShader = XposedHelpers.findClassIfExists("android.graphics.RuntimeShader", cl);
             if (rtShader != null) {
@@ -493,7 +576,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        // VivoViewImpl: strict lockscreen Clock + Widget isolation, Date excluded, smooth screen-off
+        // VivoViewImpl: strict Clock + Lockscreen Widget isolation, exclude QS & Date, smooth screen-off
         try {
             Class<?> vivoViewImpl = XposedHelpers.findClassIfExists("android.view.VivoViewImpl", cl);
             if (vivoViewImpl != null) {
@@ -529,8 +612,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                 }
                             } else {
                                 cancelPending(PENDING_GLASS_CLEARS, v);
+                                trackBlurRenderFromView(v);
                                 if (val < 1.35f) param.args[0] = 1.35f;
                             }
+                        } else {
+                            trackBlurRenderFromView(v);
                         }
 
                         enterKeyguardSpaceScope(cl);
@@ -571,6 +657,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                 }
                             } else {
                                 cancelPending(PENDING_RIM_CLEARS, v);
+                                trackBlurRenderFromView(v);
                                 if (param.args.length >= 2) param.args[1] = 1.65f;
                             }
                         }
@@ -657,7 +744,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             if (vFeatureUtils != null) hooks += hookBooleanMethod(vFeatureUtils, "isLiquidFusionEnabled", true);
         }
 
-        // 2. KEYGUARD CLOCK MATERIAL PIPELINE (strictly com.vivo.systemuiplugin.keyguard.*)
+        // 2. NATIVE STOCK CLOCK GLASS GATES (No ClockMaterialElementConfig override -> no gray box!)
         Class<?> clockMaterialCls = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.keyguard.time.material.entity.ClockMaterial", cl
         );
@@ -681,21 +768,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             hooks += hookBooleanMethod(clockCompanion, "isNormalFusionForGlass", true);
         }
 
-        Class<?> elemConfig = XposedHelpers.findClassIfExists(
-                "com.vivo.systemuiplugin.keyguard.time.material.entity.ClockMaterialElementConfig", cl
-        );
-        if (elemConfig != null) {
-            XC_MethodHook clockAndWidgetOnly = new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    param.setResult(!isDateElementConfig(param.thisObject));
-                }
-            };
-            try { XposedBridge.hookAllMethods(elemConfig, "isVitrifiable", clockAndWidgetOnly); hooks++; } catch (Throwable ignored) {}
-            try { XposedBridge.hookAllMethods(elemConfig, "isGlassAnchor", clockAndWidgetOnly); hooks++; } catch (Throwable ignored) {}
-            try { XposedBridge.hookAllMethods(elemConfig, "isBlurAnchor", clockAndWidgetOnly); hooks++; } catch (Throwable ignored) {}
-        }
-
         Class<?> timeStyleData = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.keyguard.time.model.TimeStyleData", cl
         );
@@ -714,42 +786,20 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // 3. KEYGUARD WIDGET & MATERIAL PIPELINE (confirmed from SystemUIPlugin.apk)
-        String[] widgetAndBlurClasses = {
+        // 3. EXACT LOCKSCREEN WIDGET GLASS GATES (no wildcards)
+        String[] widgetExactClasses = {
                 "com.vivo.systemuiplugin.keyguard.appwidget.entity.WidgetMaterial",
                 "com.vivo.systemuiplugin.keyguard.appwidget.entity.WidgetMaterial$Companion",
-                "com.vivo.systemuiplugin.keyguard.appwidget.WidgetMaterialRepo",
-                "com.vivo.systemuiplugin.keyguard.appwidget.util.WidgetBlurHelper",
-                "com.vivo.systemuiplugin.keyguard.blur.BlurSourceRepo",
-                "com.vivo.systemuiplugin.keyguard.blur.BlurSourceRepo$Companion",
-                "com.vivo.systemuiplugin.keyguard.common.repo.BlurRepo",
-                "com.vivo.systemuiplugin.keyguard.blur.ViewBlurExtensionsKt",
-                "com.vivo.systemuiplugin.keyguard.time.material.entity.ClockMaterialMisc",
-                "com.vivo.systemuiplugin.keyguard.time.material.entity.ClockMaterialMisc$Companion"
+                "com.vivo.systemuiplugin.keyguard.appwidget.util.WidgetBlurHelper"
         };
-        for (String clsName : widgetAndBlurClasses) {
+        for (String clsName : widgetExactClasses) {
             Class<?> c = XposedHelpers.findClassIfExists(clsName, cl);
-            if (c != null) {
-                hooks += hookMatchingBooleanSupportMethods(c);
-            }
-        }
-
-        // Wrap strictly keyguard clock & widget material appliers in transient SpaceSystem scope
-        String[] scopedKeyguardClasses = {
-                "com.vivo.systemuiplugin.keyguard.time.material.ClockMaterialCalculator",
-                "com.vivo.systemuiplugin.keyguard.time.material.ClockMaterialDispatcher",
-                "com.vivo.systemuiplugin.keyguard.time.material.applier.BaseMaterialApplier",
-                "com.vivo.systemuiplugin.keyguard.time.material.applier.GlassApplier",
-                "com.vivo.systemuiplugin.keyguard.appwidget.util.WidgetBlurHelper",
-                "com.vivo.systemuiplugin.keyguard.appwidget.KeyguardWidgetController$UpdateMaterialRunnable",
-                "com.vivo.systemuiplugin.keyguard.blur.ViewBlurExtensionsKt"
-        };
-        for (String clsName : scopedKeyguardClasses) {
-            Class<?> c = XposedHelpers.findClassIfExists(clsName, cl);
-            if (c != null) {
-                wrapAllClassMethodsInKeyguardSpaceScope(c, cl);
-                hooks++;
-            }
+            if (c == null) continue;
+            hooks += hookBooleanMethod(c, "isGlassSupported", true);
+            hooks += hookBooleanMethod(c, "isSupportGlass", true);
+            hooks += hookBooleanMethod(c, "isSupportGlassEffect", true);
+            hooks += hookBooleanMethod(c, "isBlurSupported", true);
+            hooks += hookBooleanMethod(c, "isSupportBlur", true);
         }
 
         // 4. KEYGUARD-ONLY BLUR DELEGATOR (never touches QS blur delegator)
@@ -757,7 +807,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 "com.vivo.systemuiplugin.keyguard.blur.VivoMaterialBlurDelegator", cl
         );
         if (kgBlurDelegator != null) {
-            hooks += hookMatchingBooleanSupportMethods(kgBlurDelegator);
             try {
                 XposedBridge.hookAllMethods(kgBlurDelegator, "setLiquidGlassEffect", new XC_MethodHook() {
                     @Override
@@ -768,7 +817,9 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                 return;
                             }
                             if (param.args[0] instanceof View) {
-                                cancelPending(PENDING_GLASS_CLEARS, (View) param.args[0]);
+                                View v = (View) param.args[0];
+                                cancelPending(PENDING_GLASS_CLEARS, v);
+                                trackBlurRenderFromView(v);
                             }
                         }
                         enterKeyguardSpaceScope(cl);
@@ -801,10 +852,14 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 XposedBridge.hookAllMethods(kgBlurDelegator, "setLiquidGlassRimLightIfNeeded", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.args != null && param.args.length > 0
-                                && (isDateOnlyView(param.args[0]) || isBlockedNonLockscreenView(param.args[0]))) {
-                            param.setResult(null);
-                            return;
+                        if (param.args != null && param.args.length > 0) {
+                            if (isDateOnlyView(param.args[0]) || isBlockedNonLockscreenView(param.args[0])) {
+                                param.setResult(null);
+                                return;
+                            }
+                            if (param.args[0] instanceof View) {
+                                trackBlurRenderFromView((View) param.args[0]);
+                            }
                         }
                         enterKeyguardSpaceScope(cl);
                         param.setObjectExtra(EXTRA_SCOPED, Boolean.TRUE);
@@ -911,6 +966,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         protected void afterHookedMethod(MethodHookParam param) {
                             Object res = param.getResult();
                             if (res instanceof Context) {
+                                sAppContext = ((Context) res).getApplicationContext();
                                 patchLockscreenClassLoader(((Context) res).getClassLoader(), "SysUI:PluginFactory", true);
                             }
                         }
