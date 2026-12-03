@@ -80,8 +80,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * Enables ONLY the Liquid Glass AGSL pipeline (never touches SpaceSystem v2 globally,
-     * so QS panel rendering stays 100% stock).
+     * Enables ONLY the Liquid Glass AGSL pipeline (SpaceSystem v2 stays stock globally
+     * so QS panel rendering is untouched).
      */
     private static void enableLiquidGlassShaderOnly(ClassLoader cl) {
         try {
@@ -254,7 +254,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         if (!(viewObj instanceof View)) return false;
         View v = (View) viewObj;
 
-        // Always allow lockscreen widgets to receive Liquid Glass
         if (isInsideWidgetContainer(v)) return false;
 
         String clsName = v.getClass().getName().toLowerCase(Locale.ROOT);
@@ -378,7 +377,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         if (sFrameworkHooked) return;
         sFrameworkHooked = true;
 
-        // 1. Keep ONLY Liquid Glass shader enabled (SpaceSystem remains untouched stock for QS)
         enableLiquidGlassShaderOnly(cl);
 
         try {
@@ -397,11 +395,10 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        // 2. Concrete VivoBlurRender class (from vivo-framework.jar)
+        // Concrete VivoBlurRender hooks (confirmed from vivo-framework.jar)
         try {
             Class<?> vivoBlurRender = XposedHelpers.findClassIfExists("android.view.blur.VivoBlurRender", cl);
             if (vivoBlurRender != null) {
-                // Liquid Glass support is always true on VivoBlurRender (QS doesn't use Liquid Glass)
                 XposedBridge.hookAllMethods(vivoBlurRender, "isSupportGlassEffect", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
@@ -410,7 +407,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         }
                     }
                 });
-                // SpaceSystem v2 & ViewBlur ONLY inside transient keyguard clock/widget calls
+
                 XC_MethodHook scopedTrue = new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
@@ -423,12 +420,21 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         if (isInKeyguardSpaceScope()) param.setResult(2);
                     }
                 };
+                XC_MethodHook scopedLevel1 = new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (isInKeyguardSpaceScope()) param.setResult(1);
+                    }
+                };
+
                 try { XposedBridge.hookAllMethods(vivoBlurRender, "isSupportViewBlur", scopedTrue); } catch (Throwable ignored) {}
+                try { XposedBridge.hookAllMethods(vivoBlurRender, "isSpaceSystemEnabled", scopedTrue); } catch (Throwable ignored) {}
                 try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemVersion", scopedV2); } catch (Throwable ignored) {}
+                try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemLevel", scopedLevel1); } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
 
-        // 3. FtFeature: ONLY answer glass keys when NOT called from QS/Shade/Split/AOD
+        // FtFeature: ONLY answer glass keys when NOT called from QS/Shade/Split/AOD
         try {
             Class<?> ftFeature = XposedHelpers.findClassIfExists("android.util.FtFeature", cl);
             if (ftFeature != null) {
@@ -452,7 +458,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        // 4. Track ONLY RuntimeShader instances compiled from shader_liquid_glass_effect.agsl
+        // Track ONLY RuntimeShader instances compiled from shader_liquid_glass_effect.agsl
         try {
             Class<?> rtShader = XposedHelpers.findClassIfExists("android.graphics.RuntimeShader", cl);
             if (rtShader != null) {
@@ -487,7 +493,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        // 5. VivoViewImpl: allow Clock + Widgets, exclude Date & non-lockscreen views, smooth screen-off
+        // VivoViewImpl: strict lockscreen Clock + Widget isolation, Date excluded, smooth screen-off
         try {
             Class<?> vivoViewImpl = XposedHelpers.findClassIfExists("android.view.VivoViewImpl", cl);
             if (vivoViewImpl != null) {
@@ -594,7 +600,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         enableLiquidGlassShaderOnly(cl);
         int hooks = 0;
 
-        // 1. THEME EDITOR (com.bbk.theme only — zero QS exists in this process)
+        // 1. THEME EDITOR (com.bbk.theme only — zero QS in this process)
         if (sIsThemeEditorProcess) {
             try {
                 Class<?> tierEnum = XposedHelpers.findClassIfExists("com.bbk.theme.utils.glass.MaterialEffectTier", cl);
@@ -708,7 +714,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // 3. KEYGUARD WIDGET MATERIAL PIPELINE (strictly keyguard.appwidget.* & keyguard.blur.*)
+        // 3. KEYGUARD WIDGET & MATERIAL PIPELINE (confirmed from SystemUIPlugin.apk)
         String[] widgetAndBlurClasses = {
                 "com.vivo.systemuiplugin.keyguard.appwidget.entity.WidgetMaterial",
                 "com.vivo.systemuiplugin.keyguard.appwidget.entity.WidgetMaterial$Companion",
@@ -717,7 +723,9 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 "com.vivo.systemuiplugin.keyguard.blur.BlurSourceRepo",
                 "com.vivo.systemuiplugin.keyguard.blur.BlurSourceRepo$Companion",
                 "com.vivo.systemuiplugin.keyguard.common.repo.BlurRepo",
-                "com.vivo.systemuiplugin.keyguard.blur.ViewBlurExtensionsKt"
+                "com.vivo.systemuiplugin.keyguard.blur.ViewBlurExtensionsKt",
+                "com.vivo.systemuiplugin.keyguard.time.material.entity.ClockMaterialMisc",
+                "com.vivo.systemuiplugin.keyguard.time.material.entity.ClockMaterialMisc$Companion"
         };
         for (String clsName : widgetAndBlurClasses) {
             Class<?> c = XposedHelpers.findClassIfExists(clsName, cl);
@@ -726,12 +734,15 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
         }
 
-        // Wrap keyguard widget material & view blur helpers in transient SpaceSystem scope
+        // Wrap strictly keyguard clock & widget material appliers in transient SpaceSystem scope
         String[] scopedKeyguardClasses = {
+                "com.vivo.systemuiplugin.keyguard.time.material.ClockMaterialCalculator",
+                "com.vivo.systemuiplugin.keyguard.time.material.ClockMaterialDispatcher",
+                "com.vivo.systemuiplugin.keyguard.time.material.applier.BaseMaterialApplier",
+                "com.vivo.systemuiplugin.keyguard.time.material.applier.GlassApplier",
                 "com.vivo.systemuiplugin.keyguard.appwidget.util.WidgetBlurHelper",
                 "com.vivo.systemuiplugin.keyguard.appwidget.KeyguardWidgetController$UpdateMaterialRunnable",
-                "com.vivo.systemuiplugin.keyguard.blur.ViewBlurExtensionsKt",
-                "com.vivo.systemuiplugin.keyguard.time.material.applier.GlassApplier"
+                "com.vivo.systemuiplugin.keyguard.blur.ViewBlurExtensionsKt"
         };
         for (String clsName : scopedKeyguardClasses) {
             Class<?> c = XposedHelpers.findClassIfExists(clsName, cl);
@@ -841,7 +852,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
         final String pkg = lpparam.packageName;
-        // Strictly lockscreen packages ONLY
         final boolean isTarget = "com.android.systemui".equals(pkg)
                 || "com.vivo.systemuiplugin".equals(pkg)
                 || "com.bbk.theme".equals(pkg);
