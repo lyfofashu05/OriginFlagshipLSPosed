@@ -1,11 +1,9 @@
 package com.lyfofashu05.originflagship;
 
+import android.graphics.drawable.Drawable;
 import android.view.View;
-import android.view.ViewGroup;
 
-import java.lang.reflect.Method;
 import java.util.Collections;
-import java.util.Locale;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -17,56 +15,21 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class HeadsUpPopupHook implements IXposedHookLoadPackage {
 
-    private static final Map<View, Boolean> APPLIED_ROWS =
-            Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
-    private static final ThreadLocal<Boolean> IN_MIRROR = new ThreadLocal<>();
-
-    // Captured live from real QS / SystemUI blur calls (1:1 QS logic, zero custom shaders/drawables)
-    private static volatile Object sLastQsBlurDelegator = null;
-    private static volatile Object[] sLastQsSetMaterialArgs = null;
-    private static volatile Method sLastQsSetMaterialMethod = null;
-    private static volatile Float sLastQsBlurAlpha = null;
-    private static volatile Integer sLastQsBlurRadius = null;
-    private static volatile Float sLastQsBlurRadiusFloat = null;
-    private static volatile Boolean sLastQsG2Style = null;
-    private static volatile int sLogCount = 0;
-
-    private static boolean isQsContext(Object obj) {
-        if (obj == null) return false;
-        String cn = obj.getClass().getName().toLowerCase(Locale.ROOT);
-        if (cn.contains(".qs.") || cn.contains("qscenter") || cn.contains("superqs")
-                || cn.contains("quicksetting") || cn.contains("qspanel") || cn.contains("qstile")
-                || cn.contains("vivoeffect") || cn.contains("common_control") || cn.contains("paneltile")) {
-            return true;
-        }
-        if (obj instanceof View) {
-            Object cur = obj;
-            for (int depth = 0; depth < 10 && cur instanceof View; depth++) {
-                String pcn = cur.getClass().getName().toLowerCase(Locale.ROOT);
-                if (pcn.contains(".qs.") || pcn.contains("qscenter") || pcn.contains("superqs")
-                        || pcn.contains("quicksetting") || pcn.contains("qspanel") || pcn.contains("qstile")
-                        || pcn.contains("vivoeffect") || pcn.contains("common_control") || pcn.contains("paneltile")) {
-                    return true;
-                }
-                cur = ((View) cur).getParent();
-            }
-        }
-        return false;
-    }
+    private static final Map<View, Integer> SAVED_TINT =
+            Collections.synchronizedMap(new WeakHashMap<View, Integer>());
+    private static final Map<View, Integer> SAVED_ALPHA =
+            Collections.synchronizedMap(new WeakHashMap<View, Integer>());
+    private static final ThreadLocal<Boolean> IN_INTERNAL = new ThreadLocal<>();
 
     private static boolean isStrictlyPinnedRow(Object rowObj) {
         if (!(rowObj instanceof View)) return false;
         View v = (View) rowObj;
         if (!v.isAttachedToWindow() || v.getVisibility() != View.VISIBLE) return false;
         try {
-            if (Boolean.TRUE.equals(XposedHelpers.callMethod(rowObj, "isPinned"))) {
-                return true;
-            }
+            if (Boolean.TRUE.equals(XposedHelpers.callMethod(rowObj, "isPinned"))) return true;
         } catch (Throwable ignored) {
             try {
-                if (XposedHelpers.getBooleanField(rowObj, "mIsPinned")) {
-                    return true;
-                }
+                if (XposedHelpers.getBooleanField(rowObj, "mIsPinned")) return true;
             } catch (Throwable ignored2) {}
         }
         return false;
@@ -84,159 +47,143 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private static void captureQsCall(Object delegator, Method m, Object[] args) {
-        if (delegator == null || m == null || args == null || args.length == 0) return;
-        if (args[0] instanceof View && !isQsContext(args[0])) return;
-        sLastQsBlurDelegator = delegator;
-        String name = m.getName();
-        if ("setMaterial".equals(name)) {
-            sLastQsSetMaterialMethod = m;
-            sLastQsSetMaterialArgs = args.clone();
-        } else if ("setBlurAlpha".equals(name) && args[0] instanceof Float) {
-            sLastQsBlurAlpha = (Float) args[0];
-        } else if ("setBlurRadius".equals(name)) {
-            if (args[0] instanceof Integer) sLastQsBlurRadius = (Integer) args[0];
-            else if (args[0] instanceof Float) sLastQsBlurRadiusFloat = (Float) args[0];
-        } else if ("enableMaterialG2Style".equals(name) && args[0] instanceof Boolean) {
-            sLastQsG2Style = (Boolean) args[0];
+    private static void zeroBlurDrawableTintMask(Object dr) {
+        if (dr == null) return;
+        try { XposedHelpers.callMethod(dr, "setColor", 0); } catch (Throwable ignored) {}
+        try { XposedHelpers.callMethod(dr, "enableDrawFallbackColor", false); } catch (Throwable ignored) {}
+        try { XposedHelpers.callMethod(dr, "setGrayRatio", 0f, 0f, 0f); } catch (Throwable ignored) {}
+        for (String f : new String[]{
+                "mMaskOpacity_1", "mMaskOpacity_2", "mMaskOpacity_3",
+                "mBlackAlpha", "mGrayCoefficient", "mBlackCoefficient", "mFinalOpacity"
+        }) {
+            try { XposedHelpers.setFloatField(dr, f, 0f); } catch (Throwable ignored) {}
+        }
+        for (String f : new String[]{"mMaskColor_1", "mMaskColor_2", "mMaskColor_3"}) {
+            try { XposedHelpers.setIntField(dr, f, 0); } catch (Throwable ignored) {}
         }
     }
 
-    private static void applyQsBlurToTargetView(View target, ClassLoader cl) {
-        if (target == null) return;
-
-        // 1. Replay captured QS VivoMaterialBlurDelegator call on target View if available
-        Object delegator = sLastQsBlurDelegator;
-        Method setMatMethod = sLastQsSetMaterialMethod;
-        Object[] setMatArgs = sLastQsSetMaterialArgs;
-        if (delegator != null && setMatMethod != null && setMatArgs != null && setMatArgs.length > 0) {
-            try {
-                Object[] copy = setMatArgs.clone();
-                copy[0] = target;
-                XposedBridge.invokeOriginalMethod(setMatMethod, delegator, copy);
-            } catch (Throwable ignored) {
-                try {
-                    Object[] copy = setMatArgs.clone();
-                    copy[0] = target;
-                    setMatMethod.invoke(delegator, copy);
-                } catch (Throwable ignored2) {}
-            }
-            if (sLastQsG2Style != null) {
-                try { XposedHelpers.callMethod(delegator, "enableMaterialG2Style", target, sLastQsG2Style); } catch (Throwable ignored) {}
-            }
-            if (sLastQsBlurAlpha != null) {
-                try { XposedHelpers.callMethod(delegator, "setBlurAlpha", target, sLastQsBlurAlpha); } catch (Throwable ignored) {}
-            }
-            if (sLastQsBlurRadius != null) {
-                try { XposedHelpers.callMethod(delegator, "setBlurRadius", target, sLastQsBlurRadius); } catch (Throwable ignored) {}
-            } else if (sLastQsBlurRadiusFloat != null) {
-                try { XposedHelpers.callMethod(delegator, "setBlurRadius", target, sLastQsBlurRadiusFloat); } catch (Throwable ignored) {}
-            }
+    private static void zeroBlurGeometryTintMask(Object geo) {
+        if (geo == null) return;
+        for (String f : new String[]{
+                "mMaskOpacity_1", "mMaskOpacity_2", "mMaskOpacity_3",
+                "mBlackAlpha", "mFallbackMaskOpacity"
+        }) {
+            try { XposedHelpers.setFloatField(geo, f, 0f); } catch (Throwable ignored) {}
         }
+        for (String f : new String[]{
+                "mMaskColor_1", "mMaskColor_2", "mMaskColor_3",
+                "mDarkMask", "mLightMask"
+        }) {
+            try { XposedHelpers.setIntField(geo, f, 0); } catch (Throwable ignored) {}
+        }
+    }
 
-        // 2. Also invoke VivoNotificationBlurController's QS material helper if present
+    private static void zeroVivoViewTintMasks(View v) {
+        if (v == null) return;
         try {
-            Class<?> notifBlurCtrl = XposedHelpers.findClassIfExists("com.vivo.blur.VivoNotificationBlurController", cl);
-            if (notifBlurCtrl != null) {
-                Object inst = null;
-                try { inst = XposedHelpers.callStaticMethod(notifBlurCtrl, "getInstance"); } catch (Throwable ignored) {}
-                if (inst != null) {
-                    try { XposedHelpers.callMethod(inst, "updateBackgroundAlpha", target); } catch (Throwable ignored) {}
-                }
+            Object vivoView = XposedHelpers.getObjectField(v, "mVivoView");
+            if (vivoView == null) return;
+            try { XposedHelpers.callMethod(vivoView, "setBlurDarkenPercent", 0f); } catch (Throwable ignored) {}
+            try { XposedHelpers.callMethod(vivoView, "setBlurGrayRatio", 0f, 0f, 0f); } catch (Throwable ignored) {}
+            try { XposedHelpers.callMethod(vivoView, "enableWindowBlurDrawFallbackColor", false); } catch (Throwable ignored) {}
+            for (String f : new String[]{
+                    "mBlurGeometry", "mBackgroundBlurGeometry", "mAfterBackgroundBlurGeometry",
+                    "mForegroundBlurGeometry", "mAfterForegroundBlurGeometry", "mSFBlurGeometryCache"
+            }) {
+                try {
+                    zeroBlurGeometryTintMask(XposedHelpers.getObjectField(vivoView, f));
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void stripBgTintOnly(View bgView) {
+        if (bgView == null) return;
+        try {
+            int curTint = XposedHelpers.getIntField(bgView, "mTintColor");
+            if (!SAVED_TINT.containsKey(bgView) && curTint != 0) SAVED_TINT.put(bgView, curTint);
+            XposedHelpers.setIntField(bgView, "mTintColor", 0);
+        } catch (Throwable ignored) {}
+        try { XposedHelpers.callMethod(bgView, "setTint", 0); } catch (Throwable ignored) {}
+        try { XposedHelpers.callMethod(bgView, "setTintColor", 0); } catch (Throwable ignored) {}
+
+        try {
+            int curAlpha = XposedHelpers.getIntField(bgView, "mDrawableAlpha");
+            if (!SAVED_ALPHA.containsKey(bgView) && curAlpha > 0) SAVED_ALPHA.put(bgView, curAlpha);
+            XposedHelpers.callMethod(bgView, "setDrawableAlpha", 0);
+        } catch (Throwable ignored) {}
+
+        try {
+            Object drObj = XposedHelpers.getObjectField(bgView, "mBackground");
+            if (drObj instanceof Drawable) {
+                ((Drawable) drObj).clearColorFilter();
+                try { ((Drawable) drObj).setTintList(null); } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
 
-        target.invalidate();
+        zeroVivoViewTintMasks(bgView);
+        bgView.invalidate();
     }
 
-    private static void mirrorQsToPinnedRow(final View row, final ClassLoader cl) {
-        if (row == null || Boolean.TRUE.equals(IN_MIRROR.get())) return;
-        IN_MIRROR.set(Boolean.TRUE);
-        try {
-            for (String fName : new String[]{"mBackgroundNormal", "mBackgroundDimmed"}) {
-                try {
-                    Object bg = XposedHelpers.getObjectField(row, fName);
-                    if (bg instanceof View) {
-                        applyQsBlurToTargetView((View) bg, cl);
-                    }
-                } catch (Throwable ignored) {}
-            }
-            if (row instanceof ViewGroup) {
-                ViewGroup vg = (ViewGroup) row;
-                int n = Math.min(vg.getChildCount(), 16);
-                for (int i = 0; i < n; i++) {
-                    View child = vg.getChildAt(i);
-                    if (child != null && child.getClass().getName().contains("NotificationBackgroundView")) {
-                        applyQsBlurToTargetView(child, cl);
-                    }
-                }
-            }
-            if (sLogCount < 4) {
-                sLogCount++;
-                XposedBridge.log("HeadsUpPopupHook -> mirrored 1:1 QS blur to pinned row (hasQsDelegator="
-                        + (sLastQsBlurDelegator != null) + ", hasSetMat=" + (sLastQsSetMaterialMethod != null) + ")");
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            IN_MIRROR.set(Boolean.FALSE);
+    private static void restoreBgOnUnpin(View bgView) {
+        if (bgView == null) return;
+        Integer oldTint = SAVED_TINT.remove(bgView);
+        if (oldTint != null && oldTint != 0) {
+            try { XposedHelpers.callMethod(bgView, "setTint", oldTint); } catch (Throwable ignored) {}
         }
+        Integer oldAlpha = SAVED_ALPHA.remove(bgView);
+        if (oldAlpha != null && oldAlpha > 0) {
+            try { XposedHelpers.callMethod(bgView, "setDrawableAlpha", oldAlpha); } catch (Throwable ignored) {}
+        }
+        bgView.invalidate();
     }
 
-    private static void clearPopupMirrorOnUnpin(final View row) {
-        if (row == null || Boolean.TRUE.equals(IN_MIRROR.get())) return;
-        APPLIED_ROWS.remove(row);
-        IN_MIRROR.set(Boolean.TRUE);
+    private static void handlePinnedState(final View row, boolean pinned) {
+        if (row == null || Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+        IN_INTERNAL.set(Boolean.TRUE);
         try {
-            for (String fName : new String[]{"mBackgroundNormal", "mBackgroundDimmed"}) {
-                try {
-                    Object bg = XposedHelpers.getObjectField(row, fName);
-                    if (bg instanceof View) {
-                        try { XposedHelpers.callMethod(bg, "clearBlurBg"); } catch (Throwable ignored) {}
-                        try { XposedHelpers.callMethod(bg, "clearMaterial"); } catch (Throwable ignored) {}
-                        ((View) bg).invalidate();
-                    }
-                } catch (Throwable ignored) {}
+            if (pinned) {
+                zeroVivoViewTintMasks(row);
+                for (String f : new String[]{"mBackgroundNormal", "mBackgroundDimmed"}) {
+                    try {
+                        Object bg = XposedHelpers.getObjectField(row, f);
+                        if (bg instanceof View) stripBgTintOnly((View) bg);
+                    } catch (Throwable ignored) {}
+                }
+            } else {
+                for (String f : new String[]{"mBackgroundNormal", "mBackgroundDimmed"}) {
+                    try {
+                        Object bg = XposedHelpers.getObjectField(row, f);
+                        if (bg instanceof View) restoreBgOnUnpin((View) bg);
+                    } catch (Throwable ignored) {}
+                }
+                try { XposedHelpers.callMethod(row, "updateBackgroundColors"); } catch (Throwable ignored) {}
+                try { XposedHelpers.callMethod(row, "updateBackgroundTint"); } catch (Throwable ignored) {}
             }
-            try { XposedHelpers.callMethod(row, "updateBackgroundColors"); } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(row, "updateBackgroundTint"); } catch (Throwable ignored) {}
         } catch (Throwable ignored) {
         } finally {
-            IN_MIRROR.set(Boolean.FALSE);
+            IN_INTERNAL.set(Boolean.FALSE);
+        }
+
+        if (pinned) {
+            row.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (isStrictlyPinnedRow(row)) handlePinnedState(row, true);
+                }
+            }, 80L);
         }
     }
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
-        // Strictly com.android.systemui ONLY — zero impact on Lockscreen, QS tiles, or stock rims
         if (!"com.android.systemui".equals(lpparam.packageName)) return;
 
         final ClassLoader cl = lpparam.classLoader;
         int hooks = 0;
 
-        // 1. Capture live 1:1 QS blur calls from VivoMaterialBlurDelegator (never interferes with QS itself)
-        Class<?> delegatorCls = XposedHelpers.findClassIfExists("com.vivo.blur.VivoMaterialBlurDelegator", cl);
-        if (delegatorCls != null) {
-            for (final Method m : delegatorCls.getDeclaredMethods()) {
-                if (m.isSynthetic() || m.isBridge()) continue;
-                String name = m.getName();
-                if ("setMaterial".equals(name) || "setBlurAlpha".equals(name)
-                        || "setBlurRadius".equals(name) || "enableMaterialG2Style".equals(name)) {
-                    try {
-                        XposedBridge.hookMethod(m, new XC_MethodHook() {
-                            @Override
-                            protected void afterHookedMethod(MethodHookParam param) {
-                                if (!Boolean.TRUE.equals(IN_MIRROR.get())) {
-                                    captureQsCall(param.thisObject, m, param.args);
-                                }
-                            }
-                        });
-                        hooks++;
-                    } catch (Throwable ignored) {}
-                }
-            }
-        }
-
-        // 2. Hook ONLY setPinned on ExpandableNotificationRow (Shade/QS notifications stay 100% stock)
+        // 1. Track strictly pinned popup rows
         Class<?> expRowCls = XposedHelpers.findClassIfExists(
                 "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow", cl
         );
@@ -244,45 +191,52 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             try {
                 XposedBridge.hookAllMethods(expRowCls, "setPinned", new XC_MethodHook() {
                     @Override
-                    protected void afterHookedMethod(final MethodHookParam param) {
+                    protected void afterHookedMethod(MethodHookParam param) {
                         if (!(param.thisObject instanceof View)) return;
-                        final View row = (View) param.thisObject;
                         boolean pinned = (param.args != null && param.args.length > 0 && Boolean.TRUE.equals(param.args[0]));
-                        if (pinned) {
-                            APPLIED_ROWS.put(row, Boolean.TRUE);
-                            mirrorQsToPinnedRow(row, cl);
-                            row.postDelayed(new Runnable() {
-                                @Override
-                                public void run() {
-                                    if (isStrictlyPinnedRow(row)) {
-                                        mirrorQsToPinnedRow(row, cl);
-                                    }
-                                }
-                            }, 90L);
-                        } else {
-                            clearPopupMirrorOnUnpin(row);
-                        }
+                        handlePinnedState((View) param.thisObject, pinned);
                     }
                 });
                 hooks++;
             } catch (Throwable ignored) {}
         }
 
-        // 3. Re-apply captured QS blur whenever NotificationBackgroundView updates on a strictly pinned row
+        // 2. NotificationBackgroundView: strip tint & solid fill alpha ONLY when strictly pinned
         Class<?> notifBgView = XposedHelpers.findClassIfExists(
                 "com.android.systemui.statusbar.notification.row.NotificationBackgroundView", cl
         );
         if (notifBgView != null) {
+            XC_MethodHook zeroTint = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                    if (findStrictlyPinnedRow(param.thisObject) != null
+                            && param.args != null && param.args.length > 0
+                            && param.args[0] instanceof Integer) {
+                        int val = (Integer) param.args[0];
+                        if (val != 0 && param.thisObject instanceof View) {
+                            SAVED_TINT.put((View) param.thisObject, val);
+                        }
+                        param.args[0] = 0;
+                    }
+                }
+            };
+            try { XposedBridge.hookAllMethods(notifBgView, "setTint", zeroTint); hooks++; } catch (Throwable ignored) {}
+            try { XposedBridge.hookAllMethods(notifBgView, "setTintColor", zeroTint); hooks++; } catch (Throwable ignored) {}
+
             try {
-                XposedBridge.hookAllMethods(notifBgView, "setCustomBackground", new XC_MethodHook() {
+                XposedBridge.hookAllMethods(notifBgView, "setDrawableAlpha", new XC_MethodHook() {
                     @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (Boolean.TRUE.equals(IN_MIRROR.get())) return;
-                        if (!(param.thisObject instanceof View)) return;
-                        View bg = (View) param.thisObject;
-                        View pinnedRow = findStrictlyPinnedRow(bg);
-                        if (pinnedRow != null) {
-                            applyQsBlurToTargetView(bg, cl);
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(IN_INTERNAL.get())) return;
+                        if (findStrictlyPinnedRow(param.thisObject) != null
+                                && param.args != null && param.args.length > 0
+                                && param.args[0] instanceof Integer) {
+                            int val = (Integer) param.args[0];
+                            if (val > 0 && param.thisObject instanceof View) {
+                                SAVED_ALPHA.put((View) param.thisObject, val);
+                            }
+                            param.args[0] = 0;
                         }
                     }
                 });
@@ -290,6 +244,87 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        XposedBridge.log("HeadsUpPopupHook -> 1:1 QS blur mirror loaded (hooks=" + hooks + ")");
+        // 3. VivoViewImpl: keep native blur 100% intact, zero ONLY tint/mask/darken/gray on pinned popups
+        Class<?> vivoViewImpl = XposedHelpers.findClassIfExists("android.view.VivoViewImpl", cl);
+        if (vivoViewImpl != null) {
+            try {
+                XposedBridge.hookAllMethods(vivoViewImpl, "setBackgroundBlurDrawableParams", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Object v = null;
+                        try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
+                        if (findStrictlyPinnedRow(v) == null) return;
+                        if (param.args != null && param.args.length > 0 && param.args[0] != null) {
+                            zeroBlurDrawableTintMask(param.args[0]);
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+
+            try {
+                XposedBridge.hookAllMethods(vivoViewImpl, "setBlurGeometryToRenderNode", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        Object v = null;
+                        try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
+                        if (findStrictlyPinnedRow(v) == null) return;
+                        if (param.args != null && param.args.length >= 2 && param.args[1] != null) {
+                            zeroBlurGeometryTintMask(param.args[1]);
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+
+            try {
+                XposedBridge.hookAllMethods(vivoViewImpl, "setBlurDarkenPercent", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        Object v = null;
+                        try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
+                        if (findStrictlyPinnedRow(v) != null && param.args != null && param.args.length > 0 && param.args[0] instanceof Float) {
+                            param.args[0] = 0f;
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+
+            try {
+                XposedBridge.hookAllMethods(vivoViewImpl, "setBlurGrayRatio", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        Object v = null;
+                        try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
+                        if (findStrictlyPinnedRow(v) != null && param.args != null) {
+                            for (int i = 0; i < param.args.length; i++) {
+                                if (param.args[i] instanceof Float) param.args[i] = 0f;
+                            }
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+
+            try {
+                XposedBridge.hookAllMethods(vivoViewImpl, "setBlurMaskColor", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        Object v = null;
+                        try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
+                        if (findStrictlyPinnedRow(v) != null && param.args != null) {
+                            for (int i = 0; i < param.args.length; i++) {
+                                if (param.args[i] instanceof Float) param.args[i] = 0f;
+                                else if (param.args[i] instanceof Integer) param.args[i] = 0;
+                            }
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+        }
+
+        XposedBridge.log("HeadsUpPopupHook -> native blur + zero tint mask loaded (hooks=" + hooks + ")");
     }
 }
