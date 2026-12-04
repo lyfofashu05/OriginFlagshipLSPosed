@@ -20,7 +20,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class HeadsUpPopupHook implements IXposedHookLoadPackage {
 
     // Pure clear hardware backdrop blur on popup BG ONLY (zero tint, zero custom rim/stroke)
-    private static final int POPUP_BLUR_RADIUS_PX = 56;
+    private static final int POPUP_BLUR_RADIUS_PX = 120;
     private static final int POPUP_BLUR_COLOR = 0x00000000;
 
     private static final Map<View, Drawable> CUSTOM_BLUR_DRAWABLES =
