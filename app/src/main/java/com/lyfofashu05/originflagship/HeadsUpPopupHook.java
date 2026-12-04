@@ -23,11 +23,11 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class HeadsUpPopupHook implements IXposedHookLoadPackage {
 
-    // 84px is the silky-smooth Kawase sweet spot (stronger than 56px, avoids 120px grid/textured banding)
-    private static final int POPUP_BLUR_RADIUS_PX = 84;
+    // Smooth creamy glass blur radius backed by Vivo multi-pass blurLevel (zero 4-tap Kawase dot-grid)
+    private static final int POPUP_BLUR_RADIUS_PX = 82;
     private static final int POPUP_BLUR_COLOR = 0x00000000;
 
-    // Lightweight AGSL inner glass refraction & prismatic Fresnel shader (never touches stock outer rim)
+    // Curved-glass AGSL optical refraction & chromatic dispersion inside the card (preserves stock outer rim)
     private static final String AGSL_REFRACTION_SHADER =
             "uniform float4 uRect;\n"
           + "uniform float4 uRadii;\n"
@@ -43,24 +43,27 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
           + "    float d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - cornerR;\n"
           + "    if (d >= 0.0) { return half4(0.0); }\n"
           + "    float distIn = -d;\n"
-          + "    float innerMask = smoothstep(2.0, 5.5, distIn);\n"
+          + "    float innerMask = smoothstep(2.5, 6.0, distIn);\n"
           + "    float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);\n"
           + "    float2 grad = (max(q.x, q.y) > 0.0)\n"
           + "        ? normalize(max(q, 0.0) + float2(0.0001)) * s\n"
           + "        : ((q.x > q.y) ? float2(s.x, 0.0) : float2(0.0, s.y));\n"
-          + "    float2 lightTop = normalize(float2(-0.48, -0.88));\n"
-          + "    float2 lightBot = normalize(float2(0.42, 0.91));\n"
-          + "    float primary = pow(max(dot(grad, lightTop), 0.0), 1.5);\n"
-          + "    float bounce  = pow(max(dot(grad, lightBot), 0.0), 2.0) * 0.55;\n"
-          + "    float dirLight = 0.30 + 0.70 * primary + bounce;\n"
-          + "    float rBand = pow(clamp(1.0 - max(distIn - 2.0, 0.0) / 30.0, 0.0, 1.0), 2.6) * innerMask;\n"
-          + "    float gBand = pow(clamp(1.0 - distIn / 32.0, 0.0, 1.0), 2.5) * innerMask;\n"
-          + "    float bBand = pow(clamp(1.0 - (distIn + 2.5) / 34.0, 0.0, 1.0), 2.4) * innerMask;\n"
-          + "    float3 refractRgb = float3(rBand * 1.05, gBand * 1.00, bBand * 1.10) * dirLight * 0.17;\n"
+          + "    float curvature = (max(q.x, q.y) > 0.0) ? 1.35 : 0.90;\n"
+          + "    float2 lightTop = normalize(float2(-0.52, -0.85));\n"
+          + "    float2 lightBot = normalize(float2(0.46, 0.89));\n"
+          + "    float primary = pow(max(dot(grad, lightTop), 0.0), 1.35);\n"
+          + "    float bounce  = pow(max(dot(grad, lightBot), 0.0), 1.75) * 0.68;\n"
+          + "    float dirLight = (0.34 + 0.78 * primary + bounce) * curvature;\n"
+          + "    float causticEdge = exp(-pow((distIn - 7.5) / 5.2, 2.0)) * innerMask;\n"
+          + "    float rBand = pow(clamp(1.0 - max(distIn - 2.0, 0.0) / 24.0, 0.0, 1.0), 2.4) * innerMask;\n"
+          + "    float gBand = pow(clamp(1.0 - max(distIn - 3.8, 0.0) / 26.0, 0.0, 1.0), 2.3) * innerMask;\n"
+          + "    float bBand = pow(clamp(1.0 - max(distIn - 5.6, 0.0) / 28.0, 0.0, 1.0), 2.2) * innerMask;\n"
+          + "    float3 prism = float3(rBand * 1.14, gBand * 1.02, bBand * 1.22) * dirLight * 0.22;\n"
+          + "    float3 caustic = float3(1.04, 1.02, 1.08) * causticEdge * (0.10 + 0.16 * primary + 0.09 * bounce);\n"
           + "    float ny = clamp((fragCoord.y - uRect.y) / max(uRect.w - uRect.y, 1.0), 0.0, 1.0);\n"
-          + "    float domeSheen = pow(1.0 - ny, 2.2) * 0.055 * innerMask;\n"
-          + "    float3 rgb = min(refractRgb + float3(domeSheen), float3(0.24));\n"
-          + "    float a = max(max(rgb.r, rgb.g), rgb.b);\n"
+          + "    float meniscus = pow(1.0 - ny, 3.0) * 0.06 * innerMask;\n"
+          + "    float3 rgb = min(prism + caustic + float3(meniscus), float3(0.36));\n"
+          + "    float a = clamp(max(max(rgb.r, rgb.g), rgb.b) * 1.08, 0.0, 0.40);\n"
           + "    return half4(half3(rgb), half(a));\n"
           + "}\n";
 
@@ -73,6 +76,11 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
     private static final Paint REFRACTION_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final RectF CARD_RECT = new RectF();
     private static final Path CARD_PATH = new Path();
+
+    // Learned live from Vivo's own smooth SystemUI BackgroundBlurDrawable instances
+    private static volatile int sLearnedBlurLevel = -1;
+    private static volatile int sLearnedStyle = -1;
+    private static volatile int sLearnedPerfLevel = -1;
 
     private static volatile Object sRefractionShader = null;
     private static volatile Method sSetFloat4Uniform = null;
@@ -91,7 +99,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             sRefractionShader = shader;
             sSetFloat4Uniform = set4;
             REFRACTION_PAINT.setShader((Shader) shader);
-            XposedBridge.log("HeadsUpPopupHook -> AGSL optical refraction shader compiled cleanly");
+            XposedBridge.log("HeadsUpPopupHook -> AGSL chromatic refraction shader compiled");
         } catch (Throwable t) {
             XposedBridge.log("HeadsUpPopupHook -> AGSL refraction init failed: " + t);
         }
@@ -170,6 +178,59 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {}
     }
 
+    /**
+     * Configures Vivo's multi-pass smooth GPU blur on BackgroundBlurDrawable
+     * (fixes 4-tap Kawase 45-degree dot-grid) while keeping ALL mask/tint opacities strictly 0.
+     */
+    private static void configureSmoothVivoBlurDrawable(Drawable blurDr) {
+        if (blurDr == null) return;
+        try { XposedHelpers.callMethod(blurDr, "setBlurRadius", POPUP_BLUR_RADIUS_PX); } catch (Throwable ignored) {}
+        try { XposedHelpers.callMethod(blurDr, "setColor", POPUP_BLUR_COLOR); } catch (Throwable ignored) {}
+        try { XposedHelpers.callMethod(blurDr, "enableWindowBlurG2Style", 1); } catch (Throwable ignored) {}
+        try { XposedHelpers.callMethod(blurDr, "enableDrawFallbackColor", false); } catch (Throwable ignored) {}
+        try { XposedHelpers.callMethod(blurDr, "setColorGain", 1.18f, 1.04f, 1.02f); } catch (Throwable ignored) {}
+        try { XposedHelpers.callMethod(blurDr, "setGrayRatio", 0f, 0f, 0f); } catch (Throwable ignored) {}
+
+        // Apply learned smooth Vivo blurLevel / style / perfLevel, or safely probe chooseWindowBlurIteration
+        int targetLevel = (sLearnedBlurLevel > 0) ? sLearnedBlurLevel : -1;
+        if (targetLevel > 0) {
+            try { XposedHelpers.setIntField(blurDr, "mBlurLevel", targetLevel); } catch (Throwable ignored) {}
+        } else {
+            try {
+                XposedHelpers.callMethod(blurDr, "chooseWindowBlurIteration", POPUP_BLUR_RADIUS_PX);
+                int lvl = XposedHelpers.getIntField(blurDr, "mBlurLevel");
+                if (lvl > 10 || lvl <= 0) {
+                    // chooseWindowBlurIteration takes a level (1..7), not radius px
+                    XposedHelpers.callMethod(blurDr, "chooseWindowBlurIteration", 5);
+                    lvl = XposedHelpers.getIntField(blurDr, "mBlurLevel");
+                    if (lvl <= 0 || lvl > 10) {
+                        XposedHelpers.setIntField(blurDr, "mBlurLevel", 5);
+                    }
+                }
+            } catch (Throwable ignored) {
+                try { XposedHelpers.setIntField(blurDr, "mBlurLevel", 5); } catch (Throwable ignored2) {}
+            }
+        }
+
+        if (sLearnedStyle > 0) {
+            try { XposedHelpers.callMethod(blurDr, "setStyle", sLearnedStyle); } catch (Throwable ignored) {}
+        }
+        if (sLearnedPerfLevel >= 0) {
+            try { XposedHelpers.callMethod(blurDr, "setWindowBlurPerfLevel", sLearnedPerfLevel); } catch (Throwable ignored) {}
+        }
+
+        // Guarantee zero grey/dark mask overlays
+        try { XposedHelpers.setFloatField(blurDr, "mMaskOpacity_1", 0f); } catch (Throwable ignored) {}
+        try { XposedHelpers.setFloatField(blurDr, "mMaskOpacity_2", 0f); } catch (Throwable ignored) {}
+        try { XposedHelpers.setFloatField(blurDr, "mMaskOpacity_3", 0f); } catch (Throwable ignored) {}
+        try { XposedHelpers.setIntField(blurDr, "mMaskColor_1", 0); } catch (Throwable ignored) {}
+        try { XposedHelpers.setIntField(blurDr, "mMaskColor_2", 0); } catch (Throwable ignored) {}
+        try { XposedHelpers.setIntField(blurDr, "mMaskColor_3", 0); } catch (Throwable ignored) {}
+        try { XposedHelpers.setFloatField(blurDr, "mBlackAlpha", 0f); } catch (Throwable ignored) {}
+        try { XposedHelpers.setFloatField(blurDr, "mGrayCoefficient", 0f); } catch (Throwable ignored) {}
+        try { XposedHelpers.setFloatField(blurDr, "mBlackCoefficient", 0f); } catch (Throwable ignored) {}
+    }
+
     private static Drawable getOrCreateBlurDrawable(View bgView) {
         if (bgView == null || !bgView.isAttachedToWindow()) return null;
         Drawable existing = CUSTOM_BLUR_DRAWABLES.get(bgView);
@@ -182,19 +243,20 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             Object drObj = XposedHelpers.callMethod(vri, "createBackgroundBlurDrawable");
             if (drObj instanceof Drawable) {
                 Drawable blurDr = (Drawable) drObj;
-                try { XposedHelpers.callMethod(blurDr, "setBlurRadius", POPUP_BLUR_RADIUS_PX); } catch (Throwable ignored) {}
-                try { XposedHelpers.callMethod(blurDr, "setColor", POPUP_BLUR_COLOR); } catch (Throwable ignored) {}
-                // Defensively turn off any Vivo-injected noise/grain on the blur drawable
-                try { XposedHelpers.callMethod(blurDr, "setNoise", false); } catch (Throwable ignored) {}
-                try { XposedHelpers.callMethod(blurDr, "setEnableNoise", false); } catch (Throwable ignored) {}
-                try { XposedHelpers.callMethod(blurDr, "setBlurNoise", 0f); } catch (Throwable ignored) {}
+                configureSmoothVivoBlurDrawable(blurDr);
                 blurDr.setAlpha(255);
                 blurDr.setVisible(true, false);
                 CUSTOM_BLUR_DRAWABLES.put(bgView, blurDr);
 
-                if (sLogCount < 4) {
+                if (sLogCount < 5) {
                     sLogCount++;
-                    XposedBridge.log("HeadsUpPopupHook -> smooth " + POPUP_BLUR_RADIUS_PX + "px blur + AGSL refraction active");
+                    int lvl = -1, style = -1, perf = -1;
+                    try { lvl = XposedHelpers.getIntField(blurDr, "mBlurLevel"); } catch (Throwable ignored) {}
+                    try { style = XposedHelpers.getIntField(blurDr, "mStyle"); } catch (Throwable ignored) {}
+                    try { perf = XposedHelpers.getIntField(blurDr, "mPerfLevel"); } catch (Throwable ignored) {}
+                    XposedBridge.log("HeadsUpPopupHook -> smooth blurDr active: radius=" + POPUP_BLUR_RADIUS_PX
+                            + " mBlurLevel=" + lvl + " mStyle=" + style + " mPerfLevel=" + perf
+                            + " (learned=" + sLearnedBlurLevel + "/" + sLearnedStyle + "/" + sLearnedPerfLevel + ")");
                 }
                 return blurDr;
             }
@@ -254,11 +316,10 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {}
         float fallbackR = dpToPx(bgView, 24f);
 
-        // 1. Smooth SurfaceFlinger hardware backdrop blur (84px — silky, no Kawase grid texture)
+        // 1. Silky multi-pass Vivo GPU backdrop blur (zero tint, zero Kawase dot-grid)
         Drawable blurDr = getOrCreateBlurDrawable(bgView);
         if (blurDr != null) {
-            try { XposedHelpers.callMethod(blurDr, "setBlurRadius", POPUP_BLUR_RADIUS_PX); } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(blurDr, "setColor", POPUP_BLUR_COLOR); } catch (Throwable ignored) {}
+            configureSmoothVivoBlurDrawable(blurDr);
             if (radii != null) {
                 try {
                     XposedHelpers.callMethod(blurDr, "setCornerRadius", radii[0], radii[2], radii[6], radii[4]);
@@ -274,7 +335,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             blurDr.draw(canvas);
         }
 
-        // 2. Curved-glass AGSL optical refraction & subtle prismatic dispersion (inside stock rim)
+        // 2. Curved-glass chromatic caustic refraction inside stock outer rim
         ensureRefractionShader();
         if (sRefractionShader != null && sSetFloat4Uniform != null) {
             try {
@@ -407,6 +468,38 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         final ClassLoader cl = lpparam.classLoader;
         int hooks = 0;
 
+        // 0. Read-only listener on Vivo's own smooth BackgroundBlurDrawables in SystemUI to mirror smooth blurLevel/style
+        Class<?> vivoViewImplForLearn = XposedHelpers.findClassIfExists("android.view.VivoViewImpl", cl);
+        if (vivoViewImplForLearn != null) {
+            try {
+                XposedBridge.hookAllMethods(vivoViewImplForLearn, "setBackgroundBlurDrawableParams", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.args == null || param.args.length == 0 || param.args[0] == null) return;
+                        Object dr = param.args[0];
+                        if (CUSTOM_BLUR_DRAWABLES.containsValue(dr)) return;
+                        try {
+                            int r = XposedHelpers.getIntField(dr, "mBlurRadius");
+                            int lvl = XposedHelpers.getIntField(dr, "mBlurLevel");
+                            int st = XposedHelpers.getIntField(dr, "mStyle");
+                            int perf = XposedHelpers.getIntField(dr, "mPerfLevel");
+                            if (r >= 40 && lvl > 0 && lvl <= 10) {
+                                boolean changed = (sLearnedBlurLevel != lvl || sLearnedStyle != st);
+                                sLearnedBlurLevel = lvl;
+                                if (st > 0) sLearnedStyle = st;
+                                if (perf >= 0) sLearnedPerfLevel = perf;
+                                if (changed) {
+                                    XposedBridge.log("HeadsUpPopupHook -> learned smooth Vivo blur params: r=" + r
+                                            + " level=" + lvl + " style=" + st + " perf=" + perf);
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+        }
+
         // 1. Hook ONLY setPinned (QS/Shade notifications 100% untouched)
         Class<?> expRowCls = XposedHelpers.findClassIfExists(
                 "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow", cl
@@ -425,7 +518,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // 2. NotificationBackgroundView: smooth 84px blur + AGSL optical refraction behind stock rim
+        // 2. NotificationBackgroundView: smooth Vivo blurLevel + chromatic optical refraction behind stock rim
         Class<?> notifBgView = XposedHelpers.findClassIfExists(
                 "com.android.systemui.statusbar.notification.row.NotificationBackgroundView", cl
         );
@@ -505,13 +598,13 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         }
 
         // 4. VivoViewImpl: skip ONLY heavy BG blur/material while strictly pinned (rim/borderlight untouched)
-        Class<?> vivoViewImpl = XposedHelpers.findClassIfExists("android.view.VivoViewImpl", cl);
-        if (vivoViewImpl != null) {
-            for (final Method m : vivoViewImpl.getDeclaredMethods()) {
+        if (vivoViewImplForLearn != null) {
+            for (final Method m : vivoViewImplForLearn.getDeclaredMethods()) {
                 if (m.isSynthetic() || m.isBridge()) continue;
                 String lower = m.getName().toLowerCase(Locale.ROOT);
                 if (lower.startsWith("clear") || lower.startsWith("remove")) continue;
                 if (lower.contains("rim") || lower.contains("border") || lower.contains("space")) continue;
+                if (lower.contains("backgroundblurdrawableparams")) continue;
                 if (lower.startsWith("set") || lower.startsWith("enable") || lower.startsWith("update") || lower.startsWith("apply")) {
                     if (lower.contains("blur") || lower.contains("material") || lower.contains("mask")
                             || lower.contains("darken") || lower.contains("gray")) {
@@ -535,6 +628,6 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             }
         }
 
-        XposedBridge.log("HeadsUpPopupHook -> loaded smooth 84px + AGSL refraction hook (hooks=" + hooks + ")");
+        XposedBridge.log("HeadsUpPopupHook -> loaded smooth multi-pass blur + refraction hook (hooks=" + hooks + ")");
     }
 }
