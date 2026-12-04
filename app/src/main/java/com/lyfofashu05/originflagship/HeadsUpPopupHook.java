@@ -1,10 +1,6 @@
 package com.lyfofashu05.originflagship;
 
 import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.util.TypedValue;
 import android.view.View;
@@ -23,49 +19,9 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class HeadsUpPopupHook implements IXposedHookLoadPackage {
 
-    // Smooth creamy glass blur radius backed by Vivo multi-pass blurLevel (zero 4-tap Kawase dot-grid)
+    // Smooth creamy multi-pass glass blur strictly on pinned popup BG (zero tint, zero custom rim)
     private static final int POPUP_BLUR_RADIUS_PX = 82;
     private static final int POPUP_BLUR_COLOR = 0x00000000;
-
-    // Curved-glass AGSL optical refraction & chromatic dispersion inside the card (preserves stock outer rim)
-    private static final String AGSL_REFRACTION_SHADER =
-            "uniform float4 uRect;\n"
-          + "uniform float4 uRadii;\n"
-          + "half4 main(float2 fragCoord) {\n"
-          + "    float2 center = 0.5 * (uRect.xy + uRect.zw);\n"
-          + "    float2 halfSize = max(0.5 * (uRect.zw - uRect.xy), float2(1.0));\n"
-          + "    float2 p = fragCoord - center;\n"
-          + "    float cornerR = (p.x > 0.0)\n"
-          + "        ? ((p.y > 0.0) ? uRadii.z : uRadii.y)\n"
-          + "        : ((p.y > 0.0) ? uRadii.w : uRadii.x);\n"
-          + "    cornerR = min(cornerR, min(halfSize.x, halfSize.y));\n"
-          + "    float2 q = abs(p) - halfSize + cornerR;\n"
-          + "    float d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - cornerR;\n"
-          + "    if (d >= 0.0) { return half4(0.0); }\n"
-          + "    float distIn = -d;\n"
-          + "    float innerMask = smoothstep(2.5, 6.0, distIn);\n"
-          + "    float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);\n"
-          + "    float2 grad = (max(q.x, q.y) > 0.0)\n"
-          + "        ? normalize(max(q, 0.0) + float2(0.0001)) * s\n"
-          + "        : ((q.x > q.y) ? float2(s.x, 0.0) : float2(0.0, s.y));\n"
-          + "    float curvature = (max(q.x, q.y) > 0.0) ? 1.35 : 0.90;\n"
-          + "    float2 lightTop = normalize(float2(-0.52, -0.85));\n"
-          + "    float2 lightBot = normalize(float2(0.46, 0.89));\n"
-          + "    float primary = pow(max(dot(grad, lightTop), 0.0), 1.35);\n"
-          + "    float bounce  = pow(max(dot(grad, lightBot), 0.0), 1.75) * 0.68;\n"
-          + "    float dirLight = (0.34 + 0.78 * primary + bounce) * curvature;\n"
-          + "    float causticEdge = exp(-pow((distIn - 7.5) / 5.2, 2.0)) * innerMask;\n"
-          + "    float rBand = pow(clamp(1.0 - max(distIn - 2.0, 0.0) / 24.0, 0.0, 1.0), 2.4) * innerMask;\n"
-          + "    float gBand = pow(clamp(1.0 - max(distIn - 3.8, 0.0) / 26.0, 0.0, 1.0), 2.3) * innerMask;\n"
-          + "    float bBand = pow(clamp(1.0 - max(distIn - 5.6, 0.0) / 28.0, 0.0, 1.0), 2.2) * innerMask;\n"
-          + "    float3 prism = float3(rBand * 1.14, gBand * 1.02, bBand * 1.22) * dirLight * 0.22;\n"
-          + "    float3 caustic = float3(1.04, 1.02, 1.08) * causticEdge * (0.10 + 0.16 * primary + 0.09 * bounce);\n"
-          + "    float ny = clamp((fragCoord.y - uRect.y) / max(uRect.w - uRect.y, 1.0), 0.0, 1.0);\n"
-          + "    float meniscus = pow(1.0 - ny, 3.0) * 0.06 * innerMask;\n"
-          + "    float3 rgb = min(prism + caustic + float3(meniscus), float3(0.36));\n"
-          + "    float a = clamp(max(max(rgb.r, rgb.g), rgb.b) * 1.08, 0.0, 0.40);\n"
-          + "    return half4(half3(rgb), half(a));\n"
-          + "}\n";
 
     private static final Map<View, Drawable> CUSTOM_BLUR_DRAWABLES =
             Collections.synchronizedMap(new WeakHashMap<View, Drawable>());
@@ -73,38 +29,16 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             Collections.synchronizedMap(new WeakHashMap<View, Integer>());
     private static final ThreadLocal<Boolean> IN_INTERNAL_OP = new ThreadLocal<>();
 
-    private static final Paint REFRACTION_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private static final RectF CARD_RECT = new RectF();
-    private static final Path CARD_PATH = new Path();
-
     // Learned live from Vivo's own smooth SystemUI BackgroundBlurDrawable instances
     private static volatile int sLearnedBlurLevel = -1;
     private static volatile int sLearnedStyle = -1;
     private static volatile int sLearnedPerfLevel = -1;
-
-    private static volatile Object sRefractionShader = null;
-    private static volatile Method sSetFloat4Uniform = null;
-    private static volatile boolean sShaderInitAttempted = false;
     private static volatile int sLogCount = 0;
 
-    private static void ensureRefractionShader() {
-        if (sShaderInitAttempted) return;
-        sShaderInitAttempted = true;
-        try {
-            Class<?> rtCls = Class.forName("android.graphics.RuntimeShader");
-            Object shader = rtCls.getConstructor(String.class).newInstance(AGSL_REFRACTION_SHADER);
-            Method set4 = rtCls.getMethod(
-                    "setFloatUniform", String.class, float.class, float.class, float.class, float.class
-            );
-            sRefractionShader = shader;
-            sSetFloat4Uniform = set4;
-            REFRACTION_PAINT.setShader((Shader) shader);
-            XposedBridge.log("HeadsUpPopupHook -> AGSL chromatic refraction shader compiled");
-        } catch (Throwable t) {
-            XposedBridge.log("HeadsUpPopupHook -> AGSL refraction init failed: " + t);
-        }
-    }
-
+    /**
+     * STRICT floating popup check: ONLY true when ExpandableNotificationRow.isPinned() is true.
+     * QS, Notification Shade, and Lockscreen notifications remain 100% untouched.
+     */
     private static boolean isStrictlyPinnedRow(Object rowObj) {
         if (!(rowObj instanceof View)) return false;
         View v = (View) rowObj;
@@ -156,6 +90,10 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * Clears ONLY Vivo's heavy tinted background blur on the pinned popup BG view.
+     * NEVER touches rim/borderlight so stock system rims stay 100% untouched.
+     */
     private static void clearVivoBgBlurOnly(View v) {
         if (v == null) return;
         for (String m : new String[]{"clearBlurBg", "clearBlur", "clearMaterial"}) {
@@ -179,8 +117,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * Configures Vivo's multi-pass smooth GPU blur on BackgroundBlurDrawable
-     * (fixes 4-tap Kawase 45-degree dot-grid) while keeping ALL mask/tint opacities strictly 0.
+     * Configures Vivo's silky multi-pass GPU blur (zero Kawase dot-grid, zero grey mask).
      */
     private static void configureSmoothVivoBlurDrawable(Drawable blurDr) {
         if (blurDr == null) return;
@@ -188,10 +125,10 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         try { XposedHelpers.callMethod(blurDr, "setColor", POPUP_BLUR_COLOR); } catch (Throwable ignored) {}
         try { XposedHelpers.callMethod(blurDr, "enableWindowBlurG2Style", 1); } catch (Throwable ignored) {}
         try { XposedHelpers.callMethod(blurDr, "enableDrawFallbackColor", false); } catch (Throwable ignored) {}
+        try { XposedHelpers.callMethod(blurDr, "enableClearFrameRtUpdateWhenPositionLost", true); } catch (Throwable ignored) {}
         try { XposedHelpers.callMethod(blurDr, "setColorGain", 1.18f, 1.04f, 1.02f); } catch (Throwable ignored) {}
         try { XposedHelpers.callMethod(blurDr, "setGrayRatio", 0f, 0f, 0f); } catch (Throwable ignored) {}
 
-        // Apply learned smooth Vivo blurLevel / style / perfLevel, or safely probe chooseWindowBlurIteration
         int targetLevel = (sLearnedBlurLevel > 0) ? sLearnedBlurLevel : -1;
         if (targetLevel > 0) {
             try { XposedHelpers.setIntField(blurDr, "mBlurLevel", targetLevel); } catch (Throwable ignored) {}
@@ -200,7 +137,6 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
                 XposedHelpers.callMethod(blurDr, "chooseWindowBlurIteration", POPUP_BLUR_RADIUS_PX);
                 int lvl = XposedHelpers.getIntField(blurDr, "mBlurLevel");
                 if (lvl > 10 || lvl <= 0) {
-                    // chooseWindowBlurIteration takes a level (1..7), not radius px
                     XposedHelpers.callMethod(blurDr, "chooseWindowBlurIteration", 5);
                     lvl = XposedHelpers.getIntField(blurDr, "mBlurLevel");
                     if (lvl <= 0 || lvl > 10) {
@@ -254,9 +190,9 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
                     try { lvl = XposedHelpers.getIntField(blurDr, "mBlurLevel"); } catch (Throwable ignored) {}
                     try { style = XposedHelpers.getIntField(blurDr, "mStyle"); } catch (Throwable ignored) {}
                     try { perf = XposedHelpers.getIntField(blurDr, "mPerfLevel"); } catch (Throwable ignored) {}
-                    XposedBridge.log("HeadsUpPopupHook -> smooth blurDr active: radius=" + POPUP_BLUR_RADIUS_PX
+                    XposedBridge.log("HeadsUpPopupHook -> pinned popup smooth blur active: radius=" + POPUP_BLUR_RADIUS_PX
                             + " mBlurLevel=" + lvl + " mStyle=" + style + " mPerfLevel=" + perf
-                            + " (learned=" + sLearnedBlurLevel + "/" + sLearnedStyle + "/" + sLearnedPerfLevel + ")");
+                            + " (stock system rims only)");
                 }
                 return blurDr;
             }
@@ -275,8 +211,19 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void drawCustomPopupBgBlurAndRefraction(View bgView, Canvas canvas) {
-        if (bgView == null || canvas == null) return;
+    private static void drawCustomPopupBgBlurOnly(View bgView, View row, Canvas canvas) {
+        if (bgView == null || row == null || canvas == null) return;
+        if (!bgView.isShown() || !row.isShown()) {
+            releaseBlurDrawable(bgView);
+            return;
+        }
+
+        float effAlpha = bgView.getAlpha() * row.getAlpha();
+        if (effAlpha <= 0.02f) {
+            releaseBlurDrawable(bgView);
+            return;
+        }
+
         int w = bgView.getWidth();
         int h = bgView.getHeight();
         if (w <= 0 || h <= 0) return;
@@ -296,10 +243,13 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             if (clipBottom > 0) bottom -= clipBottom;
         } catch (Throwable ignored) {}
 
-        if (bottom <= top) {
+        if (bottom <= top + 2) {
             releaseBlurDrawable(bgView);
             return;
         }
+
+        Drawable blurDr = getOrCreateBlurDrawable(bgView);
+        if (blurDr == null) return;
 
         float[] radii = null;
         try {
@@ -314,49 +264,23 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
                 }
             }
         } catch (Throwable ignored) {}
-        float fallbackR = dpToPx(bgView, 24f);
 
-        // 1. Silky multi-pass Vivo GPU backdrop blur (zero tint, zero Kawase dot-grid)
-        Drawable blurDr = getOrCreateBlurDrawable(bgView);
-        if (blurDr != null) {
-            configureSmoothVivoBlurDrawable(blurDr);
-            if (radii != null) {
-                try {
-                    XposedHelpers.callMethod(blurDr, "setCornerRadius", radii[0], radii[2], radii[6], radii[4]);
-                } catch (Throwable ignored) {
-                    try { XposedHelpers.callMethod(blurDr, "setCornerRadius", radii[0]); } catch (Throwable ignored2) {}
-                }
-            } else {
-                try { XposedHelpers.callMethod(blurDr, "setCornerRadius", fallbackR); } catch (Throwable ignored) {}
-            }
-            blurDr.setAlpha(255);
-            blurDr.setVisible(true, false);
-            blurDr.setBounds(0, top, w, bottom);
-            blurDr.draw(canvas);
-        }
-
-        // 2. Curved-glass chromatic caustic refraction inside stock outer rim
-        ensureRefractionShader();
-        if (sRefractionShader != null && sSetFloat4Uniform != null) {
+        configureSmoothVivoBlurDrawable(blurDr);
+        if (radii != null) {
             try {
-                float tl = (radii != null) ? radii[0] : fallbackR;
-                float tr = (radii != null) ? radii[2] : fallbackR;
-                float br = (radii != null) ? radii[4] : fallbackR;
-                float bl = (radii != null) ? radii[6] : fallbackR;
-
-                sSetFloat4Uniform.invoke(sRefractionShader, "uRect", 0f, (float) top, (float) w, (float) bottom);
-                sSetFloat4Uniform.invoke(sRefractionShader, "uRadii", tl, tr, br, bl);
-
-                CARD_RECT.set(0f, top, w, bottom);
-                CARD_PATH.reset();
-                if (radii != null) {
-                    CARD_PATH.addRoundRect(CARD_RECT, radii, Path.Direction.CW);
-                } else {
-                    CARD_PATH.addRoundRect(CARD_RECT, fallbackR, fallbackR, Path.Direction.CW);
-                }
-                canvas.drawPath(CARD_PATH, REFRACTION_PAINT);
-            } catch (Throwable ignored) {}
+                XposedHelpers.callMethod(blurDr, "setCornerRadius", radii[0], radii[2], radii[6], radii[4]);
+            } catch (Throwable ignored) {
+                try { XposedHelpers.callMethod(blurDr, "setCornerRadius", radii[0]); } catch (Throwable ignored2) {}
+            }
+        } else {
+            try { XposedHelpers.callMethod(blurDr, "setCornerRadius", dpToPx(bgView, 24f)); } catch (Throwable ignored) {}
         }
+
+        int alphaInt = Math.max(0, Math.min(255, Math.round(effAlpha * 255f)));
+        blurDr.setAlpha(alphaInt);
+        blurDr.setVisible(true, false);
+        blurDr.setBounds(0, top, w, bottom);
+        blurDr.draw(canvas);
     }
 
     private static void stripBgTintForPinnedPopup(View bgView) {
@@ -411,6 +335,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
                         if (bg instanceof View) restoreBgOnUnpin((View) bg);
                     } catch (Throwable ignored) {}
                 }
+                // Let SystemUI immediately restore 100% stock Shade/QS/Lockscreen notification state
                 try { XposedHelpers.callMethod(row, "updateBackgroundColors"); } catch (Throwable ignored) {}
                 try { XposedHelpers.callMethod(row, "updateBackgroundTint"); } catch (Throwable ignored) {}
             }
@@ -438,6 +363,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             if (m.isSynthetic() || m.isBridge()) continue;
             String lower = m.getName().toLowerCase(Locale.ROOT);
             if (lower.startsWith("clear") || lower.startsWith("remove")) continue;
+            // Strictly preserve stock system rim & border light
             if (lower.contains("rim") || lower.contains("border")) continue;
             if (lower.contains("blur") || lower.contains("material") || lower.contains("mask")
                     || lower.contains("darken") || lower.contains("gray")) {
@@ -463,16 +389,17 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
+        // Strictly com.android.systemui ONLY
         if (!"com.android.systemui".equals(lpparam.packageName)) return;
 
         final ClassLoader cl = lpparam.classLoader;
         int hooks = 0;
 
-        // 0. Read-only listener on Vivo's own smooth BackgroundBlurDrawables in SystemUI to mirror smooth blurLevel/style
-        Class<?> vivoViewImplForLearn = XposedHelpers.findClassIfExists("android.view.VivoViewImpl", cl);
-        if (vivoViewImplForLearn != null) {
+        // 0. Read-only listener on Vivo's own smooth SystemUI BackgroundBlurDrawables to mirror blurLevel/style
+        Class<?> vivoViewImpl = XposedHelpers.findClassIfExists("android.view.VivoViewImpl", cl);
+        if (vivoViewImpl != null) {
             try {
-                XposedBridge.hookAllMethods(vivoViewImplForLearn, "setBackgroundBlurDrawableParams", new XC_MethodHook() {
+                XposedBridge.hookAllMethods(vivoViewImpl, "setBackgroundBlurDrawableParams", new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         if (param.args == null || param.args.length == 0 || param.args[0] == null) return;
@@ -500,7 +427,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // 1. Hook ONLY setPinned (QS/Shade notifications 100% untouched)
+        // 1. Hook ONLY setPinned (QS, Shade, and Lockscreen notifications 100% untouched)
         Class<?> expRowCls = XposedHelpers.findClassIfExists(
                 "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow", cl
         );
@@ -518,7 +445,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // 2. NotificationBackgroundView: smooth Vivo blurLevel + chromatic optical refraction behind stock rim
+        // 2. NotificationBackgroundView: smooth multi-pass blur behind untouched stock system rims
         Class<?> notifBgView = XposedHelpers.findClassIfExists(
                 "com.android.systemui.statusbar.notification.row.NotificationBackgroundView", cl
         );
@@ -529,10 +456,12 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (!(param.thisObject instanceof View)) return;
                         View bgView = (View) param.thisObject;
-                        if (findStrictlyPinnedRow(bgView) != null) {
+                        View pinnedRow = findStrictlyPinnedRow(bgView);
+                        if (pinnedRow != null) {
                             if (param.args != null && param.args.length > 0 && param.args[0] instanceof Canvas) {
-                                drawCustomPopupBgBlurAndRefraction(bgView, (Canvas) param.args[0]);
+                                drawCustomPopupBgBlurOnly(bgView, pinnedRow, (Canvas) param.args[0]);
                             }
+                            // Do NOT cancel onDraw or draw synthetic rims — stock system rims draw untouched!
                         } else if (CUSTOM_BLUR_DRAWABLES.containsKey(bgView)) {
                             restoreBgOnUnpin(bgView);
                         }
@@ -597,9 +526,9 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             }
         }
 
-        // 4. VivoViewImpl: skip ONLY heavy BG blur/material while strictly pinned (rim/borderlight untouched)
-        if (vivoViewImplForLearn != null) {
-            for (final Method m : vivoViewImplForLearn.getDeclaredMethods()) {
+        // 4. VivoViewImpl: skip ONLY heavy BG blur/material while strictly pinned (stock rims untouched)
+        if (vivoViewImpl != null) {
+            for (final Method m : vivoViewImpl.getDeclaredMethods()) {
                 if (m.isSynthetic() || m.isBridge()) continue;
                 String lower = m.getName().toLowerCase(Locale.ROOT);
                 if (lower.startsWith("clear") || lower.startsWith("remove")) continue;
@@ -628,6 +557,6 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             }
         }
 
-        XposedBridge.log("HeadsUpPopupHook -> loaded smooth multi-pass blur + refraction hook (hooks=" + hooks + ")");
+        XposedBridge.log("HeadsUpPopupHook -> loaded pinned popup smooth blur only (hooks=" + hooks + ", stock rims only)");
     }
 }
