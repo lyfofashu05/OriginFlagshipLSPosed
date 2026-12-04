@@ -1,19 +1,16 @@
 package com.lyfofashu05.originflagship;
 
-import android.content.res.Configuration;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
-import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -24,31 +21,19 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class HeadsUpPopupHook implements IXposedHookLoadPackage {
 
-    private static final int LIGHT_BLUR_RADIUS_PX = 24;
-
-    // Clean neutral frosted glass fills (zero muddy grey/app color tint)
-    private static final int DARK_GLASS_FILL = 0xB8181A20;   // ~72% smoky dark frosted glass
-    private static final int LIGHT_GLASS_FILL = 0xD4F5F7FA;  // ~83% crisp light frosted glass
-    private static final int DARK_GLASS_STROKE = 0x33FFFFFF;
-    private static final int LIGHT_GLASS_STROKE = 0x55FFFFFF;
+    // Smooth real backdrop blur radius (strong visible glass blur, avoids 100px+ GPU lag)
+    private static final int MAX_HEADSUP_BLUR_RADIUS = 42;
 
     private static final Map<View, Boolean> ACTIVE_HEADSUP_ROWS =
             Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
-    private static final Map<View, Object> VIEW_TO_VIVO_IMPL =
-            Collections.synchronizedMap(new WeakHashMap<View, Object>());
-    private static final ThreadLocal<Boolean> IN_POPUP_STYLE = new ThreadLocal<>();
+    private static final Map<View, Integer> SAVED_BG_ALPHAS =
+            Collections.synchronizedMap(new WeakHashMap<View, Integer>());
+    private static final Set<Object> HEADSUP_GEOMETRIES =
+            Collections.newSetFromMap(Collections.synchronizedMap(new WeakHashMap<Object, Boolean>()));
 
-    private static final Paint GLASS_FILL_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private static final Paint GLASS_STROKE_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private static final RectF GLASS_RECT = new RectF();
-    private static final Path GLASS_PATH = new Path();
+    private static final ThreadLocal<Boolean> IN_INTERNAL_UPDATE = new ThreadLocal<>();
 
-    private static volatile int sLogCount = 0;
-
-    static {
-        GLASS_FILL_PAINT.setStyle(Paint.Style.FILL);
-        GLASS_STROKE_PAINT.setStyle(Paint.Style.STROKE);
-    }
+    private static volatile int sGeoLogCount = 0;
 
     private static boolean isHeadsUpRow(Object rowObj) {
         if (rowObj == null) return false;
@@ -88,157 +73,145 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         return false;
     }
 
-    private static boolean isAnyArgHeadsUp(Object[] args) {
-        if (args == null) return false;
+    private static View findHeadsUpViewInArgs(Object[] args) {
+        if (args == null) return null;
         for (Object a : args) {
-            if (a instanceof View && isInsideHeadsUpRow(a)) return true;
-        }
-        return false;
-    }
-
-    private static boolean isDarkMode(View v) {
-        try {
-            int uiMode = v.getResources().getConfiguration().uiMode;
-            return (uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        } catch (Throwable ignored) {
-            return true;
-        }
-    }
-
-    private static float dpToPx(View v, float dp) {
-        try {
-            return TypedValue.applyDimension(
-                    TypedValue.COMPLEX_UNIT_DIP, dp, v.getResources().getDisplayMetrics()
-            );
-        } catch (Throwable ignored) {
-            return dp * 3f;
-        }
-    }
-
-    private static Object getVivoViewImpl(View target) {
-        if (target == null) return null;
-        Object tracked = VIEW_TO_VIVO_IMPL.get(target);
-        if (tracked != null) return tracked;
-        for (String fName : new String[]{"mVivoView", "mVivoViewImpl"}) {
-            try {
-                Object vv = XposedHelpers.getObjectField(target, fName);
-                if (vv != null) {
-                    VIEW_TO_VIVO_IMPL.put(target, vv);
-                    return vv;
-                }
-            } catch (Throwable ignored) {}
+            if (a instanceof View && isInsideHeadsUpRow(a)) {
+                return (View) a;
+            }
         }
         return null;
     }
 
-    private static boolean tryLightweightNativeBlur(View target) {
-        if (target == null) return false;
-        float cornerPx = dpToPx(target, 24f);
-        boolean anyHit = false;
-
-        // Clear heavy grey-tinted material presets first
-        for (String m : new String[]{"clearMaterial", "clearBlurBg"}) {
-            try { XposedHelpers.callMethod(target, m); } catch (Throwable ignored) {}
+    /**
+     * Strips ALL grey/color tint masks and caps heavy blur radius to 42px
+     * on Vivo's BlurGeometry / BlurRuntimeField / material config objects
+     * WITHOUT turning off real backdrop blur.
+     */
+    private static boolean sanitizeBlurObject(Object obj, int depth) {
+        if (obj == null || depth > 1) return false;
+        if (obj instanceof View || obj instanceof Number || obj instanceof String || obj instanceof Boolean) {
+            return false;
         }
-        try { XposedHelpers.callMethod(target, "setMaterial", 0); } catch (Throwable ignored) {}
-
-        Object vivoView = getVivoViewImpl(target);
-        Object[] targets = (vivoView != null) ? new Object[]{vivoView, target} : new Object[]{target};
-
-        for (Object t : targets) {
-            try { XposedHelpers.callMethod(t, "clearMaterial"); } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(t, "setMaterial", 0); } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(t, "setMaterialDarkenPercent", 0f); } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(t, "setMaterialGrayRatio", 0f); } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(t, "setBlurMaskColor", 0); } catch (Throwable ignored) {}
-
-            try { XposedHelpers.callMethod(t, "setBlurMode", 1); anyHit = true; } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(t, "setBlurRadius", (float) LIGHT_BLUR_RADIUS_PX); anyHit = true; } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(t, "setBlurRadius", LIGHT_BLUR_RADIUS_PX); anyHit = true; } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(t, "setBackgroundBlurRadius", LIGHT_BLUR_RADIUS_PX); anyHit = true; } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(t, "setBlurCornerRadius", cornerPx); } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(t, "setBlurAlpha", 1.0f); } catch (Throwable ignored) {}
-        }
-        return anyHit;
-    }
-
-    private static void clearHeavyBlurOnChild(View v) {
-        if (v == null) return;
-        try { XposedHelpers.callMethod(v, "clearMaterial"); } catch (Throwable ignored) {}
-        try { XposedHelpers.callMethod(v, "setMaterial", 0); } catch (Throwable ignored) {}
-        Object vivoView = getVivoViewImpl(v);
-        if (vivoView != null) {
-            try { XposedHelpers.callMethod(vivoView, "clearMaterial"); } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(vivoView, "setMaterial", 0); } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(vivoView, "setBlurMode", 0); } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(vivoView, "setBlurRadius", 0f); } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(vivoView, "setBlurRadius", 0); } catch (Throwable ignored) {}
-        }
-    }
-
-    private static void drawFrostedGlassCard(View bgView, Canvas canvas) {
-        if (bgView == null || canvas == null) return;
-        int w = bgView.getWidth();
-        int h = bgView.getHeight();
-        if (w <= 0 || h <= 0) return;
-
-        int top = 0;
-        int bottom = h;
-        try {
-            int clipTop = XposedHelpers.getIntField(bgView, "mClipTopAmount");
-            if (clipTop > 0 && clipTop < h) top = clipTop;
-        } catch (Throwable ignored) {}
-        try {
-            int actualH = XposedHelpers.getIntField(bgView, "mActualHeight");
-            if (actualH > 0) bottom = actualH;
-        } catch (Throwable ignored) {}
-        try {
-            int clipBottom = XposedHelpers.getIntField(bgView, "mClipBottomAmount");
-            if (clipBottom > 0) bottom -= clipBottom;
-        } catch (Throwable ignored) {}
-
-        if (bottom <= top) return;
-
-        boolean dark = isDarkMode(bgView);
-        GLASS_FILL_PAINT.setColor(dark ? DARK_GLASS_FILL : LIGHT_GLASS_FILL);
-        GLASS_STROKE_PAINT.setColor(dark ? DARK_GLASS_STROKE : LIGHT_GLASS_STROKE);
-        float strokeW = dpToPx(bgView, 0.8f);
-        GLASS_STROKE_PAINT.setStrokeWidth(strokeW);
-
-        float inset = strokeW * 0.5f;
-        GLASS_RECT.set(inset, top + inset, w - inset, bottom - inset);
-
-        float[] radii = null;
-        try {
-            Object rObj = XposedHelpers.getObjectField(bgView, "mCornerRadii");
-            if (rObj instanceof float[] && ((float[]) rObj).length == 8) {
-                float[] arr = (float[]) rObj;
-                for (float r : arr) {
-                    if (r > 1f) {
-                        radii = arr;
-                        break;
+        boolean changed = false;
+        StringBuilder debugInfo = (sGeoLogCount < 4 && depth == 0) ? new StringBuilder() : null;
+        Class<?> cls = obj.getClass();
+        while (cls != null && cls != Object.class) {
+            for (Field f : cls.getDeclaredFields()) {
+                int mod = f.getModifiers();
+                if (Modifier.isStatic(mod) || Modifier.isFinal(mod)) continue;
+                String fn = f.getName().toLowerCase(Locale.ROOT);
+                Class<?> ft = f.getType();
+                try {
+                    f.setAccessible(true);
+                    if (ft == float.class) {
+                        if (fn.contains("blurradius") && !fn.contains("corner")) {
+                            float cur = f.getFloat(obj);
+                            if (cur > MAX_HEADSUP_BLUR_RADIUS) {
+                                f.setFloat(obj, (float) MAX_HEADSUP_BLUR_RADIUS);
+                                changed = true;
+                            }
+                            if (debugInfo != null) debugInfo.append(f.getName()).append("=").append(cur).append(" ");
+                        } else if (fn.contains("maskopacity") || fn.contains("maskalpha")
+                                || fn.contains("darken") || fn.contains("gray")
+                                || fn.contains("mixpercent") || fn.contains("mixratio")
+                                || fn.contains("tintalpha")) {
+                            float cur = f.getFloat(obj);
+                            if (cur != 0f) {
+                                f.setFloat(obj, 0f);
+                                changed = true;
+                            }
+                            if (debugInfo != null) debugInfo.append(f.getName()).append("=").append(cur).append("->0 ");
+                        }
+                    } else if (ft == int.class) {
+                        if (fn.contains("blurradius") && !fn.contains("corner")) {
+                            int cur = f.getInt(obj);
+                            if (cur > MAX_HEADSUP_BLUR_RADIUS) {
+                                f.setInt(obj, MAX_HEADSUP_BLUR_RADIUS);
+                                changed = true;
+                            }
+                            if (debugInfo != null) debugInfo.append(f.getName()).append("=").append(cur).append(" ");
+                        } else if (fn.contains("maskcolor") || fn.contains("tintcolor")
+                                || fn.contains("fallbackcolor") || fn.contains("mixcolor")) {
+                            int cur = f.getInt(obj);
+                            if (cur != 0) {
+                                f.setInt(obj, 0);
+                                changed = true;
+                            }
+                        }
+                    } else if (!ft.isPrimitive() && depth < 1) {
+                        Object nested = f.get(obj);
+                        if (nested != null) {
+                            String ncn = nested.getClass().getName();
+                            if (ncn.contains("BlurGeometry") || ncn.contains("BlurRuntimeField")
+                                    || ncn.contains("BlurParams") || ncn.contains("Material")) {
+                                if (sanitizeBlurObject(nested, depth + 1)) {
+                                    changed = true;
+                                }
+                            }
+                        }
                     }
+                } catch (Throwable ignored) {}
+            }
+            cls = cls.getSuperclass();
+        }
+
+        if (changed && debugInfo != null && sGeoLogCount < 4) {
+            sGeoLogCount++;
+            XposedBridge.log("HeadsUpPopupHook -> sanitized " + obj.getClass().getSimpleName() + ": " + debugInfo);
+        }
+        return changed;
+    }
+
+    private static void trackAndSanitizeBlurGeometriesForView(Object blurRender, View targetView) {
+        if (blurRender == null || targetView == null) return;
+        try {
+            Class<?> c = blurRender.getClass();
+            while (c != null && c != Object.class) {
+                for (Field f : c.getDeclaredFields()) {
+                    if (Modifier.isStatic(f.getModifiers())) continue;
+                    try {
+                        f.setAccessible(true);
+                        Object val = f.get(blurRender);
+                        if (val == null) continue;
+                        if (val instanceof Map) {
+                            Object geo = ((Map<?, ?>) val).get(targetView);
+                            if (geo != null) {
+                                HEADSUP_GEOMETRIES.add(geo);
+                                sanitizeBlurObject(geo, 0);
+                            }
+                        } else if (val.getClass().getName().contains("BlurViewGeometries")) {
+                            Class<?> gc = val.getClass();
+                            while (gc != null && gc != Object.class) {
+                                for (Field gf : gc.getDeclaredFields()) {
+                                    if (Modifier.isStatic(gf.getModifiers())) continue;
+                                    try {
+                                        gf.setAccessible(true);
+                                        Object gval = gf.get(val);
+                                        if (gval instanceof Map) {
+                                            Object geo = ((Map<?, ?>) gval).get(targetView);
+                                            if (geo != null) {
+                                                HEADSUP_GEOMETRIES.add(geo);
+                                                sanitizeBlurObject(geo, 0);
+                                            }
+                                        }
+                                    } catch (Throwable ignored) {}
+                                }
+                                gc = gc.getSuperclass();
+                            }
+                        }
+                    } catch (Throwable ignored) {}
                 }
+                c = c.getSuperclass();
             }
         } catch (Throwable ignored) {}
-
-        GLASS_PATH.reset();
-        if (radii != null) {
-            GLASS_PATH.addRoundRect(GLASS_RECT, radii, Path.Direction.CW);
-        } else {
-            float r = dpToPx(bgView, 24f);
-            GLASS_PATH.addRoundRect(GLASS_RECT, r, r, Path.Direction.CW);
-        }
-
-        canvas.drawPath(GLASS_PATH, GLASS_FILL_PAINT);
-        canvas.drawPath(GLASS_PATH, GLASS_STROKE_PAINT);
     }
 
-    private static void styleBackgroundViewCleanGlass(Object bgObj) {
+    private static void stripBackgroundTintOnly(Object bgObj) {
         if (!(bgObj instanceof View)) return;
         View bgView = (View) bgObj;
 
-        // Strip muddy color tint so our clean frosted glass layer shows cleanly
+        // Strip tint and make card body clear so pure real backdrop blur shows through
         try { XposedHelpers.setIntField(bgView, "mTintColor", 0); } catch (Throwable ignored) {}
         try { XposedHelpers.callMethod(bgView, "setTint", 0); } catch (Throwable ignored) {}
         try { XposedHelpers.callMethod(bgView, "setTintColor", 0); } catch (Throwable ignored) {}
@@ -258,29 +231,50 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             try { viewBg.setTintList(null); } catch (Throwable ignored) {}
         }
 
-        boolean nativeBlurHit = tryLightweightNativeBlur(bgView);
-        bgView.invalidate();
+        try {
+            int curAlpha = XposedHelpers.getIntField(bgView, "mDrawableAlpha");
+            if (!SAVED_BG_ALPHAS.containsKey(bgView)) {
+                SAVED_BG_ALPHAS.put(bgView, curAlpha);
+            }
+            if (curAlpha != 0) {
+                XposedHelpers.callMethod(bgView, "setDrawableAlpha", 0);
+            }
+        } catch (Throwable ignored) {}
 
-        if (sLogCount < 6) {
-            sLogCount++;
-            XposedBridge.log("HeadsUpPopupHook -> frosted glass active (nativeBlurHit=" + nativeBlurHit
-                    + ", hasVivoImpl=" + (getVivoViewImpl(bgView) != null) + ")");
+        // Zero darken/gray mask on mVivoView without clearing real blur!
+        try {
+            Object vivoView = XposedHelpers.getObjectField(bgView, "mVivoView");
+            if (vivoView != null) {
+                try { XposedHelpers.callMethod(vivoView, "setMaterialDarkenPercent", 0f); } catch (Throwable ignored) {}
+                try { XposedHelpers.callMethod(vivoView, "setMaterialGrayRatio", 0f); } catch (Throwable ignored) {}
+                try { XposedHelpers.callMethod(vivoView, "setBlurMaskColor", 0); } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+
+        bgView.invalidate();
+    }
+
+    private static void restoreBackgroundAlpha(Object bgObj) {
+        if (!(bgObj instanceof View)) return;
+        View bgView = (View) bgObj;
+        Integer saved = SAVED_BG_ALPHAS.remove(bgView);
+        if (saved != null) {
+            try { XposedHelpers.callMethod(bgView, "setDrawableAlpha", saved); } catch (Throwable ignored) {}
+            bgView.invalidate();
         }
     }
 
-    private static void applyCleanGlassHeadsUpNow(View row) {
-        if (row == null || Boolean.TRUE.equals(IN_POPUP_STYLE.get())) return;
-        IN_POPUP_STYLE.set(Boolean.TRUE);
+    private static void cleanTintOnHeadsUpRow(View row) {
+        if (row == null || Boolean.TRUE.equals(IN_INTERNAL_UPDATE.get())) return;
+        IN_INTERNAL_UPDATE.set(Boolean.TRUE);
         try {
-            clearHeavyBlurOnChild(row);
             try { XposedHelpers.setIntField(row, "mBgTint", 0); } catch (Throwable ignored) {}
             try { XposedHelpers.setIntField(row, "mCurrentBackgroundTint", 0); } catch (Throwable ignored) {}
             try { XposedHelpers.callMethod(row, "setBackgroundTintColor", 0); } catch (Throwable ignored) {}
 
             for (String fName : new String[]{"mBackgroundNormal", "mBackgroundDimmed"}) {
                 try {
-                    Object bg = XposedHelpers.getObjectField(row, fName);
-                    styleBackgroundViewCleanGlass(bg);
+                    stripBackgroundTintOnly(XposedHelpers.getObjectField(row, fName));
                 } catch (Throwable ignored) {}
             }
 
@@ -289,79 +283,61 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
                 int n = Math.min(vg.getChildCount(), 16);
                 for (int i = 0; i < n; i++) {
                     View child = vg.getChildAt(i);
-                    if (child == null) continue;
-                    if (child.getClass().getName().contains("NotificationBackgroundView")) {
-                        styleBackgroundViewCleanGlass(child);
-                    } else {
-                        clearHeavyBlurOnChild(child);
+                    if (child != null && child.getClass().getName().contains("NotificationBackgroundView")) {
+                        stripBackgroundTintOnly(child);
+                    }
+                }
+            }
+
+            // Re-sanitize all tracked BlurGeometry objects for active Heads-Up
+            synchronized (HEADSUP_GEOMETRIES) {
+                for (Object geo : HEADSUP_GEOMETRIES) {
+                    sanitizeBlurObject(geo, 0);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            IN_INTERNAL_UPDATE.set(Boolean.FALSE);
+        }
+    }
+
+    private static void restoreRowOnUnpin(View row) {
+        if (row == null || Boolean.TRUE.equals(IN_INTERNAL_UPDATE.get())) return;
+        IN_INTERNAL_UPDATE.set(Boolean.TRUE);
+        try {
+            for (String fName : new String[]{"mBackgroundNormal", "mBackgroundDimmed"}) {
+                try { restoreBackgroundAlpha(XposedHelpers.getObjectField(row, fName)); } catch (Throwable ignored) {}
+            }
+            if (row instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) row;
+                int n = Math.min(vg.getChildCount(), 16);
+                for (int i = 0; i < n; i++) {
+                    View child = vg.getChildAt(i);
+                    if (child != null && child.getClass().getName().contains("NotificationBackgroundView")) {
+                        restoreBackgroundAlpha(child);
                     }
                 }
             }
         } catch (Throwable ignored) {
         } finally {
-            IN_POPUP_STYLE.set(Boolean.FALSE);
+            IN_INTERNAL_UPDATE.set(Boolean.FALSE);
         }
     }
 
-    private static void invalidateRowBackgrounds(View row) {
+    private static void scheduleCleanTint(final View row) {
         if (row == null) return;
-        for (String fName : new String[]{"mBackgroundNormal", "mBackgroundDimmed"}) {
-            try {
-                Object bg = XposedHelpers.getObjectField(row, fName);
-                if (bg instanceof View) ((View) bg).invalidate();
-            } catch (Throwable ignored) {}
-        }
-        row.invalidate();
-    }
-
-    private static void scheduleCleanGlassHeadsUp(final View row) {
-        if (row == null) return;
-        applyCleanGlassHeadsUpNow(row);
+        cleanTintOnHeadsUpRow(row);
         Runnable r = new Runnable() {
             @Override
             public void run() {
                 if (isHeadsUpRow(row)) {
-                    applyCleanGlassHeadsUpNow(row);
+                    cleanTintOnHeadsUpRow(row);
                 }
             }
         };
         row.post(r);
         row.postDelayed(r, 60L);
         row.postDelayed(r, 180L);
-    }
-
-    private static int blockHeavyMaterialOnHeadsUpClass(Class<?> cls) {
-        if (cls == null) return 0;
-        int count = 0;
-        for (final Method m : cls.getDeclaredMethods()) {
-            if (m.isSynthetic() || m.isBridge()) continue;
-            String lower = m.getName().toLowerCase(Locale.ROOT);
-            if (lower.startsWith("clear") || lower.startsWith("remove")) continue;
-            if (lower.contains("blur") || lower.contains("material") || lower.contains("mask")
-                    || lower.contains("tint") || lower.contains("apply") || lower.contains("update")) {
-                final Class<?> ret = m.getReturnType();
-                try {
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (Boolean.TRUE.equals(IN_POPUP_STYLE.get())) return;
-                            if (!isAnyArgHeadsUp(param.args)) return;
-                            if (ret == void.class) {
-                                param.setResult(null);
-                            } else if (ret == boolean.class) {
-                                param.setResult(false);
-                            } else if (ret == int.class) {
-                                param.setResult(0);
-                            } else if (ret == float.class) {
-                                param.setResult(0f);
-                            }
-                        }
-                    });
-                    count++;
-                } catch (Throwable ignored) {}
-            }
-        }
-        return count;
     }
 
     @Override
@@ -372,7 +348,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         final ClassLoader cl = lpparam.classLoader;
         int hooks = 0;
 
-        // 1. Track Heads-Up rows on pin/unpin
+        // 1. Track Heads-Up rows on pin/unpin (keep real blur ON, strip only tint)
         Class<?> expRowCls = XposedHelpers.findClassIfExists(
                 "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow", cl
         );
@@ -386,10 +362,10 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
                             || isHeadsUpRow(row);
                     if (active) {
                         ACTIVE_HEADSUP_ROWS.put(row, Boolean.TRUE);
-                        scheduleCleanGlassHeadsUp(row);
+                        scheduleCleanTint(row);
                     } else {
                         ACTIVE_HEADSUP_ROWS.remove(row);
-                        invalidateRowBackgrounds(row);
+                        restoreRowOnUnpin(row);
                     }
                 }
             };
@@ -397,39 +373,24 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             try { XposedBridge.hookAllMethods(expRowCls, "setHeadsUp", pinTracker); hooks++; } catch (Throwable ignored) {}
             try { XposedBridge.hookAllMethods(expRowCls, "setHeadsUpAnimatingAway", pinTracker); hooks++; } catch (Throwable ignored) {}
 
-            XC_MethodHook keepClean = new XC_MethodHook() {
+            XC_MethodHook keepUntinted = new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (param.thisObject instanceof View && isHeadsUpRow(param.thisObject)) {
                         ACTIVE_HEADSUP_ROWS.put((View) param.thisObject, Boolean.TRUE);
-                        applyCleanGlassHeadsUpNow((View) param.thisObject);
+                        cleanTintOnHeadsUpRow((View) param.thisObject);
                     }
                 }
             };
-            try { XposedBridge.hookAllMethods(expRowCls, "updateBackgroundColors", keepClean); hooks++; } catch (Throwable ignored) {}
-            try { XposedBridge.hookAllMethods(expRowCls, "updateBackgroundTint", keepClean); hooks++; } catch (Throwable ignored) {}
+            try { XposedBridge.hookAllMethods(expRowCls, "updateBackgroundColors", keepUntinted); hooks++; } catch (Throwable ignored) {}
+            try { XposedBridge.hookAllMethods(expRowCls, "updateBackgroundTint", keepUntinted); hooks++; } catch (Throwable ignored) {}
         }
 
-        // 2. NotificationBackgroundView: draw clean frosted glass card in exact bounds + strip muddy tint
+        // 2. NotificationBackgroundView: strip tint & keep clear drawable (ZERO fake onDraw fill!)
         Class<?> notifBgView = XposedHelpers.findClassIfExists(
                 "com.android.systemui.statusbar.notification.row.NotificationBackgroundView", cl
         );
         if (notifBgView != null) {
-            try {
-                XposedBridge.hookAllMethods(notifBgView, "onDraw", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!(param.thisObject instanceof View)) return;
-                        if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Canvas)) return;
-                        View bgView = (View) param.thisObject;
-                        if (isInsideHeadsUpRow(bgView)) {
-                            drawFrostedGlassCard(bgView, (Canvas) param.args[0]);
-                        }
-                    }
-                });
-                hooks++;
-            } catch (Throwable ignored) {}
-
             XC_MethodHook zeroTint = new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -443,11 +404,25 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             try { XposedBridge.hookAllMethods(notifBgView, "setTint", zeroTint); hooks++; } catch (Throwable ignored) {}
             try { XposedBridge.hookAllMethods(notifBgView, "setTintColor", zeroTint); hooks++; } catch (Throwable ignored) {}
             try {
+                XposedBridge.hookAllMethods(notifBgView, "setDrawableAlpha", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(IN_INTERNAL_UPDATE.get())) return;
+                        if (isInsideHeadsUpRow(param.thisObject)
+                                && param.args != null && param.args.length > 0
+                                && param.args[0] instanceof Integer) {
+                            param.args[0] = 0;
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+            try {
                 XposedBridge.hookAllMethods(notifBgView, "setCustomBackground", new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        if (!Boolean.TRUE.equals(IN_POPUP_STYLE.get()) && isInsideHeadsUpRow(param.thisObject)) {
-                            styleBackgroundViewCleanGlass(param.thisObject);
+                        if (!Boolean.TRUE.equals(IN_INTERNAL_UPDATE.get()) && isInsideHeadsUpRow(param.thisObject)) {
+                            stripBackgroundTintOnly(param.thisObject);
                         }
                     }
                 });
@@ -455,7 +430,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // 3. Strip row-level background tint on Heads-Up rows
+        // 3. Strip row-level background tint
         for (String clsName : new String[]{
                 "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow",
                 "com.android.systemui.statusbar.notification.row.ActivatableNotificationView"
@@ -476,87 +451,247 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             try { XposedBridge.hookAllMethods(rCls, "setTintColor", clearRowTint); hooks++; } catch (Throwable ignored) {}
         }
 
-        // 4. Block Vivo's heavy grey-tinted material blur controllers on active Heads-Up rows
-        for (String blurClsName : new String[]{
-                "com.vivo.blur.VivoNotificationBlurController",
-                "com.vivo.blur.VivoMaterialBlurDelegator",
-                "com.originui.core.utils.VBlurUtils"
-        }) {
-            Class<?> bCls = XposedHelpers.findClassIfExists(blurClsName, cl);
-            if (bCls != null) {
-                hooks += blockHeavyMaterialOnHeadsUpClass(bCls);
-            }
+        // 4. VivoNotificationBlurController: KEEP real blur ON, ONLY cap laggy radius to 42px
+        Class<?> notifBlurCtrl = XposedHelpers.findClassIfExists("com.vivo.blur.VivoNotificationBlurController", cl);
+        if (notifBlurCtrl != null) {
+            XC_MethodHook capRet = new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (ACTIVE_HEADSUP_ROWS.isEmpty()) return;
+                    Object res = param.getResult();
+                    if (res instanceof Integer && (Integer) res > MAX_HEADSUP_BLUR_RADIUS) {
+                        param.setResult(MAX_HEADSUP_BLUR_RADIUS);
+                    } else if (res instanceof Float && (Float) res > (float) MAX_HEADSUP_BLUR_RADIUS) {
+                        param.setResult((float) MAX_HEADSUP_BLUR_RADIUS);
+                    }
+                }
+            };
+            XC_MethodHook capArg = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (ACTIVE_HEADSUP_ROWS.isEmpty() || param.args == null) return;
+                    for (int i = 0; i < param.args.length; i++) {
+                        if (param.args[i] instanceof Integer && (Integer) param.args[i] > MAX_HEADSUP_BLUR_RADIUS) {
+                            param.args[i] = MAX_HEADSUP_BLUR_RADIUS;
+                        } else if (param.args[i] instanceof Float && (Float) param.args[i] > (float) MAX_HEADSUP_BLUR_RADIUS) {
+                            param.args[i] = (float) MAX_HEADSUP_BLUR_RADIUS;
+                        }
+                    }
+                }
+            };
+            try { XposedBridge.hookAllMethods(notifBlurCtrl, "getNotifBlurRadius", capRet); hooks++; } catch (Throwable ignored) {}
+            try { XposedBridge.hookAllMethods(notifBlurCtrl, "getNotificationBlurRadius", capRet); hooks++; } catch (Throwable ignored) {}
+            try { XposedBridge.hookAllMethods(notifBlurCtrl, "setNotifBlurRadius", capArg); hooks++; } catch (Throwable ignored) {}
         }
 
-        // 5. Track VivoViewImpl <-> View mapping, cap blur radius to 24px, block muddy grey material/mask
-        Class<?> vivoViewImpl = XposedHelpers.findClassIfExists("android.view.VivoViewImpl", cl);
-        if (vivoViewImpl != null) {
-            try {
-                XposedBridge.hookAllConstructors(vivoViewImpl, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        try {
-                            Object v = XposedHelpers.getObjectField(param.thisObject, "mView");
-                            if (v instanceof View) {
-                                VIEW_TO_VIVO_IMPL.put((View) v, param.thisObject);
-                            }
-                        } catch (Throwable ignored) {}
-                    }
-                });
-                hooks++;
-            } catch (Throwable ignored) {}
-
-            for (final Method m : vivoViewImpl.getDeclaredMethods()) {
+        // 5. VivoMaterialBlurDelegator: KEEP real blur ON, zero grey/darken/maskOpacity & cap blurRadius on Heads-Up
+        Class<?> blurDelegator = XposedHelpers.findClassIfExists("com.vivo.blur.VivoMaterialBlurDelegator", cl);
+        if (blurDelegator != null) {
+            for (final Method m : blurDelegator.getDeclaredMethods()) {
                 if (m.isSynthetic() || m.isBridge()) continue;
-                String lower = m.getName().toLowerCase(Locale.ROOT);
-                if (lower.startsWith("clear") || lower.startsWith("remove")) continue;
-
-                if (lower.contains("blurradius")) {
+                final String lower = m.getName().toLowerCase(Locale.ROOT);
+                if (lower.contains("darken") || lower.contains("gray") || lower.contains("mask")
+                        || lower.contains("customized") || lower.contains("blurradius")
+                        || lower.contains("material")) {
                     try {
                         XposedBridge.hookMethod(m, new XC_MethodHook() {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) {
-                                if (Boolean.TRUE.equals(IN_POPUP_STYLE.get())) return;
-                                Object v = null;
-                                try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
-                                if (v instanceof View) VIEW_TO_VIVO_IMPL.put((View) v, param.thisObject);
-                                if (!isInsideHeadsUpRow(v) || param.args == null) return;
+                                if (Boolean.TRUE.equals(IN_INTERNAL_UPDATE.get())) return;
+                                View v = findHeadsUpViewInArgs(param.args);
+                                if (v == null || param.args == null) return;
+
                                 for (int i = 0; i < param.args.length; i++) {
-                                    if (param.args[i] instanceof Integer && (Integer) param.args[i] > LIGHT_BLUR_RADIUS_PX) {
-                                        param.args[i] = LIGHT_BLUR_RADIUS_PX;
-                                    } else if (param.args[i] instanceof Float && (Float) param.args[i] > (float) LIGHT_BLUR_RADIUS_PX) {
-                                        param.args[i] = (float) LIGHT_BLUR_RADIUS_PX;
+                                    Object a = param.args[i];
+                                    if (a == null) continue;
+                                    if (lower.contains("darken") || lower.contains("gray") || lower.contains("maskopacity")) {
+                                        if (a instanceof Float) param.args[i] = 0f;
+                                    } else if (lower.contains("maskcolor") || lower.contains("fallbackcolor")) {
+                                        if (a instanceof Integer) param.args[i] = 0;
+                                    } else if (lower.contains("blurradius") && !lower.contains("corner")) {
+                                        if (a instanceof Integer && (Integer) a > MAX_HEADSUP_BLUR_RADIUS) {
+                                            param.args[i] = MAX_HEADSUP_BLUR_RADIUS;
+                                        } else if (a instanceof Float && (Float) a > (float) MAX_HEADSUP_BLUR_RADIUS) {
+                                            param.args[i] = (float) MAX_HEADSUP_BLUR_RADIUS;
+                                        }
+                                    } else if (lower.contains("customized")) {
+                                        if (a instanceof Float && (Float) a > 0f && (Float) a <= 1.0f) {
+                                            param.args[i] = 0f;
+                                        } else if (a instanceof Integer && (Integer) a > MAX_HEADSUP_BLUR_RADIUS && (Integer) a <= 300) {
+                                            param.args[i] = MAX_HEADSUP_BLUR_RADIUS;
+                                        }
+                                    }
+                                    sanitizeBlurObject(a, 0);
+                                }
+                            }
+                        });
+                        hooks++;
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+
+        // 6. Concrete VivoBlurRender: strip grey mask & cap radius to 42px ONLY on Heads-Up BlurGeometry!
+        Class<?> vivoBlurRender = XposedHelpers.findClassIfExists("android.view.blur.VivoBlurRender", cl);
+        if (vivoBlurRender != null) {
+            for (final Method m : vivoBlurRender.getDeclaredMethods()) {
+                if (m.isSynthetic() || m.isBridge()) continue;
+                final String lower = m.getName().toLowerCase(Locale.ROOT);
+                Class<?>[] pTypes = m.getParameterTypes();
+                boolean hasViewParam = false;
+                boolean hasGeoParam = false;
+                for (Class<?> pt : pTypes) {
+                    if (View.class.isAssignableFrom(pt)) hasViewParam = true;
+                    if (pt.getName().contains("BlurGeometry")) hasGeoParam = true;
+                }
+                if (hasViewParam || hasGeoParam) {
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (ACTIVE_HEADSUP_ROWS.isEmpty() || param.args == null) return;
+                                View hv = findHeadsUpViewInArgs(param.args);
+                                boolean matchedGeo = false;
+                                for (int i = 0; i < param.args.length; i++) {
+                                    Object a = param.args[i];
+                                    if (a == null) continue;
+                                    if (a.getClass().getName().contains("BlurGeometry")) {
+                                        if (hv != null || HEADSUP_GEOMETRIES.contains(a)) {
+                                            HEADSUP_GEOMETRIES.add(a);
+                                            sanitizeBlurObject(a, 0);
+                                            matchedGeo = true;
+                                        }
+                                    }
+                                }
+                                if (hv != null) {
+                                    for (int i = 0; i < param.args.length; i++) {
+                                        Object a = param.args[i];
+                                        if (lower.contains("blurradius") && !lower.contains("corner")) {
+                                            if (a instanceof Integer && (Integer) a > MAX_HEADSUP_BLUR_RADIUS) {
+                                                param.args[i] = MAX_HEADSUP_BLUR_RADIUS;
+                                            } else if (a instanceof Float && (Float) a > (float) MAX_HEADSUP_BLUR_RADIUS) {
+                                                param.args[i] = (float) MAX_HEADSUP_BLUR_RADIUS;
+                                            }
+                                        } else if (lower.contains("darken") || lower.contains("gray") || lower.contains("maskopacity")) {
+                                            if (a instanceof Float) param.args[i] = 0f;
+                                        } else if (lower.contains("maskcolor") || lower.contains("fallbackcolor")) {
+                                            if (a instanceof Integer) param.args[i] = 0;
+                                        }
+                                    }
+                                }
+                                if (hv != null || matchedGeo) {
+                                    param.setObjectExtra("hu_view", hv);
+                                }
+                            }
+
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                Object hvObj = param.getObjectExtra("hu_view");
+                                if (hvObj instanceof View) {
+                                    trackAndSanitizeBlurGeometriesForView(param.thisObject, (View) hvObj);
+                                    Object res = param.getResult();
+                                    if (res != null && res.getClass().getName().contains("BlurGeometry")) {
+                                        HEADSUP_GEOMETRIES.add(res);
+                                        sanitizeBlurObject(res, 0);
                                     }
                                 }
                             }
                         });
                         hooks++;
                     } catch (Throwable ignored) {}
-                } else if (lower.startsWith("set") || lower.startsWith("enable") || lower.startsWith("update") || lower.startsWith("apply")) {
-                    if (lower.contains("material") || lower.contains("mask") || lower.contains("tint")
-                            || lower.contains("darken") || lower.contains("gray")
-                            || lower.contains("space") || lower.contains("borderlight") || lower.contains("rimlight")) {
-                        final Class<?> ret = m.getReturnType();
-                        try {
-                            XposedBridge.hookMethod(m, new XC_MethodHook() {
-                                @Override
-                                protected void beforeHookedMethod(MethodHookParam param) {
-                                    if (Boolean.TRUE.equals(IN_POPUP_STYLE.get())) return;
-                                    Object v = null;
-                                    try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
-                                    if (v instanceof View) VIEW_TO_VIVO_IMPL.put((View) v, param.thisObject);
-                                    if (!isInsideHeadsUpRow(v)) return;
-                                    if (ret == void.class) param.setResult(null);
-                                    else if (ret == boolean.class) param.setResult(false);
-                                }
-                            });
-                            hooks++;
-                        } catch (Throwable ignored) {}
+                }
+            }
+
+            // Re-sanitize tracked Heads-Up BlurGeometry right before frame commit (never touches QS/Lockscreen)
+            XC_MethodHook frameSanitizer = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (ACTIVE_HEADSUP_ROWS.isEmpty() || HEADSUP_GEOMETRIES.isEmpty()) return;
+                    synchronized (HEADSUP_GEOMETRIES) {
+                        for (Object geo : HEADSUP_GEOMETRIES) {
+                            sanitizeBlurObject(geo, 0);
+                        }
                     }
+                }
+            };
+            for (String mName : new String[]{"onPreDraw", "draw", "updateBlur", "updateBlurGeometry", "doFrame"}) {
+                try { XposedBridge.hookAllMethods(vivoBlurRender, mName, frameSanitizer); hooks++; } catch (Throwable ignored) {}
+            }
+        }
+
+        // 7. VivoViewImpl: KEEP setMaterial & real blur ON, ONLY zero mask/darken/gray & cap blurRadius on Heads-Up
+        Class<?> vivoViewImpl = XposedHelpers.findClassIfExists("android.view.VivoViewImpl", cl);
+        if (vivoViewImpl != null) {
+            for (final Method m : vivoViewImpl.getDeclaredMethods()) {
+                if (m.isSynthetic() || m.isBridge()) continue;
+                final String lower = m.getName().toLowerCase(Locale.ROOT);
+                if (lower.startsWith("clear") || lower.startsWith("remove")) continue;
+
+                if (lower.contains("blurradius") && !lower.contains("corner")) {
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                Object v = null;
+                                try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
+                                if (!isInsideHeadsUpRow(v) || param.args == null) return;
+                                for (int i = 0; i < param.args.length; i++) {
+                                    if (param.args[i] instanceof Integer && (Integer) param.args[i] > MAX_HEADSUP_BLUR_RADIUS) {
+                                        param.args[i] = MAX_HEADSUP_BLUR_RADIUS;
+                                    } else if (param.args[i] instanceof Float && (Float) param.args[i] > (float) MAX_HEADSUP_BLUR_RADIUS) {
+                                        param.args[i] = (float) MAX_HEADSUP_BLUR_RADIUS;
+                                    }
+                                }
+                            }
+                        });
+                        hooks++;
+                    } catch (Throwable ignored) {}
+                } else if (lower.contains("darken") || lower.contains("gray") || lower.contains("maskopacity")
+                        || lower.contains("maskcolor") || lower.contains("fallbackcolor")) {
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                Object v = null;
+                                try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
+                                if (!isInsideHeadsUpRow(v) || param.args == null) return;
+                                for (int i = 0; i < param.args.length; i++) {
+                                    if (lower.contains("color") && param.args[i] instanceof Integer) {
+                                        param.args[i] = 0;
+                                    } else if (param.args[i] instanceof Float) {
+                                        param.args[i] = 0f;
+                                    } else if (lower.contains("fallback") && param.args[i] instanceof Boolean) {
+                                        param.args[i] = false;
+                                    }
+                                }
+                            }
+                        });
+                        hooks++;
+                    } catch (Throwable ignored) {}
+                } else if (lower.contains("blurcustomized")) {
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                Object v = null;
+                                try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
+                                if (!isInsideHeadsUpRow(v) || param.args == null) return;
+                                for (int i = 0; i < param.args.length; i++) {
+                                    Object a = param.args[i];
+                                    if (a instanceof Integer && (Integer) a > MAX_HEADSUP_BLUR_RADIUS && (Integer) a <= 300) {
+                                        param.args[i] = MAX_HEADSUP_BLUR_RADIUS;
+                                    } else if (a instanceof Float && (Float) a > 0f && (Float) a <= 1.0f) {
+                                        param.args[i] = 0f;
+                                    }
+                                }
+                            }
+                        });
+                        hooks++;
+                    } catch (Throwable ignored) {}
                 }
             }
         }
 
-        XposedBridge.log("HeadsUpPopupHook -> loaded in SystemUI (hooks=" + hooks + ")");
+        XposedBridge.log("HeadsUpPopupHook -> loaded in SystemUI (hooks=" + hooks + ", realBlur=ON, cap=" + MAX_HEADSUP_BLUR_RADIUS + "px)");
     }
 }
