@@ -3,3 +3,5 @@
 -dontwarn de.robv.android.xposed.**
 
 -keep class com.lyfofashu05.originflagship.LockscreenGlassHook { *; }
+
+-keep class com.lyfofashu05.originflagship.HeadsUpPopupHook { *; }
