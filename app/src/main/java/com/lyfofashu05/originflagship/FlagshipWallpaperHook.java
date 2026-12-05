@@ -25,7 +25,7 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
         String out = u;
         String targetProduct = u.contains("/query/list.do") ? SPOOF_LIVE_PRODUCT : SPOOF_MODEL;
         out = out.replaceAll("(?i)(^|[?&])model=[^&]*(?=&|$)", "$1model=" + SPOOF_MODEL);
-        out = out.replaceAll("(?i)(^|[?out = out.replaceAll("(?i)(^|[?&])proModel=[^&]*(?=&|$)", "$1proModel=" + targetProduct);])(proModel)=[^out = out.replaceAll("(?i)(^|[?&])proModel=[^&]*(?=&|$)", "$1proModel=" + targetProduct);]*(?=out = out.replaceAll("(?i)(^|[?&])proModel=[^&]*(?=&|$)", "$1proModel=" + targetProduct);|$)", "$1$2=" + targetProduct);
+        out = out.replaceAll("(?i)(^|[?&])(proModel)=[^&]*(?=&|$)", "$1$2=" + targetProduct);
         out = out.replaceAll("(?i)(^|[?&])behaviortype=[^&]*(?=&|$)", "$1behaviortype=1,4");
         out = out.replaceAll("(?i)(^|[?&])supportAiPet=0(?=&|$)", "$1supportAiPet=1");
         out = out.replaceAll("(?i)(^|[?&])supportClock=false(?=&|$)", "$1supportClock=true");
