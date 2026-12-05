@@ -9,7 +9,6 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,13 +29,11 @@ public class ThirdClockFontHook implements IXposedHookZygoteInit, IXposedHookLoa
 
     private static final String TAG = "OriginFlagship3rdFont";
     private static final String ASSET_FONT_NAME = "vivoSansClockLightHAVF.ttf";
-    private static final String CUSTOM_FONT_ID_STR = "99";
-    private static final int CUSTOM_FONT_ID_INT = 99;
+    private static final String CUSTOM_FONT_ID = "99";
     private static final String TARGET_MANAGER = "com.vivo.systemuiplugin.keyguard.time.ClockFontManager";
 
     private static volatile String sModuleApkPath = null;
     private static volatile String sExtractedFontPath = null;
-    private static volatile Object sCachedThirdFont = null;
     private static final Set<ClassLoader> sHookedLoaders =
             Collections.newSetFromMap(new ConcurrentHashMap<>());
 
@@ -87,38 +84,55 @@ public class ThirdClockFontHook implements IXposedHookZygoteInit, IXposedHookLoa
         Class<?> mgrCls = XposedHelpers.findClassIfExists(TARGET_MANAGER, cl);
         if (mgrCls == null) return;
 
-        XposedBridge.log(TAG + ": hooking " + TARGET_MANAGER + " on " + cl);
-        for (Method m : mgrCls.getDeclaredMethods()) {
-            String name = m.getName();
-            if ("getClockFonts".equals(name)
-                    || "getClockFontListByType".equals(name)
-                    || "getClockFontConfigs".equals(name)) {
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        Object res = param.getResult();
-                        if (res instanceof List) {
-                            List<?> updated = maybeAppendThirdFont((List<?>) res);
+        XposedBridge.log(TAG + ": hooking ClockFontManager.getArtFonts & initClockFonts");
+
+        // 1. Hook getArtFonts() -> Custom tab stretchable fonts list
+        try {
+            XposedHelpers.findAndHookMethod(mgrCls, "getArtFonts", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Object res = param.getResult();
+                    if (res instanceof List) {
+                        List<?> updated = appendThirdFont((List<?>) res, "getArtFonts");
+                        if (updated != null) {
+                            param.setResult(updated);
+                        }
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": hook getArtFonts err: " + t);
+        }
+
+        // 2. Hook initClockFonts(Context) -> populates clockFonts field used by lockscreen
+        try {
+            XposedHelpers.findAndHookMethod(mgrCls, "initClockFonts", Context.class, new XC_MethodHook() {
+                @Override
+                @SuppressWarnings("unchecked")
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        Field f = XposedHelpers.findFieldIfExists(mgrCls, "clockFonts");
+                        if (f == null) return;
+                        f.setAccessible(true);
+                        Object target = Modifier.isStatic(f.getModifiers()) ? null : param.thisObject;
+                        Object val = f.get(target);
+                        if (val instanceof List) {
+                            List<?> updated = appendThirdFont((List<?>) val, "initClockFonts");
                             if (updated != null) {
-                                param.setResult(updated);
+                                try {
+                                    ((List<Object>) val).add(updated.get(updated.size() - 1));
+                                } catch (Throwable ignored) {
+                                    f.set(target, updated);
+                                }
                             }
                         }
+                    } catch (Throwable t) {
+                        XposedBridge.log(TAG + ": initClockFonts field err: " + t);
                     }
-                });
-            } else if ("getClockFont".equals(name)) {
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (param.getResult() != null || sCachedThirdFont == null) return;
-                        if (param.args != null && param.args.length > 0 && param.args[0] != null) {
-                            String req = param.args[0].toString();
-                            if (CUSTOM_FONT_ID_STR.equals(req)) {
-                                param.setResult(sCachedThirdFont);
-                            }
-                        }
-                    }
-                });
-            }
+                }
+            });
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": hook initClockFonts err: " + t);
         }
     }
 
@@ -164,7 +178,7 @@ public class ThirdClockFontHook implements IXposedHookZygoteInit, IXposedHookLoa
         return null;
     }
 
-    private List<?> maybeAppendThirdFont(List<?> original) {
+    private List<?> appendThirdFont(List<?> original, String source) {
         if (original == null || original.isEmpty()) return null;
         String customPath = ensureExtractedFont();
         if (customPath == null) return null;
@@ -172,112 +186,69 @@ public class ThirdClockFontHook implements IXposedHookZygoteInit, IXposedHookLoa
         Object havfTemplate = null;
         for (Object item : original) {
             if (item == null) continue;
-            if (hasCustomId(item)) return null;
-            if (isHavfItem(item)) {
+            String id = getStringField(item, "fontId");
+            if (CUSTOM_FONT_ID.equals(id)) return null; // already added
+            String path = getStringField(item, "fontPath");
+            if (path != null && path.contains("vivoSansClockHAVF")) {
                 havfTemplate = item;
             }
         }
-        if (havfTemplate == null) return null;
+        if (havfTemplate == null) {
+            // Fallback: clone first item in getArtFonts if path wasn't named vivoSansClockHAVF
+            if ("getArtFonts".equals(source)) {
+                havfTemplate = original.get(0);
+            } else {
+                return null;
+            }
+        }
 
-        Object cloned = cloneClockFont(havfTemplate, customPath);
+        Object cloned = cloneItem(havfTemplate, customPath);
         if (cloned == null) return null;
 
-        sCachedThirdFont = cloned;
         List<Object> copy = new ArrayList<>(original);
         copy.add(cloned);
-        XposedBridge.log(TAG + ": injected 3rd font (total=" + copy.size() + ") -> " + customPath);
+        XposedBridge.log(TAG + ": [" + source + "] injected 3rd font (total=" + copy.size() + ") -> " + cloned);
         return copy;
     }
 
-    private boolean hasCustomId(Object item) {
-        try {
-            for (Field f : getAllFields(item.getClass())) {
-                String n = f.getName().toLowerCase();
-                if (n.contains("fontid") || n.equals("id")) {
-                    f.setAccessible(true);
-                    Object v = f.get(item);
-                    if (v != null && CUSTOM_FONT_ID_STR.equals(v.toString())) return true;
-                }
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
-
-    private boolean isHavfItem(Object item) {
-        try {
-            if (item.toString().contains("vivoSansClockHAVF")) return true;
-            for (Field f : getAllFields(item.getClass())) {
-                if (f.getType() == String.class) {
-                    f.setAccessible(true);
-                    String s = (String) f.get(item);
-                    if (s != null && s.contains("vivoSansClockHAVF")) return true;
-                }
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
-
-    private Object cloneClockFont(Object template, String newPath) {
+    private Object cloneItem(Object template, String newPath) {
         try {
             Class<?> cls = template.getClass();
-            Object instance = null;
-            try {
-                Constructor<?> noArg = cls.getDeclaredConstructor();
-                noArg.setAccessible(true);
-                instance = noArg.newInstance();
-            } catch (Throwable ignored) {
-                for (Constructor<?> c : cls.getDeclaredConstructors()) {
-                    c.setAccessible(true);
-                    Class<?>[] pts = c.getParameterTypes();
-                    Object[] args = new Object[pts.length];
-                    for (int i = 0; i < pts.length; i++) {
-                        if (pts[i] == boolean.class) args[i] = false;
-                        else if (pts[i] == int.class) args[i] = 0;
-                        else if (pts[i] == long.class) args[i] = 0L;
-                        else if (pts[i] == float.class) args[i] = 0f;
-                        else if (pts[i] == double.class) args[i] = 0d;
-                        else args[i] = null;
-                    }
-                    try {
-                        instance = c.newInstance(args);
-                        break;
-                    } catch (Throwable ignored2) {}
-                }
-            }
-            if (instance == null) return null;
+            Constructor<?> noArg = cls.getDeclaredConstructor();
+            noArg.setAccessible(true);
+            Object instance = noArg.newInstance();
 
             for (Field f : getAllFields(cls)) {
                 if (Modifier.isStatic(f.getModifiers())) continue;
                 f.setAccessible(true);
-                Object val = f.get(template);
-                String n = f.getName().toLowerCase();
-
-                if (n.contains("fontid") || n.equals("id")) {
-                    if (f.getType() == int.class || f.getType() == Integer.class) {
-                        f.set(instance, CUSTOM_FONT_ID_INT);
-                    } else if (f.getType() == String.class) {
-                        f.set(instance, CUSTOM_FONT_ID_STR);
-                    } else {
-                        f.set(instance, val);
-                    }
-                } else if (f.getType() == String.class && val instanceof String) {
-                    String s = (String) val;
-                    if (s.contains("vivoSansClockHAVF.ttf") || n.contains("path")) {
-                        f.set(instance, newPath);
-                    } else if (s.contains("vivoSansClockHAVF") || n.contains("name") || n.contains("title")) {
-                        f.set(instance, "vivoSansClockLightHAVF");
-                    } else {
-                        f.set(instance, val);
-                    }
+                String name = f.getName();
+                if ("fontId".equals(name)) {
+                    f.set(instance, CUSTOM_FONT_ID);
+                } else if ("fontPath".equals(name)) {
+                    f.set(instance, newPath);
+                } else if ("isSelected".equals(name)) {
+                    f.set(instance, false);
                 } else {
-                    f.set(instance, val);
+                    f.set(instance, f.get(template));
                 }
             }
             return instance;
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": cloneClockFont error: " + t);
+            XposedBridge.log(TAG + ": cloneItem err: " + t);
             return null;
         }
+    }
+
+    private static String getStringField(Object obj, String fieldName) {
+        try {
+            Field f = XposedHelpers.findFieldIfExists(obj.getClass(), fieldName);
+            if (f != null) {
+                f.setAccessible(true);
+                Object v = f.get(obj);
+                return v != null ? v.toString() : null;
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private static List<Field> getAllFields(Class<?> cls) {
