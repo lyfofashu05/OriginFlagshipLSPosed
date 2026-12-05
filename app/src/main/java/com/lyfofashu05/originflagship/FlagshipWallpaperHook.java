@@ -9,7 +9,6 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
 
-    // Vivo X100 Pro Global (V2324 / PD2324F_EX) — unlocks all 18 Live + 5 Kinetic wallpapers
     private static final String SPOOF_MODEL = "V2324";
     private static final String SPOOF_PRODUCT = "PD2324F_EX";
     private static final String SPOOF_DISPLAY = "PD2324F_EX_A_16.2.16.0.W30";
@@ -22,21 +21,21 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
     private static String rewriteThemeApiUrl(String u) {
         if (u == null || !u.contains("vivoglobal.com") || !u.contains("?")) return u;
         String out = u;
-        out = out.replaceAll("(?i)(^|[?&])model=[^&]+(&|$)", "$1model=" + SPOOF_MODEL + "$2");
-        out = out.replaceAll("(?i)(^|[?&])proModel=[^&]+(&|$)", "$1proModel=" + SPOOF_PRODUCT + "$2");
-        out = out.replaceAll("(?i)(^|[?&])promodel=[^&]+(&|$)", "$1promodel=" + SPOOF_PRODUCT + "$2");
-        out = out.replaceAll("(?i)(^|[?&])behaviortype=[^&]*(&|$)", "$1behaviortype=1,4$2");
-        out = out.replaceAll("(?i)(^|[?&])supportAiPet=0(&|$)", "$1supportAiPet=1$2");
-        out = out.replaceAll("(?i)(^|[?&])supportClock=false(&|$)", "$1supportClock=true$2");
-        out = out.replaceAll("(?i)(^|[?&])isSupportWidget=0(&|$)", "$1isSupportWidget=1$2");
-        out = out.replaceAll("(?i)(^|[?&])widgetEngineVersion=0(&|$)", "$1widgetEngineVersion=2$2");
-        out = out.replaceAll("(?i)(^|[?&])systemCapabilities=\\d+(&|$)", "$1systemCapabilities=63$2");
-        out = out.replaceAll("(?i)(^|[?&])memoryInfo=\\d+(&|$)", "$1memoryInfo=16$2");
-        out = out.replaceAll("(?i)(^|[?&])codeApkVersion=0(&|$)", "$1codeApkVersion=100$2");
-        out = out.replaceAll("(?i)(^|[?&])width=1080(&|$)", "$1width=1260$2");
-        out = out.replaceAll("(?i)(^|[?&])height=2400(&|$)", "$1height=2800$2");
-        out = out.replaceAll("(?i)(^|[?&])maxWidth=1080(&|$)", "$1maxWidth=1260$2");
-        out = out.replaceAll("(?i)(^|[?&])maxHeight=2400(&|$)", "$1maxHeight=2800$2");
+        // Use lookahead (?=&|$) so adjacent duplicate params (proModel & promodel) BOTH get rewritten
+        out = out.replaceAll("(?i)(^|[?&])model=[^&]*(?=&|$)", "$1model=" + SPOOF_MODEL);
+        out = out.replaceAll("(?i)(^|[?&])proModel=[^&]*(?=&|$)", "$1proModel=" + SPOOF_PRODUCT);
+        out = out.replaceAll("(?i)(^|[?&])behaviortype=[^&]*(?=&|$)", "$1behaviortype=1,4");
+        out = out.replaceAll("(?i)(^|[?&])supportAiPet=0(?=&|$)", "$1supportAiPet=1");
+        out = out.replaceAll("(?i)(^|[?&])supportClock=false(?=&|$)", "$1supportClock=true");
+        out = out.replaceAll("(?i)(^|[?&])isSupportWidget=0(?=&|$)", "$1isSupportWidget=1");
+        out = out.replaceAll("(?i)(^|[?&])widgetEngineVersion=0(?=&|$)", "$1widgetEngineVersion=2");
+        out = out.replaceAll("(?i)(^|[?&])systemCapabilities=\\d+(?=&|$)", "$1systemCapabilities=63");
+        out = out.replaceAll("(?i)(^|[?&])memoryInfo=\\d+(?=&|$)", "$1memoryInfo=16");
+        out = out.replaceAll("(?i)(^|[?&])codeApkVersion=0(?=&|$)", "$1codeApkVersion=100");
+        out = out.replaceAll("(?i)(^|[?&])width=1080(?=&|$)", "$1width=1260");
+        out = out.replaceAll("(?i)(^|[?&])height=2400(?=&|$)", "$1height=2800");
+        out = out.replaceAll("(?i)(^|[?&])maxWidth=1080(?=&|$)", "$1maxWidth=1260");
+        out = out.replaceAll("(?i)(^|[?&])maxHeight=2400(?=&|$)", "$1maxHeight=2800");
         return out;
     }
 
@@ -47,7 +46,7 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
         final ClassLoader cl = lpparam.classLoader;
         int hooks = 0;
 
-        // 1. Spoof ALL model/product/tier/feature SystemProperties read by com.bbk.theme
+        // 1. Spoof SystemProperties inside com.bbk.theme
         Class<?> sysProps = XposedHelpers.findClassIfExists("android.os.SystemProperties", cl);
         if (sysProps != null) {
             XC_MethodHook propHook = new XC_MethodHook() {
@@ -126,7 +125,7 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // 2. Spoof Build & FtBuild inside com.bbk.theme
+        // 2. Spoof Build & FtBuild
         try { XposedHelpers.setStaticObjectField(android.os.Build.class, "MODEL", SPOOF_MODEL); } catch (Throwable ignored) {}
         try { XposedHelpers.setStaticObjectField(android.os.Build.class, "DEVICE", SPOOF_PRODUCT); } catch (Throwable ignored) {}
         try { XposedHelpers.setStaticObjectField(android.os.Build.class, "PRODUCT", SPOOF_PRODUCT); } catch (Throwable ignored) {}
@@ -160,11 +159,18 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
             try { XposedBridge.hookAllMethods(reqParams, "getProduct", XC_MethodReplacement.returnConstant(SPOOF_PRODUCT)); hooks++; } catch (Throwable ignored) {}
         }
 
-        // 4. Bypass local behavior / live wallpaper filtering
+        // 4. Bypass local behavior / kinetic / live wallpaper hiding gates
         Class<?> behaviorImpl = XposedHelpers.findClassIfExists("com.bbk.theme.behavior.BehaviorWallpaperServiceImpl", cl);
         if (behaviorImpl != null) {
             try { XposedBridge.hookAllMethods(behaviorImpl, "shouldFilterBehavior", XC_MethodReplacement.DO_NOTHING); hooks++; } catch (Throwable ignored) {}
             try { XposedBridge.hookAllMethods(behaviorImpl, "shouldFilterBehaviorOrLiveWallpaperOrCard", XC_MethodReplacement.DO_NOTHING); hooks++; } catch (Throwable ignored) {}
+            try { XposedBridge.hookAllMethods(behaviorImpl, "isBehaviorWallPaperExists", XC_MethodReplacement.returnConstant(true)); hooks++; } catch (Throwable ignored) {}
+        }
+
+        Class<?> behaviorApkCheck = XposedHelpers.findClassIfExists("x5.b", cl);
+        if (behaviorApkCheck != null) {
+            try { XposedBridge.hookAllMethods(behaviorApkCheck, "isBehaviorApkExist", XC_MethodReplacement.returnConstant(true)); hooks++; } catch (Throwable ignored) {}
+            try { XposedBridge.hookAllMethods(behaviorApkCheck, "isBehaviorWallPaperExists", XC_MethodReplacement.returnConstant(true)); hooks++; } catch (Throwable ignored) {}
         }
 
         // 5. Unlock lockscreen & editor live wallpaper capability checks
