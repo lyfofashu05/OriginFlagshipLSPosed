@@ -9,9 +9,10 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
 
-    // Global Flagship identity (Vivo X200 Pro Global) — scoped ONLY to com.bbk.theme
+    // Vivo X200 Pro Global identity — scoped strictly to com.bbk.theme
     private static final String SPOOF_MODEL = "V2413";
     private static final String SPOOF_PRODUCT = "PD2405F_EX";
+    private static final String SPOOF_DISPLAY = "PD2405F_EX_A_16.2.16.0.W30";
     private static final String SPOOF_SERIES = "X";
     private static final String SPOOF_TIER = "3";
 
@@ -22,7 +23,7 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
         final ClassLoader cl = lpparam.classLoader;
         int hooks = 0;
 
-        // 1. Spoof model/product/tier SystemProperties ONLY inside com.bbk.theme
+        // 1. Spoof model/product/display/tier SystemProperties ONLY inside com.bbk.theme
         Class<?> sysProps = XposedHelpers.findClassIfExists("android.os.SystemProperties", cl);
         if (sysProps != null) {
             XC_MethodHook propHook = new XC_MethodHook() {
@@ -40,6 +41,9 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
                         case "ro.build.product":
                         case "ro.vivo.product.platform":
                             param.setResult(SPOOF_PRODUCT);
+                            break;
+                        case "ro.build.display.id":
+                            param.setResult(SPOOF_DISPLAY);
                             break;
                         case "ro.vivo.product.series":
                             param.setResult(SPOOF_SERIES);
@@ -64,17 +68,18 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // 2. Spoof FtBuild.getProductName() & Build.MODEL/DEVICE inside com.bbk.theme
+        // 2. Spoof Build & FtBuild inside com.bbk.theme
         try { XposedHelpers.setStaticObjectField(android.os.Build.class, "MODEL", SPOOF_MODEL); } catch (Throwable ignored) {}
         try { XposedHelpers.setStaticObjectField(android.os.Build.class, "DEVICE", SPOOF_PRODUCT); } catch (Throwable ignored) {}
         try { XposedHelpers.setStaticObjectField(android.os.Build.class, "PRODUCT", SPOOF_PRODUCT); } catch (Throwable ignored) {}
+        try { XposedHelpers.setStaticObjectField(android.os.Build.class, "DISPLAY", SPOOF_DISPLAY); } catch (Throwable ignored) {}
 
         Class<?> ftBuild = XposedHelpers.findClassIfExists("android.os.FtBuild", cl);
         if (ftBuild != null) {
             try { XposedBridge.hookAllMethods(ftBuild, "getProductName", XC_MethodReplacement.returnConstant(SPOOF_PRODUCT)); hooks++; } catch (Throwable ignored) {}
         }
 
-        // 3. Spoof Theme Store model, series & AI/EffectEngine network request params
+        // 3. Spoof Theme Store model, series & Vivo internal utils
         Class<?> themeUtils = XposedHelpers.findClassIfExists("com.bbk.theme.utils.ThemeUtils", cl);
         if (themeUtils != null) {
             try { XposedBridge.hookAllMethods(themeUtils, "getModel", XC_MethodReplacement.returnConstant(SPOOF_MODEL)); hooks++; } catch (Throwable ignored) {}
@@ -84,6 +89,11 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
         Class<?> seriesUtil = XposedHelpers.findClassIfExists("com.bbk.theme.utils.o1", cl);
         if (seriesUtil != null) {
             try { XposedBridge.hookAllMethods(seriesUtil, "getProductSeries", XC_MethodReplacement.returnConstant(SPOOF_SERIES)); hooks++; } catch (Throwable ignored) {}
+        }
+
+        Class<?> sysUtils = XposedHelpers.findClassIfExists("com.vivo.ic.SystemUtils", cl);
+        if (sysUtils != null) {
+            try { XposedBridge.hookAllMethods(sysUtils, "getProductName", XC_MethodReplacement.returnConstant(SPOOF_PRODUCT)); hooks++; } catch (Throwable ignored) {}
         }
 
         Class<?> reqParams = XposedHelpers.findClassIfExists("com.vivo.effectengine.aisdk.network.params.CommonRequestParams", cl);
@@ -115,6 +125,6 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
             try { XposedBridge.hookAllMethods(editDesc, "isSupportLiveResDir", XC_MethodReplacement.returnConstant(true)); hooks++; } catch (Throwable ignored) {}
         }
 
-        XposedBridge.log("FlagshipWallpaperHook -> loaded in com.bbk.theme (hooks=" + hooks + ", spoof=" + SPOOF_MODEL + "/" + SPOOF_PRODUCT + ")");
+        XposedBridge.log("FlagshipWallpaperHook -> ACTIVE in " + lpparam.processName + " (hooks=" + hooks + ", spoof=" + SPOOF_MODEL + "/" + SPOOF_PRODUCT + ")");
     }
 }
