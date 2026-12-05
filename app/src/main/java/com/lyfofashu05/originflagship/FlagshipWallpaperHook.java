@@ -13,8 +13,11 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
     private static final String SPOOF_MODEL = "V2413";
     private static final String SPOOF_PRODUCT = "PD2405F_EX";
     private static final String SPOOF_DISPLAY = "PD2405F_EX_A_16.2.16.0.W30";
+    private static final String SPOOF_INTERNET_NAME = "vivo X200 Pro";
     private static final String SPOOF_SERIES = "X";
     private static final String SPOOF_TIER = "3";
+
+    private static volatile int sUrlLogCount = 0;
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
@@ -23,7 +26,7 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
         final ClassLoader cl = lpparam.classLoader;
         int hooks = 0;
 
-        // 1. Spoof model/product/display/tier SystemProperties ONLY inside com.bbk.theme
+        // 1. Spoof ALL model/product/tier/feature SystemProperties read by com.bbk.theme
         Class<?> sysProps = XposedHelpers.findClassIfExists("android.os.SystemProperties", cl);
         if (sysProps != null) {
             XC_MethodHook propHook = new XC_MethodHook() {
@@ -35,9 +38,12 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
                         case "ro.product.model":
                         case "ro.vivo.product.model":
                         case "ro.vivo.product.release.model":
+                        case "ro.vivo.coop.model":
                             param.setResult(SPOOF_MODEL);
                             break;
+                        case "ro.product.model.bbk":
                         case "ro.product.device":
+                        case "ro.product.name":
                         case "ro.build.product":
                         case "ro.vivo.product.platform":
                             param.setResult(SPOOF_PRODUCT);
@@ -45,11 +51,22 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
                         case "ro.build.display.id":
                             param.setResult(SPOOF_DISPLAY);
                             break;
+                        case "ro.vivo.internet.name":
+                        case "ro.vivo.product.release.name":
+                            param.setResult(SPOOF_INTERNET_NAME);
+                            break;
                         case "ro.vivo.product.series":
                             param.setResult(SPOOF_SERIES);
                             break;
                         case "ro.system.vivo.tierlevel":
+                        case "ro.system.vivo.dp.level":
                             param.setResult(SPOOF_TIER);
+                            break;
+                        case "ro.vivo.keyguard_full_aod.enable":
+                        case "persist.vivo.phone.smart_aod":
+                        case "persist.vivo.enable_liquid.animation":
+                        case "persist.sys.originui.aiosenabled":
+                            param.setResult("1");
                             break;
                     }
                 }
@@ -59,8 +76,28 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
                 XposedBridge.hookAllMethods(sysProps, "getInt", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.args != null && param.args.length > 0 && "ro.system.vivo.tierlevel".equals(param.args[0])) {
+                        if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof String)) return;
+                        String k = (String) param.args[0];
+                        if ("ro.system.vivo.tierlevel".equals(k) || "ro.system.vivo.dp.level".equals(k)) {
                             param.setResult(3);
+                        } else if ("ro.vivo.keyguard_full_aod.enable".equals(k)
+                                || "persist.vivo.phone.smart_aod".equals(k)
+                                || "persist.vivo.enable_liquid.animation".equals(k)) {
+                            param.setResult(1);
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+            try {
+                XposedBridge.hookAllMethods(sysProps, "getBoolean", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof String)) return;
+                        String k = (String) param.args[0];
+                        if ("persist.vivo.enable_liquid.animation".equals(k)
+                                || "persist.sys.originui.aiosenabled".equals(k)) {
+                            param.setResult(true);
                         }
                     }
                 });
@@ -125,6 +162,24 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
             try { XposedBridge.hookAllMethods(editDesc, "isSupportLiveResDir", XC_MethodReplacement.returnConstant(true)); hooks++; } catch (Throwable ignored) {}
         }
 
-        XposedBridge.log("FlagshipWallpaperHook -> ACTIVE in " + lpparam.processName + " (hooks=" + hooks + ", spoof=" + SPOOF_MODEL + "/" + SPOOF_PRODUCT + ")");
+        // 6. Lightweight API URL logger (first 12 wallpaper/live/behavior requests only) to verify spoofed params
+        try {
+            XposedHelpers.findAndHookConstructor(java.net.URL.class, String.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (sUrlLogCount >= 12 || param.args == null || !(param.args[0] instanceof String)) return;
+                    String u = (String) param.args[0];
+                    String low = u.toLowerCase();
+                    if (low.contains("wallpaper") || low.contains("behavior") || low.contains("live")) {
+                        sUrlLogCount++;
+                        XposedBridge.log("FlagshipWallpaperHook [API]: " + u);
+                    }
+                }
+            });
+            hooks++;
+        } catch (Throwable ignored) {}
+
+        XposedBridge.log("FlagshipWallpaperHook -> ACTIVE in " + lpparam.processName
+                + " (hooks=" + hooks + ", spoof=" + SPOOF_MODEL + "/" + SPOOF_PRODUCT + ")");
     }
 }
