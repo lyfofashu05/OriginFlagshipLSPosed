@@ -2,14 +2,19 @@ package com.lyfofashu05.originflagship;
 
 import android.app.AndroidAppHelper;
 import android.content.Context;
+import android.content.res.AssetManager;
 import android.graphics.Typeface;
+import android.util.Log;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -29,13 +34,18 @@ public class ThirdClockFontHook implements IXposedHookZygoteInit, IXposedHookLoa
 
     private static final String TAG = "OriginFlagship3rdFont";
     private static final String ASSET_FONT_NAME = "vivoSansClockLightHAVF.ttf";
-    private static final String CUSTOM_FONT_ID = "99";
+    private static final String CUSTOM_FONT_ID = "8";
     private static final String TARGET_MANAGER = "com.vivo.systemuiplugin.keyguard.time.ClockFontManager";
 
     private static volatile String sModuleApkPath = null;
     private static volatile String sExtractedFontPath = null;
     private static final Set<ClassLoader> sHookedLoaders =
             Collections.newSetFromMap(new ConcurrentHashMap<>());
+
+    private static void log(String msg) {
+        Log.i(TAG, msg);
+        XposedBridge.log(TAG + ": " + msg);
+    }
 
     @Override
     public void initZygote(StartupParam startupParam) {
@@ -50,10 +60,68 @@ public class ThirdClockFontHook implements IXposedHookZygoteInit, IXposedHookLoa
             return;
         }
 
-        XposedBridge.log(TAG + ": loaded in " + pkg);
+        log("loaded in " + pkg);
+        hookAssetManagerJson();
         tryHookManager(lpparam.classLoader);
         hookDynamicPluginLoad();
         hookTypefaceResolution();
+    }
+
+    private void hookAssetManagerJson() {
+        XC_MethodHook jsonHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (param.args == null || param.args.length == 0) return;
+                String name = (String) param.args[0];
+                if (!"clock_fonts.json".equals(name)) return;
+                Object res = param.getResult();
+                if (!(res instanceof InputStream)) return;
+
+                String customPath = ensureExtractedFont();
+                if (customPath == null) {
+                    log("clock_fonts.json opened but customPath is null");
+                    return;
+                }
+
+                try {
+                    InputStream in = (InputStream) res;
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        baos.write(buf, 0, n);
+                    }
+                    in.close();
+
+                    String json = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                    if (!json.contains(ASSET_FONT_NAME)) {
+                        int idx = json.lastIndexOf(']');
+                        if (idx > 0) {
+                            String entry = ",\n  {\n"
+                                    + "    \"font_id\": \"" + CUSTOM_FONT_ID + "\",\n"
+                                    + "    \"font_path\": \"" + customPath + "\",\n"
+                                    + "    \"support_weight\": 0,\n"
+                                    + "    \"weight_min\": 400,\n"
+                                    + "    \"weight_max\": 900,\n"
+                                    + "    \"weight_default\": 550\n"
+                                    + "  }\n";
+                            json = json.substring(0, idx) + entry + json.substring(idx);
+                            log("injected font_id=" + CUSTOM_FONT_ID + " into clock_fonts.json -> " + customPath);
+                        }
+                    }
+                    param.setResult(new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
+                } catch (Throwable t) {
+                    log("clock_fonts.json hook err: " + t);
+                }
+            }
+        };
+
+        try {
+            XposedHelpers.findAndHookMethod(AssetManager.class, "open", String.class, jsonHook);
+        } catch (Throwable ignored) {}
+        try {
+            XposedHelpers.findAndHookMethod(AssetManager.class, "open", String.class, int.class, jsonHook);
+        } catch (Throwable ignored) {}
     }
 
     private void hookDynamicPluginLoad() {
@@ -84,16 +152,16 @@ public class ThirdClockFontHook implements IXposedHookZygoteInit, IXposedHookLoa
         Class<?> mgrCls = XposedHelpers.findClassIfExists(TARGET_MANAGER, cl);
         if (mgrCls == null) return;
 
-        XposedBridge.log(TAG + ": hooking ClockFontManager.getArtFonts & initClockFonts");
-
-        // 1. Hook getArtFonts() -> Custom tab stretchable fonts list
+        log("hooking ClockFontManager.getArtFonts");
         try {
             XposedHelpers.findAndHookMethod(mgrCls, "getArtFonts", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     Object res = param.getResult();
                     if (res instanceof List) {
-                        List<?> updated = appendThirdFont((List<?>) res, "getArtFonts");
+                        List<?> list = (List<?>) res;
+                        log("getArtFonts() returned size=" + list.size());
+                        List<?> updated = ensureThirdFontInList(list);
                         if (updated != null) {
                             param.setResult(updated);
                         }
@@ -101,38 +169,7 @@ public class ThirdClockFontHook implements IXposedHookZygoteInit, IXposedHookLoa
                 }
             });
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": hook getArtFonts err: " + t);
-        }
-
-        // 2. Hook initClockFonts(Context) -> populates clockFonts field used by lockscreen
-        try {
-            XposedHelpers.findAndHookMethod(mgrCls, "initClockFonts", Context.class, new XC_MethodHook() {
-                @Override
-                @SuppressWarnings("unchecked")
-                protected void afterHookedMethod(MethodHookParam param) {
-                    try {
-                        Field f = XposedHelpers.findFieldIfExists(mgrCls, "clockFonts");
-                        if (f == null) return;
-                        f.setAccessible(true);
-                        Object target = Modifier.isStatic(f.getModifiers()) ? null : param.thisObject;
-                        Object val = f.get(target);
-                        if (val instanceof List) {
-                            List<?> updated = appendThirdFont((List<?>) val, "initClockFonts");
-                            if (updated != null) {
-                                try {
-                                    ((List<Object>) val).add(updated.get(updated.size() - 1));
-                                } catch (Throwable ignored) {
-                                    f.set(target, updated);
-                                }
-                            }
-                        }
-                    } catch (Throwable t) {
-                        XposedBridge.log(TAG + ": initClockFonts field err: " + t);
-                    }
-                }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": hook initClockFonts err: " + t);
+            log("hook getArtFonts err: " + t);
         }
     }
 
@@ -173,12 +210,12 @@ public class ThirdClockFontHook implements IXposedHookZygoteInit, IXposedHookLoa
                 return sExtractedFontPath;
             }
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": extract error: " + t);
+            log("extract error: " + t);
         }
         return null;
     }
 
-    private List<?> appendThirdFont(List<?> original, String source) {
+    private List<?> ensureThirdFontInList(List<?> original) {
         if (original == null || original.isEmpty()) return null;
         String customPath = ensureExtractedFont();
         if (customPath == null) return null;
@@ -187,54 +224,34 @@ public class ThirdClockFontHook implements IXposedHookZygoteInit, IXposedHookLoa
         for (Object item : original) {
             if (item == null) continue;
             String id = getStringField(item, "fontId");
-            if (CUSTOM_FONT_ID.equals(id)) return null; // already added
+            if (CUSTOM_FONT_ID.equals(id)) return null; // already present from JSON!
             String path = getStringField(item, "fontPath");
-            if (path != null && path.contains("vivoSansClockHAVF")) {
+            if ("6".equals(id) || (path != null && path.contains("vivoSansClockHAVF"))) {
                 havfTemplate = item;
             }
         }
-        if (havfTemplate == null) {
-            // Fallback: clone first item in getArtFonts if path wasn't named vivoSansClockHAVF
-            if ("getArtFonts".equals(source)) {
-                havfTemplate = original.get(0);
-            } else {
-                return null;
-            }
-        }
+        if (havfTemplate == null) havfTemplate = original.get(0);
 
-        Object cloned = cloneItem(havfTemplate, customPath);
-        if (cloned == null) return null;
-
-        List<Object> copy = new ArrayList<>(original);
-        copy.add(cloned);
-        XposedBridge.log(TAG + ": [" + source + "] injected 3rd font (total=" + copy.size() + ") -> " + cloned);
-        return copy;
-    }
-
-    private Object cloneItem(Object template, String newPath) {
         try {
-            Class<?> cls = template.getClass();
+            Class<?> cls = havfTemplate.getClass();
             Constructor<?> noArg = cls.getDeclaredConstructor();
             noArg.setAccessible(true);
             Object instance = noArg.newInstance();
-
             for (Field f : getAllFields(cls)) {
                 if (Modifier.isStatic(f.getModifiers())) continue;
                 f.setAccessible(true);
-                String name = f.getName();
-                if ("fontId".equals(name)) {
-                    f.set(instance, CUSTOM_FONT_ID);
-                } else if ("fontPath".equals(name)) {
-                    f.set(instance, newPath);
-                } else if ("isSelected".equals(name)) {
-                    f.set(instance, false);
-                } else {
-                    f.set(instance, f.get(template));
-                }
+                String n = f.getName();
+                if ("fontId".equals(n)) f.set(instance, CUSTOM_FONT_ID);
+                else if ("fontPath".equals(n)) f.set(instance, customPath);
+                else if ("isSelected".equals(n)) f.set(instance, false);
+                else f.set(instance, f.get(havfTemplate));
             }
-            return instance;
+            List<Object> copy = new ArrayList<>(original);
+            copy.add(instance);
+            log("getArtFonts fallback appended font_id=" + CUSTOM_FONT_ID + " (total=" + copy.size() + ")");
+            return copy;
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": cloneItem err: " + t);
+            log("fallback clone err: " + t);
             return null;
         }
     }
