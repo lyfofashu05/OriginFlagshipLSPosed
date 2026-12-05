@@ -9,3 +9,7 @@
 # Keep all Xposed entry classes from being stripped/renamed by R8
 -keep class * implements de.robv.android.xposed.IXposedHookLoadPackage { *; }
 -keep class com.lyfofashu05.originflagship.FlagshipWallpaperHook { *; }
+
+# OriginFlagship ThirdClockFontHook (do not obfuscate)
+-keep class com.lyfofashu05.originflagship.ThirdClockFontHook { *; }
+-keep class com.lyfofashu05.originflagship.ThirdClockFontHook$* { *; }
