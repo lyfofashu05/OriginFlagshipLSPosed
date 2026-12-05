@@ -23,7 +23,7 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
     private static String rewriteThemeApiUrl(String u) {
         if (u == null || !u.contains("vivoglobal.com") || !u.contains("?")) return u;
         String out = u;
-        String targetProduct = u.contains("/query/list.do") ? SPOOF_LIVE_PRODUCT : SPOOF_PRODUCT;
+        String targetProduct = u.contains("/query/list.do") ? SPOOF_LIVE_PRODUCT : SPOOF_MODEL;
         out = out.replaceAll("(?i)(^|[?&])model=[^&]*(?=&|$)", "$1model=" + SPOOF_MODEL);
         out = out.replaceAll("(?i)(^|[?&])proModel=[^&]*(?=&|$)", "$1proModel=" + targetProduct);
         out = out.replaceAll("(?i)(^|[?&])behaviortype=[^&]*(?=&|$)", "$1behaviortype=1,4");
