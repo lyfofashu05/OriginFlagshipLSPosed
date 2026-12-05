@@ -9,15 +9,36 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
 
-    // Vivo X200 Pro Global identity — scoped strictly to com.bbk.theme
-    private static final String SPOOF_MODEL = "V2413";
-    private static final String SPOOF_PRODUCT = "PD2405F_EX";
-    private static final String SPOOF_DISPLAY = "PD2405F_EX_A_16.2.16.0.W30";
-    private static final String SPOOF_INTERNET_NAME = "vivo X200 Pro";
+    // Vivo X100 Pro Global (V2324 / PD2324F_EX) — unlocks all 18 Live + 5 Kinetic wallpapers
+    private static final String SPOOF_MODEL = "V2324";
+    private static final String SPOOF_PRODUCT = "PD2324F_EX";
+    private static final String SPOOF_DISPLAY = "PD2324F_EX_A_16.2.16.0.W30";
+    private static final String SPOOF_INTERNET_NAME = "vivo X100 Pro";
     private static final String SPOOF_SERIES = "X";
     private static final String SPOOF_TIER = "3";
 
     private static volatile int sUrlLogCount = 0;
+
+    private static String rewriteThemeApiUrl(String u) {
+        if (u == null || !u.contains("vivoglobal.com") || !u.contains("?")) return u;
+        String out = u;
+        out = out.replaceAll("(?i)(^|[?&])model=[^&]+(&|$)", "$1model=" + SPOOF_MODEL + "$2");
+        out = out.replaceAll("(?i)(^|[?&])proModel=[^&]+(&|$)", "$1proModel=" + SPOOF_PRODUCT + "$2");
+        out = out.replaceAll("(?i)(^|[?&])promodel=[^&]+(&|$)", "$1promodel=" + SPOOF_PRODUCT + "$2");
+        out = out.replaceAll("(?i)(^|[?&])behaviortype=[^&]*(&|$)", "$1behaviortype=1,4$2");
+        out = out.replaceAll("(?i)(^|[?&])supportAiPet=0(&|$)", "$1supportAiPet=1$2");
+        out = out.replaceAll("(?i)(^|[?&])supportClock=false(&|$)", "$1supportClock=true$2");
+        out = out.replaceAll("(?i)(^|[?&])isSupportWidget=0(&|$)", "$1isSupportWidget=1$2");
+        out = out.replaceAll("(?i)(^|[?&])widgetEngineVersion=0(&|$)", "$1widgetEngineVersion=2$2");
+        out = out.replaceAll("(?i)(^|[?&])systemCapabilities=\\d+(&|$)", "$1systemCapabilities=63$2");
+        out = out.replaceAll("(?i)(^|[?&])memoryInfo=\\d+(&|$)", "$1memoryInfo=16$2");
+        out = out.replaceAll("(?i)(^|[?&])codeApkVersion=0(&|$)", "$1codeApkVersion=100$2");
+        out = out.replaceAll("(?i)(^|[?&])width=1080(&|$)", "$1width=1260$2");
+        out = out.replaceAll("(?i)(^|[?&])height=2400(&|$)", "$1height=2800$2");
+        out = out.replaceAll("(?i)(^|[?&])maxWidth=1080(&|$)", "$1maxWidth=1260$2");
+        out = out.replaceAll("(?i)(^|[?&])maxHeight=2400(&|$)", "$1maxHeight=2800$2");
+        return out;
+    }
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
@@ -162,17 +183,20 @@ public class FlagshipWallpaperHook implements IXposedHookLoadPackage {
             try { XposedBridge.hookAllMethods(editDesc, "isSupportLiveResDir", XC_MethodReplacement.returnConstant(true)); hooks++; } catch (Throwable ignored) {}
         }
 
-        // 6. Lightweight API URL logger (first 12 wallpaper/live/behavior requests only) to verify spoofed params
+        // 6. Rewrite Theme Store API query params on the fly
         try {
             XposedHelpers.findAndHookConstructor(java.net.URL.class, String.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if (sUrlLogCount >= 12 || param.args == null || !(param.args[0] instanceof String)) return;
-                    String u = (String) param.args[0];
-                    String low = u.toLowerCase();
-                    if (low.contains("wallpaper") || low.contains("behavior") || low.contains("live")) {
-                        sUrlLogCount++;
-                        XposedBridge.log("FlagshipWallpaperHook [API]: " + u);
+                    if (param.args == null || !(param.args[0] instanceof String)) return;
+                    String orig = (String) param.args[0];
+                    String rewritten = rewriteThemeApiUrl(orig);
+                    if (!rewritten.equals(orig)) {
+                        param.args[0] = rewritten;
+                        if (sUrlLogCount < 6) {
+                            sUrlLogCount++;
+                            XposedBridge.log("FlagshipWallpaperHook [REWRITTEN]: " + rewritten);
+                        }
                     }
                 }
             });
