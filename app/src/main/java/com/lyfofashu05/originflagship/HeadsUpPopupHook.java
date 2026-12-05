@@ -9,6 +9,7 @@ import android.graphics.drawable.Drawable;
 import android.util.TypedValue;
 import android.view.View;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.Map;
@@ -22,10 +23,10 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class HeadsUpPopupHook implements IXposedHookLoadPackage {
 
-    // 42px SurfaceFlinger backdrop blur: silky smooth (below Kawase dot-grid threshold), realtime, zero lag
+    // 42px SurfaceFlinger blur: smooth, grain-free, realtime, zero Kawase dot-grid
     private static final int SMOOTH_BLUR_RADIUS_PX = 42;
 
-    // Lightweight dynamic AGSL glass surface shader (zero thick rim, zero grey tint, shifts with popup motion)
+    // Lightweight dynamic AGSL glass surface shader (zero thick rim, zero grey tint)
     private static final String AGSL_DYNAMIC_GLASS =
             "uniform float4 uRect;\n"
           + "uniform float4 uRadii;\n"
@@ -53,36 +54,42 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
           + "    return half4(half3(col), half(a));\n"
           + "}\n";
 
-    private static final Map<View, Drawable> BLUR_DRAWABLES =
-            Collections.synchronizedMap(new WeakHashMap<View, Drawable>());
+    private static final class PopupGlassState {
+        Drawable blurDr;
+        int lastW = -1;
+        int lastTop = -1;
+        int lastBottom = -1;
+        int lastAlpha = -1;
+        float lastR0 = -1f;
+        float lastShift = Float.NaN;
+        Object agslShader;
+        Paint agslPaint;
+        final RectF rect = new RectF();
+        final Path path = new Path();
+        boolean initScheduled = false;
+    }
+
+    private static final Map<View, PopupGlassState> STATES =
+            Collections.synchronizedMap(new WeakHashMap<View, PopupGlassState>());
     private static final Map<View, Integer> SAVED_TINT =
             Collections.synchronizedMap(new WeakHashMap<View, Integer>());
     private static final ThreadLocal<Boolean> IN_INTERNAL = new ThreadLocal<>();
 
-    private static final Paint GLASS_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private static final RectF CARD_RECT = new RectF();
-    private static final Path CARD_PATH = new Path();
-
-    private static volatile Object sGlassShader = null;
+    private static volatile Constructor<?> sRtCtor = null;
     private static volatile Method sSetFloat4 = null;
     private static volatile Method sSetFloat1 = null;
-    private static volatile boolean sShaderInitDone = false;
+    private static volatile boolean sShaderReflectionDone = false;
 
-    private static void ensureShader() {
-        if (sShaderInitDone) return;
-        sShaderInitDone = true;
+    private static void initShaderReflection() {
+        if (sShaderReflectionDone) return;
+        sShaderReflectionDone = true;
         try {
             Class<?> rtCls = Class.forName("android.graphics.RuntimeShader");
-            Object shader = rtCls.getConstructor(String.class).newInstance(AGSL_DYNAMIC_GLASS);
-            Method f4 = rtCls.getMethod("setFloatUniform", String.class, float.class, float.class, float.class, float.class);
-            Method f1 = rtCls.getMethod("setFloatUniform", String.class, float.class);
-            sGlassShader = shader;
-            sSetFloat4 = f4;
-            sSetFloat1 = f1;
-            GLASS_PAINT.setShader((Shader) shader);
-            XposedBridge.log("HeadsUpPopupHook -> AGSL dynamic glass shader compiled");
+            sRtCtor = rtCls.getConstructor(String.class);
+            sSetFloat4 = rtCls.getMethod("setFloatUniform", String.class, float.class, float.class, float.class, float.class);
+            sSetFloat1 = rtCls.getMethod("setFloatUniform", String.class, float.class);
         } catch (Throwable t) {
-            XposedBridge.log("HeadsUpPopupHook -> AGSL init error: " + t);
+            XposedBridge.log("HeadsUpPopupHook -> RuntimeShader reflection failed: " + t);
         }
     }
 
@@ -120,42 +127,70 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static Drawable getOrCreateBlurDrawable(View bgView) {
-        if (bgView == null || !bgView.isAttachedToWindow()) return null;
-        Drawable existing = BLUR_DRAWABLES.get(bgView);
-        if (existing != null) return existing;
-        try {
-            Object vri = XposedHelpers.callMethod(bgView, "getViewRootImpl");
-            if (vri == null) return null;
-            Object drObj = XposedHelpers.callMethod(vri, "createBackgroundBlurDrawable");
-            if (drObj instanceof Drawable) {
-                Drawable dr = (Drawable) drObj;
-                try { XposedHelpers.callMethod(dr, "setBlurRadius", SMOOTH_BLUR_RADIUS_PX); } catch (Throwable ignored) {}
-                try { XposedHelpers.callMethod(dr, "setColor", 0); } catch (Throwable ignored) {}
-                try { XposedHelpers.callMethod(dr, "enableDrawFallbackColor", false); } catch (Throwable ignored) {}
-                dr.setAlpha(255);
-                dr.setVisible(true, false);
-                BLUR_DRAWABLES.put(bgView, dr);
-                return dr;
+    /**
+     * Safely initializes BackgroundBlurDrawable & per-view RuntimeShader OUTSIDE of onDraw().
+     */
+    private static void initGlassStateOnMainLooper(final View bgView) {
+        if (bgView == null || !bgView.isAttachedToWindow()) return;
+        if (findStrictlyPinnedRow(bgView) == null) return;
+
+        PopupGlassState st = STATES.get(bgView);
+        if (st == null) {
+            st = new PopupGlassState();
+            STATES.put(bgView, st);
+        }
+        st.initScheduled = false;
+
+        if (st.blurDr == null) {
+            try {
+                Object vri = XposedHelpers.callMethod(bgView, "getViewRootImpl");
+                if (vri != null) {
+                    Object drObj = XposedHelpers.callMethod(vri, "createBackgroundBlurDrawable");
+                    if (drObj instanceof Drawable) {
+                        Drawable dr = (Drawable) drObj;
+                        try { XposedHelpers.callMethod(dr, "setBlurRadius", SMOOTH_BLUR_RADIUS_PX); } catch (Throwable ignored) {}
+                        try { XposedHelpers.callMethod(dr, "setColor", 0); } catch (Throwable ignored) {}
+                        try { XposedHelpers.callMethod(dr, "enableDrawFallbackColor", false); } catch (Throwable ignored) {}
+                        dr.setAlpha(255);
+                        dr.setVisible(true, false);
+                        st.blurDr = dr;
+                        st.lastAlpha = 255;
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        if (st.agslShader == null) {
+            initShaderReflection();
+            if (sRtCtor != null) {
+                try {
+                    Object shader = sRtCtor.newInstance(AGSL_DYNAMIC_GLASS);
+                    Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    p.setShader((Shader) shader);
+                    st.agslShader = shader;
+                    st.agslPaint = p;
+                } catch (Throwable ignored) {}
             }
-        } catch (Throwable ignored) {}
-        return null;
+        }
+
+        bgView.invalidate();
     }
 
-    private static void releaseBlurDrawable(View bgView) {
+    private static void releaseState(View bgView) {
         if (bgView == null) return;
-        Drawable dr = BLUR_DRAWABLES.remove(bgView);
-        if (dr != null) {
-            try { XposedHelpers.callMethod(dr, "setBlurRadius", 0); } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(dr, "setColor", 0); } catch (Throwable ignored) {}
-            try { dr.setAlpha(0); } catch (Throwable ignored) {}
-            try { dr.setVisible(false, false); } catch (Throwable ignored) {}
+        PopupGlassState st = STATES.remove(bgView);
+        if (st != null && st.blurDr != null) {
+            try { XposedHelpers.callMethod(st.blurDr, "setBlurRadius", 0); } catch (Throwable ignored) {}
+            try { XposedHelpers.callMethod(st.blurDr, "setColor", 0); } catch (Throwable ignored) {}
+            try { st.blurDr.setAlpha(0); } catch (Throwable ignored) {}
+            try { st.blurDr.setVisible(false, false); } catch (Throwable ignored) {}
+            st.blurDr = null;
         }
     }
 
     private static void restoreBgOnUnpin(View bgView) {
         if (bgView == null) return;
-        releaseBlurDrawable(bgView);
+        releaseState(bgView);
         Integer oldTint = SAVED_TINT.remove(bgView);
         if (oldTint != null && oldTint != 0) {
             IN_INTERNAL.set(Boolean.TRUE);
@@ -165,15 +200,28 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         bgView.invalidate();
     }
 
-    private static void drawRealtimeGlassBg(View bgView, View row, Canvas canvas) {
+    private static void drawRealtimeGlassBg(final View bgView, View row, Canvas canvas) {
         if (bgView == null || row == null || canvas == null) return;
-        if (!bgView.isShown() || !row.isShown()) {
-            releaseBlurDrawable(bgView);
-            return;
-        }
+        if (!bgView.isShown() || !row.isShown()) return;
+
         float effAlpha = bgView.getAlpha() * row.getAlpha();
-        if (effAlpha <= 0.02f) {
-            releaseBlurDrawable(bgView);
+        if (effAlpha <= 0.02f) return;
+
+        PopupGlassState st = STATES.get(bgView);
+        if (st == null || (st.blurDr == null && st.agslShader == null)) {
+            if (st == null) {
+                st = new PopupGlassState();
+                STATES.put(bgView, st);
+            }
+            if (!st.initScheduled) {
+                st.initScheduled = true;
+                bgView.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        initGlassStateOnMainLooper(bgView);
+                    }
+                });
+            }
             return;
         }
 
@@ -196,10 +244,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             if (clipBottom > 0) bottom -= clipBottom;
         } catch (Throwable ignored) {}
 
-        if (bottom <= top + 2) {
-            releaseBlurDrawable(bgView);
-            return;
-        }
+        if (bottom <= top + 2) return;
 
         float[] radii = null;
         try {
@@ -215,54 +260,70 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
         float fallbackR = dpToPx(bgView, 24f);
+        float r0 = (radii != null) ? radii[0] : fallbackR;
 
-        // 1. Clean 42px hardware realtime backdrop blur (zero grain, zero tint)
-        Drawable blurDr = getOrCreateBlurDrawable(bgView);
-        if (blurDr != null) {
-            try { XposedHelpers.callMethod(blurDr, "setBlurRadius", SMOOTH_BLUR_RADIUS_PX); } catch (Throwable ignored) {}
-            try { XposedHelpers.callMethod(blurDr, "setColor", 0); } catch (Throwable ignored) {}
-            if (radii != null) {
-                try { XposedHelpers.callMethod(blurDr, "setCornerRadius", radii[0], radii[2], radii[6], radii[4]); }
-                catch (Throwable ignored) {
-                    try { XposedHelpers.callMethod(blurDr, "setCornerRadius", radii[0]); } catch (Throwable ignored2) {}
+        boolean geomChanged = (st.lastW != w || st.lastTop != top || st.lastBottom != bottom || Math.abs(st.lastR0 - r0) > 0.5f);
+        int alphaInt = Math.max(0, Math.min(255, Math.round(effAlpha * 255f)));
+
+        // 1. Draw cached BackgroundBlurDrawable (mutate bounds/radius/alpha ONLY when changed!)
+        if (st.blurDr != null) {
+            if (geomChanged) {
+                if (radii != null) {
+                    try { XposedHelpers.callMethod(st.blurDr, "setCornerRadius", radii[0], radii[2], radii[6], radii[4]); }
+                    catch (Throwable ignored) {
+                        try { XposedHelpers.callMethod(st.blurDr, "setCornerRadius", r0); } catch (Throwable ignored2) {}
+                    }
+                } else {
+                    try { XposedHelpers.callMethod(st.blurDr, "setCornerRadius", fallbackR); } catch (Throwable ignored) {}
                 }
-            } else {
-                try { XposedHelpers.callMethod(blurDr, "setCornerRadius", fallbackR); } catch (Throwable ignored) {}
+                st.blurDr.setBounds(0, top, w, bottom);
             }
-            blurDr.setAlpha(Math.max(0, Math.min(255, Math.round(effAlpha * 255f))));
-            blurDr.setVisible(true, false);
-            blurDr.setBounds(0, top, w, bottom);
-            blurDr.draw(canvas);
+            if (Math.abs(st.lastAlpha - alphaInt) >= 4) {
+                st.blurDr.setAlpha(alphaInt);
+                st.lastAlpha = alphaInt;
+            }
+            st.blurDr.draw(canvas);
         }
 
-        // 2. Dynamic realtime AGSL glassy sheen (shifts naturally with popup motion, stock rim untouched)
-        ensureShader();
-        if (sGlassShader != null && sSetFloat4 != null && sSetFloat1 != null) {
+        // 2. Draw per-view dynamic AGSL glass sheen (update uniforms ONLY when geometry or motion changes)
+        if (st.agslShader != null && st.agslPaint != null && sSetFloat4 != null && sSetFloat1 != null) {
             try {
-                float tl = (radii != null) ? radii[0] : fallbackR;
-                float tr = (radii != null) ? radii[2] : fallbackR;
-                float br = (radii != null) ? radii[4] : fallbackR;
-                float bl = (radii != null) ? radii[6] : fallbackR;
                 float shift = (row.getTranslationY() + row.getTranslationX() * 0.5f) / Math.max(h, 200f) * 0.25f;
+                if (geomChanged) {
+                    float tl = (radii != null) ? radii[0] : fallbackR;
+                    float tr = (radii != null) ? radii[2] : fallbackR;
+                    float br = (radii != null) ? radii[4] : fallbackR;
+                    float bl = (radii != null) ? radii[6] : fallbackR;
 
-                sSetFloat4.invoke(sGlassShader, "uRect", 0f, (float) top, (float) w, (float) bottom);
-                sSetFloat4.invoke(sGlassShader, "uRadii", tl, tr, br, bl);
-                sSetFloat1.invoke(sGlassShader, "uShift", shift);
+                    sSetFloat4.invoke(st.agslShader, "uRect", 0f, (float) top, (float) w, (float) bottom);
+                    sSetFloat4.invoke(st.agslShader, "uRadii", tl, tr, br, bl);
 
-                GLASS_PAINT.setAlpha(Math.max(0, Math.min(255, Math.round(effAlpha * 255f))));
-                CARD_RECT.set(0f, top, w, bottom);
-                CARD_PATH.reset();
-                if (radii != null) {
-                    CARD_PATH.addRoundRect(CARD_RECT, radii, Path.Direction.CW);
-                } else {
-                    CARD_PATH.addRoundRect(CARD_RECT, fallbackR, fallbackR, Path.Direction.CW);
+                    st.rect.set(0f, top, w, bottom);
+                    st.path.reset();
+                    if (radii != null) {
+                        st.path.addRoundRect(st.rect, radii, Path.Direction.CW);
+                    } else {
+                        st.path.addRoundRect(st.rect, fallbackR, fallbackR, Path.Direction.CW);
+                    }
                 }
-                canvas.drawPath(CARD_PATH, GLASS_PAINT);
+                if (geomChanged || Float.isNaN(st.lastShift) || Math.abs(st.lastShift - shift) > 0.004f) {
+                    sSetFloat1.invoke(st.agslShader, "uShift", shift);
+                    st.lastShift = shift;
+                }
+                st.agslPaint.setAlpha(alphaInt);
+                canvas.drawPath(st.path, st.agslPaint);
             } catch (Throwable ignored) {}
+        }
+
+        if (geomChanged) {
+            st.lastW = w;
+            st.lastTop = top;
+            st.lastBottom = bottom;
+            st.lastR0 = r0;
         }
     }
 
-    private static void clearTintOnPinnedBg(View bgView) {
+    private static void clearTintOnPinnedBg(final View bgView) {
         if (bgView == null) return;
         try {
             int curTint = XposedHelpers.getIntField(bgView, "mTintColor");
@@ -276,7 +337,12 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
                 try { ((Drawable) drObj).setTintList(null); } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
-        bgView.invalidate();
+        bgView.post(new Runnable() {
+            @Override
+            public void run() {
+                initGlassStateOnMainLooper(bgView);
+            }
+        });
     }
 
     @Override
@@ -286,7 +352,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         final ClassLoader cl = lpparam.classLoader;
         int hooks = 0;
 
-        // 1. Track ONLY setPinned (never calls updateBackgroundColors -> zero crash/recursion)
+        // 1. Track ONLY setPinned (never touches QS/Shade/Lockscreen)
         Class<?> expRowCls = XposedHelpers.findClassIfExists(
                 "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow", cl
         );
@@ -313,7 +379,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // 2. Skip ONLY VivoNotificationBlurController's stock popup blur methods when strictly pinned
+        // 2. Skip VivoNotificationBlurController's stock popup blur ONLY when strictly pinned
         Class<?> notifBlurCtrl = XposedHelpers.findClassIfExists("com.vivo.blur.VivoNotificationBlurController", cl);
         if (notifBlurCtrl != null) {
             try {
@@ -340,7 +406,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             try { XposedBridge.hookAllMethods(notifBlurCtrl, "animateBlurFromLightToDark", skipVoidIfPinned); hooks++; } catch (Throwable ignored) {}
         }
 
-        // 3. NotificationBackgroundView: draw 42px smooth blur + dynamic AGSL glass behind stock rim
+        // 3. NotificationBackgroundView: zero-mutation onDraw render behind stock rims
         Class<?> notifBgView = XposedHelpers.findClassIfExists(
                 "com.android.systemui.statusbar.notification.row.NotificationBackgroundView", cl
         );
@@ -356,8 +422,13 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
                             if (param.args != null && param.args.length > 0 && param.args[0] instanceof Canvas) {
                                 drawRealtimeGlassBg(bgView, pinnedRow, (Canvas) param.args[0]);
                             }
-                        } else if (BLUR_DRAWABLES.containsKey(bgView)) {
-                            restoreBgOnUnpin(bgView);
+                        } else if (STATES.containsKey(bgView)) {
+                            bgView.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    restoreBgOnUnpin(bgView);
+                                }
+                            });
                         }
                     }
                 });
@@ -386,7 +457,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
                 XposedBridge.hookAllMethods(notifBgView, "onDetachedFromWindow", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.thisObject instanceof View) releaseBlurDrawable((View) param.thisObject);
+                        if (param.thisObject instanceof View) releaseState((View) param.thisObject);
                     }
                 });
                 hooks++;
@@ -398,7 +469,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
                     protected void afterHookedMethod(MethodHookParam param) {
                         if (param.thisObject instanceof View && param.args != null && param.args.length >= 2
                                 && param.args[1] instanceof Integer && ((Integer) param.args[1]) != View.VISIBLE) {
-                            releaseBlurDrawable((View) param.thisObject);
+                            releaseState((View) param.thisObject);
                         }
                     }
                 });
@@ -406,6 +477,6 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        XposedBridge.log("HeadsUpPopupHook -> crash-free AGSL dynamic glass + 42px blur loaded (hooks=" + hooks + ")");
+        XposedBridge.log("HeadsUpPopupHook -> deadlock-free AGSL glass + 42px blur loaded (hooks=" + hooks + ")");
     }
 }
