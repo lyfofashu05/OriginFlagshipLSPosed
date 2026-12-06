@@ -1,11 +1,16 @@
 package com.lyfofashu05.originflagship;
 
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.RuntimeShader;
-import android.graphics.Shader;
 import android.os.Build;
+
+import java.lang.reflect.Field;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -18,8 +23,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Inner-pill-only AGSL Liquid Glass shader (no outer rim — stock mStrokePaint rim stays intact)
-    private static final String AGSL_INNER_GLASS =
+    // Translucent AGSL Liquid Glass shader for inner island fill (no extra rim; keeps stock stroke rim)
+    private static final String AGSL_GLASS_SHADER =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
             "\n" +
@@ -27,64 +32,100 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float2 size = max(uRect.zw - uRect.xy, float2(1.0));\n" +
             "    float2 uv = clamp((fragCoord - uRect.xy) / size, 0.0, 1.0);\n" +
             "\n" +
-            "    // Translucent smoked liquid glass body\n" +
+            "    // Smoked liquid glass base\n" +
             "    float3 baseCol = float3(0.06, 0.07, 0.10);\n" +
-            "    float baseAlpha = 0.42;\n" +
+            "    float baseAlpha = 0.44;\n" +
             "\n" +
-            "    // Top-left soft internal specular sheen\n" +
+            "    // Soft internal top-left glass sheen\n" +
             "    float topSheen = smoothstep(0.65, 0.0, uv.y) * 0.16;\n" +
             "    float diagSheen = smoothstep(0.70, 0.0, uv.x * 0.6 + uv.y * 0.8) * 0.08;\n" +
-            "\n" +
-            "    // Subtle bottom internal bounce\n" +
             "    float bottomGlow = smoothstep(0.75, 1.0, uv.y) * 0.05;\n" +
             "\n" +
             "    float3 col = baseCol + float3(0.86, 0.92, 1.0) * (topSheen + diagSheen + bottomGlow);\n" +
-            "    float alpha = clamp(baseAlpha + (topSheen + diagSheen) * 0.45, 0.0, 0.70);\n" +
+            "    float alpha = clamp(baseAlpha + (topSheen + diagSheen) * 0.45, 0.0, 0.72);\n" +
             "\n" +
             "    return half4(half3(col * alpha), half(alpha));\n" +
             "}\n";
 
-    private static RuntimeShader sGlassShader;
-    private static volatile boolean sLoggedDrawSig = false;
+    private static RuntimeShader sShader;
+    private static final Set<Object> sShaderApplied =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
-    private static RuntimeShader getGlassShader() {
+    private static RuntimeShader getShader() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null;
-        if (sGlassShader == null) {
+        if (sShader == null) {
             try {
-                sGlassShader = new RuntimeShader(AGSL_INNER_GLASS);
+                sShader = new RuntimeShader(AGSL_GLASS_SHADER);
             } catch (Throwable t) {
-                XposedBridge.log(TAG + ": AGSL compile err: " + t);
+                XposedBridge.log(TAG + ": RuntimeShader err: " + t);
             }
         }
-        return sGlassShader;
+        return sShader;
     }
 
-    private static boolean extractRect(Object capsule, float[] outRect) {
-        for (String method : new String[]{"getDisplayRect", "getDisplayBounds"}) {
+    private static Paint findFillPaint(Object animator) {
+        if (animator == null) return null;
+        Class<?> c = animator.getClass();
+        while (c != null && c != Object.class) {
             try {
-                Object r = XposedHelpers.callMethod(capsule, method);
-                if (r instanceof RectF) {
-                    RectF rf = (RectF) r;
-                    if (!rf.isEmpty()) {
-                        outRect[0] = rf.left;
-                        outRect[1] = rf.top;
-                        outRect[2] = rf.right;
-                        outRect[3] = rf.bottom;
-                        return true;
-                    }
-                } else if (r instanceof Rect) {
-                    Rect ri = (Rect) r;
-                    if (!ri.isEmpty()) {
-                        outRect[0] = ri.left;
-                        outRect[1] = ri.top;
-                        outRect[2] = ri.right;
-                        outRect[3] = ri.bottom;
-                        return true;
+                Field f = c.getDeclaredField("mPaint");
+                f.setAccessible(true);
+                Object val = f.get(animator);
+                if (val instanceof Paint) {
+                    Paint p = (Paint) val;
+                    if (p.getStyle() != Paint.Style.STROKE) {
+                        return p;
                     }
                 }
             } catch (Throwable ignored) {}
+            c = c.getSuperclass();
         }
-        return false;
+        return null;
+    }
+
+    private static void updateGlassOnAnimator(Object animator) {
+        RuntimeShader shader = getShader();
+        if (shader == null || animator == null) return;
+
+        Paint fillPaint = findFillPaint(animator);
+        if (fillPaint == null) return;
+
+        float left = 0f, top = 0f, right = 1080f, bottom = 120f;
+        try {
+            Object bounds = XposedHelpers.callMethod(animator, "getSingleBounds");
+            if (bounds instanceof RectF) {
+                RectF rf = (RectF) bounds;
+                if (!rf.isEmpty()) {
+                    left = rf.left; top = rf.top; right = rf.right; bottom = rf.bottom;
+                }
+            } else if (bounds instanceof Rect) {
+                Rect ri = (Rect) bounds;
+                if (!ri.isEmpty()) {
+                    left = ri.left; top = ri.top; right = ri.right; bottom = ri.bottom;
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        float radius = 48f;
+        try {
+            Object rad = XposedHelpers.getObjectField(animator, "mExpandedRadius");
+            if (rad instanceof Number && ((Number) rad).floatValue() > 0f) {
+                radius = ((Number) rad).floatValue();
+            }
+        } catch (Throwable ignored) {}
+
+        shader.setFloatUniform("uRect", left, top, right, bottom);
+        shader.setFloatUniform("uRadius", radius);
+
+        if (fillPaint.getShader() != shader) {
+            fillPaint.setShader(shader);
+            fillPaint.setAlpha(255);
+        }
+
+        if (sShaderApplied.add(animator)) {
+            XposedBridge.log(TAG + ": AGSL applied to " + animator.getClass().getSimpleName()
+                    + ".mPaint rect=[" + left + "," + top + "," + right + "," + bottom + "] r=" + radius);
+        }
     }
 
     @Override
@@ -92,9 +133,9 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": surgical AGSL hook loaded in " + lpparam.processName);
+        XposedBridge.log(TAG + ": hook loaded in " + lpparam.processName);
 
-        // 1. Keep native island blur flags enabled so behind-blur works under translucent AGSL fill
+        // 1. Native blur flags
         try {
             Class<?> cfg = XposedHelpers.findClass("com.vivo.island.animation.IslandAnimConfigsCommon", cl);
             try { XposedHelpers.setStaticBooleanField(cfg, "DEBUG_ENABLE_ISLAND_BLUR", true); } catch (Throwable ignored) {}
@@ -113,74 +154,38 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             XposedBridge.hookAllMethods(container, "needUseBlurScene", XC_MethodReplacement.returnConstant(true));
         } catch (Throwable ignored) {}
 
-        // 2. Surgical AGSL glass injection ONLY on DynamicCapsule.draw() & drawStickyPart() fill Paint
-        XC_MethodHook drawHook = new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                if (!sLoggedDrawSig) {
-                    sLoggedDrawSig = true;
-                    StringBuilder sb = new StringBuilder(TAG + ": draw(");
-                    for (int i = 0; i < param.args.length; i++) {
-                        if (i > 0) sb.append(", ");
-                        sb.append(param.args[i] == null ? "null" : param.args[i].getClass().getSimpleName());
-                    }
-                    sb.append(")");
-                    XposedBridge.log(sb.toString());
+        // 2. Inject AGSL shader into ContainerAnimatorCommon.mPaint on bounds/blur updates
+        try {
+            Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
+            XC_MethodHook applyHook = new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    updateGlassOnAnimator(param.thisObject);
                 }
+            };
+            XposedBridge.hookAllConstructors(animCls, applyHook);
+            XposedBridge.hookAllMethods(animCls, "updateCapsuleBounds", applyHook);
+            XposedBridge.hookAllMethods(animCls, "updateBlurAppearance", applyHook);
+            XposedBridge.hookAllMethods(animCls, "notifyUIChanged", applyHook);
 
-                Paint fillPaint = null;
-                for (Object arg : param.args) {
-                    if (arg instanceof Paint) {
-                        Paint p = (Paint) arg;
-                        // Skip stroke/rim paints — only replace solid fill paint
-                        if (p.getStyle() != Paint.Style.STROKE) {
-                            fillPaint = p;
-                            break;
+            // Make fill color semi-transparent so glass shows through cleanly
+            XposedBridge.hookAllMethods(animCls, "getPaintColor", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    Object res = param.getResult();
+                    if (res instanceof Integer) {
+                        int c = (Integer) res;
+                        int a = Color.alpha(c);
+                        if (a > 0x78) {
+                            param.setResult(Color.argb(0x78, Color.red(c), Color.green(c), Color.blue(c)));
                         }
                     }
                 }
-                if (fillPaint == null) return;
+            });
 
-                RuntimeShader shader = getGlassShader();
-                if (shader == null) return;
-
-                float[] rect = new float[4];
-                if (!extractRect(param.thisObject, rect)) return;
-
-                float radius = 40f;
-                try {
-                    Object radObj = XposedHelpers.callMethod(param.thisObject, "getDisplayRadius");
-                    if (radObj instanceof Number) radius = ((Number) radObj).floatValue();
-                } catch (Throwable ignored) {}
-
-                param.setObjectExtra("origPaint", fillPaint);
-                param.setObjectExtra("origShader", fillPaint.getShader());
-                param.setObjectExtra("origAlpha", fillPaint.getAlpha());
-
-                shader.setFloatUniform("uRect", rect[0], rect[1], rect[2], rect[3]);
-                shader.setFloatUniform("uRadius", radius);
-                fillPaint.setShader(shader);
-                fillPaint.setAlpha(255);
-            }
-
-            @Override
-            protected void afterHookedMethod(MethodHookParam param) {
-                Paint p = (Paint) param.getObjectExtra("origPaint");
-                if (p != null) {
-                    p.setShader((Shader) param.getObjectExtra("origShader"));
-                    Integer a = (Integer) param.getObjectExtra("origAlpha");
-                    if (a != null) p.setAlpha(a);
-                }
-            }
-        };
-
-        try {
-            Class<?> capsuleCls = XposedHelpers.findClass("com.vivo.island.widget.DynamicCapsule", cl);
-            XposedBridge.hookAllMethods(capsuleCls, "draw", drawHook);
-            XposedBridge.hookAllMethods(capsuleCls, "drawStickyPart", drawHook);
-            XposedBridge.log(TAG + ": hooked DynamicCapsule.draw + drawStickyPart");
+            XposedBridge.log(TAG + ": hooked ContainerAnimatorCommon.mPaint + getPaintColor");
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": hook DynamicCapsule err: " + t);
+            XposedBridge.log(TAG + ": hook ContainerAnimatorCommon err: " + t);
         }
     }
 }
