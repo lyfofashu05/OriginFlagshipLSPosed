@@ -5,7 +5,6 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.RuntimeShader;
-import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -28,7 +27,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // AGSL Liquid Glass fill shader (preserves stock outer rim / stroke paints)
+    // AGSL Liquid Glass shader (preserves stock outer stroke rim)
     private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -39,21 +38,21 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "\n" +
             "    // Translucent smoked glass base\n" +
             "    float3 baseCol = float3(0.06, 0.07, 0.10);\n" +
-            "    float baseAlpha = 0.42;\n" +
+            "    float baseAlpha = 0.44;\n" +
             "\n" +
             "    // Top-left & diagonal soft glass highlight\n" +
-            "    float topSheen = smoothstep(0.65, 0.0, uv.y) * 0.16;\n" +
-            "    float diagSheen = smoothstep(0.70, 0.0, uv.x * 0.6 + uv.y * 0.8) * 0.08;\n" +
+            "    float topSheen = smoothstep(0.65, 0.0, uv.y) * 0.17;\n" +
+            "    float diagSheen = smoothstep(0.70, 0.0, uv.x * 0.6 + uv.y * 0.8) * 0.09;\n" +
             "    float bottomBounce = smoothstep(0.75, 1.0, uv.y) * 0.05;\n" +
             "\n" +
             "    float3 col = baseCol + float3(0.86, 0.92, 1.0) * (topSheen + diagSheen + bottomBounce);\n" +
-            "    float alpha = clamp(baseAlpha + (topSheen + diagSheen) * 0.45, 0.0, 0.70);\n" +
+            "    float alpha = clamp(baseAlpha + (topSheen + diagSheen) * 0.45, 0.0, 0.72);\n" +
             "\n" +
             "    return half4(half3(col * alpha), half(alpha));\n" +
             "}\n";
 
     private static RuntimeShader sGlassShader;
-    private static final Set<Object> sApplied =
+    private static final Set<Object> sLogged =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     private static RuntimeShader getGlassShader() {
@@ -69,15 +68,13 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
     }
 
     private static int makeGlassColor(int color) {
-        int a = Color.alpha(color);
         int r = Color.red(color);
         int g = Color.green(color);
         int b = Color.blue(color);
         if (r < 32 && g < 32 && b < 32) {
             r = 16; g = 18; b = 24;
         }
-        int targetAlpha = Math.min(a, 0x70); // ~44% translucent glass
-        return Color.argb(targetAlpha, r, g, b);
+        return Color.argb(0x68, r, g, b);
     }
 
     private static Paint getDeclaredNonStrokePaint(Object obj, String fieldName) {
@@ -103,15 +100,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         RuntimeShader shader = getGlassShader();
         if (shader == null) return;
         if (right <= left) { left = 0f; right = 1080f; }
-        if (bottom <= top) { top = 0f; bottom = 120f; }
+        if (bottom <= top) { top = 0f; bottom = 100f; }
         shader.setFloatUniform("uRect", left, top, right, bottom);
         shader.setFloatUniform("uRadius", Math.max(12f, radius));
-        if (p.getShader() != shader) {
-            p.setShader(shader);
-        }
-        if (p.getAlpha() > 0xE6) {
-            p.setAlpha(230);
-        }
+        p.setShader(shader);
+        p.setAlpha(235);
     }
 
     private static void applyToAnimator(Object animator) {
@@ -120,16 +113,20 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (p == null) return;
 
         float l = 0f, t = 0f, r = 1080f, b = 120f;
-        try {
-            Object bounds = XposedHelpers.callMethod(animator, "getSingleBounds");
-            if (bounds instanceof RectF && !((RectF) bounds).isEmpty()) {
-                RectF rf = (RectF) bounds;
-                l = rf.left; t = rf.top; r = rf.right; b = rf.bottom;
-            } else if (bounds instanceof Rect && !((Rect) bounds).isEmpty()) {
-                Rect ri = (Rect) bounds;
-                l = ri.left; t = ri.top; r = ri.right; b = ri.bottom;
-            }
-        } catch (Throwable ignored) {}
+        for (String m : new String[]{"getSingleBounds", "getDualBound"}) {
+            try {
+                Object bounds = XposedHelpers.callMethod(animator, m);
+                if (bounds instanceof RectF && !((RectF) bounds).isEmpty()) {
+                    RectF rf = (RectF) bounds;
+                    l = rf.left; t = rf.top; r = rf.right; b = rf.bottom;
+                    break;
+                } else if (bounds instanceof Rect && !((Rect) bounds).isEmpty()) {
+                    Rect ri = (Rect) bounds;
+                    l = ri.left; t = ri.top; r = ri.right; b = ri.bottom;
+                    break;
+                }
+            } catch (Throwable ignored) {}
+        }
 
         float rad = 48f;
         try {
@@ -140,16 +137,13 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {}
 
         applyShaderToPaint(p, l, t, r, b, rad);
-        if (sApplied.add(animator)) {
+        if (sLogged.add(animator)) {
             XposedBridge.log(TAG + ": AGSL -> " + animator.getClass().getSimpleName() + ".mPaint");
         }
     }
 
-    private static void applyToCapsuleView(View v) {
+    private static void applyToView(View v) {
         if (v == null) return;
-        Paint p = getDeclaredNonStrokePaint(v, "mBgPaint");
-        if (p == null) p = getDeclaredNonStrokePaint(v, "mPaint");
-
         float l = 0f, t = 0f, r = v.getWidth(), b = v.getHeight();
         try {
             Object rectObj = XposedHelpers.getObjectField(v, "mBgRect");
@@ -167,8 +161,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        if (p != null) {
-            applyShaderToPaint(p, l, t, r, b, rad);
+        for (String fname : new String[]{"mBgPaint", "mPaint"}) {
+            Paint p = getDeclaredNonStrokePaint(v, fname);
+            if (p != null) {
+                applyShaderToPaint(p, l, t, r, b, rad);
+            }
         }
 
         Drawable bg = v.getBackground();
@@ -178,8 +175,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             try { ((GradientDrawable) bg).setColor(makeGlassColor(0xFF101218)); } catch (Throwable ignored) {}
         }
 
-        if (sApplied.add(v)) {
-            XposedBridge.log(TAG + ": AGSL -> " + v.getClass().getSimpleName());
+        if (sLogged.add(v)) {
+            XposedBridge.log(TAG + ": AGSL view -> " + v.getClass().getSimpleName() + " (" + r + "x" + b + ")");
         }
     }
 
@@ -188,9 +185,9 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": all-island AGSL hook loaded in " + lpparam.processName);
+        XposedBridge.log(TAG + ": collapsed+music AGSL hook loaded in " + lpparam.processName);
 
-        // 1. Enable native blur switches & flags
+        // 1. Native blur switches
         try {
             Class<?> cfg = XposedHelpers.findClass("com.vivo.island.animation.IslandAnimConfigsCommon", cl);
             try { XposedHelpers.setStaticBooleanField(cfg, "DEBUG_ENABLE_ISLAND_BLUR", true); } catch (Throwable ignored) {}
@@ -209,7 +206,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             XposedBridge.hookAllMethods(container, "needUseBlurScene", XC_MethodReplacement.returnConstant(true));
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon (main capsule background & color)
+        // 2. ContainerAnimatorCommon (covers both single & dual / expanded states)
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             XC_MethodHook animHook = new XC_MethodHook() {
@@ -220,6 +217,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             };
             XposedBridge.hookAllConstructors(animCls, animHook);
             XposedBridge.hookAllMethods(animCls, "updateCapsuleBounds", animHook);
+            XposedBridge.hookAllMethods(animCls, "updateVisibleAmountWithDualCap", animHook);
             XposedBridge.hookAllMethods(animCls, "updateBlurAppearance", animHook);
             XposedBridge.hookAllMethods(animCls, "notifyUIChanged", animHook);
             XposedBridge.hookAllMethods(animCls, "drawBounds", animHook);
@@ -236,49 +234,38 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": ContainerAnimatorCommon err: " + t);
         }
 
-        // 3. SuperX statusbar capsules (SuperXCapsuleBaseView, SuperXCapsuleLinearLayout, CapsuleFactory)
-        String[] capsuleViews = {
+        // 3. Collapsed & music views (SuperX capsules, CapsuleContentView, templates)
+        String[] viewClasses = {
                 "com.vivo.systemuiplugin.superx.statusbar.SuperXCapsuleBaseView",
                 "com.vivo.systemuiplugin.superx.statusbar.SuperXCapsuleLinearLayout",
-                "com.vivo.systemuiplugin.superx.statusbar.ProgressCapsule"
+                "com.vivo.systemuiplugin.superx.statusbar.ProgressCapsule",
+                "com.vivo.island.view.CapsuleContentView",
+                "com.vivo.island.template.AtomIslandBaseLinearLayout",
+                "com.vivo.island.template.AtomMainIslandLeftTemplate",
+                "com.vivo.island.template.AtomMainIslandRightTemplate",
+                "com.vivo.island.template.AtomSideIslandTemplate",
+                "com.vivo.notification.template.legacy.base.SuperXContentView"
         };
-        for (String clsName : capsuleViews) {
+        for (String clsName : viewClasses) {
             try {
                 Class<?> c = XposedHelpers.findClass(clsName, cl);
-                XposedBridge.hookAllMethods(c, "onDraw", new XC_MethodHook() {
+                XC_MethodHook drawHook = new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (param.thisObject instanceof View) {
-                            applyToCapsuleView((View) param.thisObject);
+                            applyToView((View) param.thisObject);
                         }
                     }
-                });
+                };
+                XposedBridge.hookAllMethods(c, "onDraw", drawHook);
+                XposedBridge.hookAllMethods(c, "dispatchDraw", drawHook);
             } catch (Throwable ignored) {}
         }
 
+        // 4. RightIslandBean / AtomIslandsBean rightBgCapColor (used by music & island capsules)
         try {
-            Class<?> capFactory = XposedHelpers.findClass("com.vivo.systemuiplugin.superx.statusbar.CapsuleFactory", cl);
-            XC_MethodHook factoryColorHook = new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    try {
-                        for (String fName : new String[]{"mBackGroundColor", "mDarkBg", "mLightBg"}) {
-                            try {
-                                int cur = XposedHelpers.getIntField(param.thisObject, fName);
-                                XposedHelpers.setIntField(param.thisObject, fName, makeGlassColor(cur));
-                            } catch (Throwable ignored) {}
-                        }
-                    } catch (Throwable ignored) {}
-                }
-            };
-            XposedBridge.hookAllConstructors(capFactory, factoryColorHook);
-            XposedBridge.hookAllMethods(capFactory, "updateResource", factoryColorHook);
-        } catch (Throwable ignored) {}
-
-        // 4. SuperXContentView setBackgroundColor
-        try {
-            Class<?> sxcv = XposedHelpers.findClass("com.vivo.notification.template.legacy.base.SuperXContentView", cl);
-            XposedBridge.hookAllMethods(sxcv, "setBackgroundColor", new XC_MethodHook() {
+            Class<?> rightBean = XposedHelpers.findClass("com.vivo.island.bean.RightIslandBean", cl);
+            XposedBridge.hookAllMethods(rightBean, "setRightBgCapColor", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (param.args.length > 0 && param.args[0] instanceof Integer) {
