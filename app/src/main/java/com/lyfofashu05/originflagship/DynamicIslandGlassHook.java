@@ -1,11 +1,8 @@
 package com.lyfofashu05.originflagship;
 
-import android.app.ActivityThread;
 import android.content.Context;
-import android.graphics.Paint;
 import android.graphics.RenderEffect;
 import android.graphics.RuntimeShader;
-import android.graphics.Shader;
 import android.os.Build;
 import android.util.Log;
 import android.view.View;
@@ -84,10 +81,12 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static Context currentPluginContext() {
         try {
-            return ActivityThread.currentApplication();
-        } catch (Throwable ignored) {
-            return null;
-        }
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Method m = at.getMethod("currentApplication");
+            Object app = m.invoke(null);
+            if (app instanceof Context) return (Context) app;
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     private static boolean systemBlurAvailable() {
@@ -255,7 +254,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": hook getPaintColor err: " + t);
         }
 
-        // Keep mBlurVisible synchronized when bounds update
+        // Keep mBlurVisible / AGSL uniform synced when bounds update
         try {
             XposedBridge.hookAllMethods(animCls, "updateCapsuleBounds", new XC_MethodHook() {
                 @Override
