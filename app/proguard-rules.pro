@@ -5,3 +5,7 @@
 -keep class com.lyfofashu05.originflagship.LockscreenGlassHook { *; }
 
 -keep class com.lyfofashu05.originflagship.HeadsUpPopupHook { *; }
+
+# Protect DynamicIslandGlassHook from R8/ProGuard shrinking & obfuscation
+-keep class com.lyfofashu05.originflagship.DynamicIslandGlassHook { *; }
+-keepclassmembers class com.lyfofashu05.originflagship.DynamicIslandGlassHook { *; }
