@@ -1,21 +1,21 @@
 package com.lyfofashu05.originflagship;
 
-import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.os.Build;
-import android.util.Log;
+import android.view.View;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XC_MethodReplacement;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
@@ -23,38 +23,44 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
+    private static final int BLUR_RADIUS_PX = 48;
 
-    // Pure light AGSL glass (no tint) — only light specular sheen & soft glass translucency
+    // Light, tint-free AGSL glass shader (neutral white specular sheen + soft glass translucency)
     private static final String AGSL_LIGHT_GLASS_NO_TINT =
             "uniform float4 uRect;\n" +
-            "uniform float uRadius;\n" +
             "\n" +
             "half4 main(float2 fragCoord) {\n" +
             "    float2 size = max(uRect.zw - uRect.xy, float2(1.0));\n" +
             "    float2 uv = clamp((fragCoord - uRect.xy) / size, 0.0, 1.0);\n" +
             "\n" +
-            "    // Neutral light glass sheen without any color tint\n" +
-            "    float topHighlight = smoothstep(0.55, 0.0, uv.y) * 0.16;\n" +
-            "    float diagSheen = smoothstep(0.65, 0.0, uv.x * 0.5 + uv.y * 0.8) * 0.08;\n" +
-            "    float bottomLift = smoothstep(0.80, 1.0, uv.y) * 0.04;\n" +
+            "    float topSheen = smoothstep(0.55, 0.0, uv.y) * 0.16;\n" +
+            "    float diagSheen = smoothstep(0.68, 0.0, uv.x * 0.5 + uv.y * 0.8) * 0.08;\n" +
+            "    float bottomLift = smoothstep(0.80, 1.0, uv.y) * 0.05;\n" +
             "\n" +
-            "    float sheen = clamp(topHighlight + diagSheen + bottomLift, 0.0, 0.28);\n" +
+            "    float sheen = clamp(topSheen + diagSheen + bottomLift, 0.0, 0.28);\n" +
             "    float alpha = clamp(0.22 + sheen * 0.65, 0.0, 0.42);\n" +
             "\n" +
-            "    // Neutral white-ish light reflection (no color tint)\n" +
-            "    half3 lightGlass = half3(1.0, 1.0, 1.0) * half(alpha);\n" +
-            "    return half4(lightGlass, half(alpha));\n" +
+            "    // Pure neutral light glass (zero color tint)\n" +
+            "    half3 rgb = half3(1.0, 1.0, 1.0) * half(alpha);\n" +
+            "    return half4(rgb, half(alpha));\n" +
             "}\n";
 
-    private static volatile boolean sBlurActive = false;
-
-    private static Method sConfigGetInstance;
-    private static Field sConfigSInstance;
-    private static Method sConfigBlurSwitch;
-    private static Method sConfigLowPower;
+    private static RuntimeShader sShader;
     private static Field sAnimatorPaintField;
-    private static Field sBlurVisibleField;
-    private static RuntimeShader sLightShader;
+    private static Field sAnimatorContainerField;
+    private static Field sCapsulePaintField;
+
+    private static RuntimeShader getShader() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null;
+        if (sShader == null) {
+            try {
+                sShader = new RuntimeShader(AGSL_LIGHT_GLASS_NO_TINT);
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + ": AGSL compile err: " + t);
+            }
+        }
+        return sShader;
+    }
 
     private static Field findFieldUp(Class<?> cls, String name) {
         Class<?> c = cls;
@@ -69,78 +75,61 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private static Method findMethodUp(Class<?> cls, String name, Class<?>... params) {
+    private static Field findFirstFillPaintField(Class<?> cls) {
         Class<?> c = cls;
         while (c != null && c != Object.class) {
-            try {
-                Method m = c.getDeclaredMethod(name, params);
-                m.setAccessible(true);
-                return m;
-            } catch (Throwable ignored) {}
+            for (Field f : c.getDeclaredFields()) {
+                if (f.getType() == Paint.class) {
+                    String n = f.getName().toLowerCase();
+                    if (!n.contains("stroke") && !n.contains("shadow") && !n.contains("text")) {
+                        f.setAccessible(true);
+                        return f;
+                    }
+                }
+            }
             c = c.getSuperclass();
         }
         return null;
     }
 
-    private static Context currentPluginContext() {
-        try {
-            Class<?> at = Class.forName("android.app.ActivityThread");
-            Method m = at.getMethod("currentApplication");
-            Object app = m.invoke(null);
-            if (app instanceof Context) return (Context) app;
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    private static boolean systemBlurAvailable() {
-        try {
-            Object inst = null;
-            if (sConfigSInstance != null) inst = sConfigSInstance.get(null);
-            if (inst == null && sConfigGetInstance != null) {
-                Context ctx = currentPluginContext();
-                if (ctx != null) inst = sConfigGetInstance.invoke(null, ctx);
-            }
-            if (inst == null) return true;
-
-            boolean switchOn = true;
-            if (sConfigBlurSwitch != null) {
-                Object r = sConfigBlurSwitch.invoke(inst);
-                if (r instanceof Boolean) switchOn = (Boolean) r;
-            }
-            boolean lowPower = false;
-            if (sConfigLowPower != null) {
-                Object lp = sConfigLowPower.invoke(inst);
-                if (lp instanceof Boolean) lowPower = (Boolean) lp;
-            }
-            return switchOn && !lowPower;
-        } catch (Throwable ignored) {
-            return true;
-        }
-    }
-
-    private static RuntimeShader getLightShader() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null;
-        if (sLightShader == null) {
-            try {
-                sLightShader = new RuntimeShader(AGSL_LIGHT_GLASS_NO_TINT);
-            } catch (Throwable t) {
-                Log.d(TAG, "RuntimeShader err: " + t);
-            }
-        }
-        return sLightShader;
-    }
-
-    private static void applyLightAgslToAnimatorPaint(Object animator) {
-        if (animator == null || sAnimatorPaintField == null) return;
-        RuntimeShader shader = getLightShader();
+    private static void injectLightGlassPaint(Paint p, float l, float t, float r, float b) {
+        if (p == null || p.getStyle() == Paint.Style.STROKE) return;
+        RuntimeShader shader = getShader();
         if (shader == null) return;
+        if (r <= l) { l = 0f; r = 1080f; }
+        if (b <= t) { t = 0f; b = 120f; }
+        shader.setFloatUniform("uRect", l, t, r, b);
+        if (p.getShader() != shader) {
+            p.setShader(shader);
+        }
+        p.setColor(Color.WHITE);
+        p.setAlpha(255);
+    }
 
+    private static void ensureContainerBackdropBlur(Object animator) {
+        if (animator == null || sAnimatorContainerField == null) return;
         try {
-            Object pObj = sAnimatorPaintField.get(animator);
-            if (!(pObj instanceof Paint)) return;
-            Paint p = (Paint) pObj;
-            // Never touch stroke/rim paints
-            if (p.getStyle() == Paint.Style.STROKE) return;
+            Object cObj = sAnimatorContainerField.get(animator);
+            if (cObj instanceof View) {
+                View container = (View) cObj;
+                Method m = View.class.getMethod("setBackgroundBlurRadius", int.class);
+                m.invoke(container, BLUR_RADIUS_PX);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void processAnimatorFill(Object animator) {
+        if (animator == null) return;
+        try {
+            // Ensure stock rims remain enabled
+            try { XposedHelpers.setBooleanField(animator, "DRAW_BOUND_STROKE", true); } catch (Throwable ignored) {}
+
+            Paint p = null;
+            if (sAnimatorPaintField != null) {
+                Object pObj = sAnimatorPaintField.get(animator);
+                if (pObj instanceof Paint) p = (Paint) pObj;
+            }
+            if (p == null) return;
 
             float l = 0f, t = 0f, r = 1080f, b = 120f;
             for (String mName : new String[]{"getSingleBounds", "getDualBound"}) {
@@ -158,50 +147,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
 
-            float radius = 48f;
-            try {
-                Object radObj = XposedHelpers.getObjectField(animator, "mExpandedRadius");
-                if (radObj instanceof Number && ((Number) radObj).floatValue() > 0f) {
-                    radius = ((Number) radObj).floatValue();
-                }
-            } catch (Throwable ignored) {}
-
-            shader.setFloatUniform("uRect", l, t, r, b);
-            shader.setFloatUniform("uRadius", Math.max(12f, radius));
-
-            Shader prev = p.getShader();
-            if (prev != shader) {
-                p.setShader(shader);
-            }
-            p.setColor(Color.WHITE);
-            p.setAlpha(255);
-        } catch (Throwable t) {
-            Log.d(TAG, "applyLightAgslToAnimatorPaint err: " + t);
-        }
-    }
-
-    private static void forceEnableIslandBlurFlags(ClassLoader cl) {
-        try {
-            Class<?> configs = XposedHelpers.findClass("com.vivo.island.animation.IslandAnimConfigsCommon", cl);
-            try { XposedHelpers.setStaticBooleanField(configs, "SUPPORT_REAL_TIME_BLUR", true); } catch (Throwable ignored) {}
-            try { XposedHelpers.setStaticBooleanField(configs, "DEBUG_ENABLE_ISLAND_BLUR", true); } catch (Throwable ignored) {}
-        } catch (Throwable ignored) {}
-
-        try {
-            Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
-            try { XposedHelpers.setStaticBooleanField(animCls, "DEBUG_USE_G2_CORNER_FOR_BLUR", true); } catch (Throwable ignored) {}
-        } catch (Throwable ignored) {}
-
-        try {
-            Class<?> utils = XposedHelpers.findClass("com.vivo.island.animation.IslandAnimationConfigUtils", cl);
-            XposedBridge.hookAllMethods(utils, "isRealtimeBlurSwitchEnable", XC_MethodReplacement.returnConstant(true));
-            XposedBridge.hookAllMethods(utils, "isSupportRealtimeBlurSwitch", XC_MethodReplacement.returnConstant(true));
-            XposedBridge.hookAllMethods(utils, "supportRealtimeBlurSwitch", XC_MethodReplacement.returnConstant(true));
-        } catch (Throwable ignored) {}
-
-        try {
-            Class<?> container = XposedHelpers.findClass("com.vivo.island.view.DynamicCapsuleContainer", cl);
-            XposedBridge.hookAllMethods(container, "needUseBlurScene", XC_MethodReplacement.returnConstant(true));
+            injectLightGlassPaint(p, l, t, r, b);
+            ensureContainerBackdropBlur(animator);
         } catch (Throwable ignored) {}
     }
 
@@ -210,92 +157,109 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": install clean light AGSL in " + lpparam.processName);
+        XposedBridge.log(TAG + ": aggressive bg-only AGSL hook in " + lpparam.processName);
 
-        forceEnableIslandBlurFlags(cl);
-
-        Class<?> animCls;
+        // 1. ContainerAnimatorCommon: bypass solid bg fill across ALL states, keep stock mStrokePaint rims
         try {
-            animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
+            Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
+            sAnimatorPaintField = findFieldUp(animCls, "mPaint");
+            sAnimatorContainerField = findFieldUp(animCls, "mContainer");
+
+            // Return translucent white base instead of solid opaque black
+            XposedBridge.hookAllMethods(animCls, "getPaintColor", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    param.setResult(0x38FFFFFF);
+                }
+            });
+
+            XC_MethodHook beforeDrawHook = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    processAnimatorFill(param.thisObject);
+                }
+            };
+            XposedBridge.hookAllMethods(animCls, "drawBounds", beforeDrawHook);
+            XposedBridge.hookAllMethods(animCls, "updateCapsuleBounds", beforeDrawHook);
+            XposedBridge.hookAllMethods(animCls, "updateVisibleAmountWithDualCap", beforeDrawHook);
+            XposedBridge.hookAllMethods(animCls, "updateBlurAppearance", beforeDrawHook);
+            XposedBridge.hookAllMethods(animCls, "notifyUIChanged", beforeDrawHook);
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": ContainerAnimatorCommon missing: " + t);
-            return;
+            XposedBridge.log(TAG + ": ContainerAnimatorCommon hook err: " + t);
         }
 
-        sAnimatorPaintField = findFieldUp(animCls, "mPaint");
-        sBlurVisibleField = findFieldUp(animCls, "mBlurVisible");
-
+        // 2. DynamicCapsule: also ensure its internal fill paint (if any) uses the exact same AGSL glass
         try {
-            Class<?> configUtils = XposedHelpers.findClass("com.vivo.island.animation.IslandAnimationConfigUtils", cl);
-            sConfigGetInstance = findMethodUp(configUtils, "getInstance", Context.class);
-            sConfigSInstance = findFieldUp(configUtils, "sInstance");
-            sConfigBlurSwitch = findMethodUp(configUtils, "isRealtimeBlurSwitchEnable");
-            sConfigLowPower = findMethodUp(configUtils, "isLowPowerModeOn");
+            Class<?> capCls = XposedHelpers.findClass("com.vivo.island.widget.DynamicCapsule", cl);
+            sCapsulePaintField = findFirstFillPaintField(capCls);
+
+            XC_MethodHook capDrawHook = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (sCapsulePaintField == null || param.thisObject == null) return;
+                    try {
+                        Object pObj = sCapsulePaintField.get(param.thisObject);
+                        if (!(pObj instanceof Paint)) return;
+                        Paint p = (Paint) pObj;
+
+                        float l = 0f, t = 0f, r = 1080f, b = 120f;
+                        Object rectObj = XposedHelpers.callMethod(param.thisObject, "getDisplayRect");
+                        if (rectObj instanceof RectF && !((RectF) rectObj).isEmpty()) {
+                            RectF rf = (RectF) rectObj;
+                            l = rf.left; t = rf.top; r = rf.right; b = rf.bottom;
+                        }
+                        injectLightGlassPaint(p, l, t, r, b);
+                    } catch (Throwable ignored) {}
+                }
+            };
+            XposedBridge.hookAllMethods(capCls, "draw", capDrawHook);
+            XposedBridge.hookAllMethods(capCls, "drawStickyPart", capDrawHook);
         } catch (Throwable ignored) {}
 
-        // 1. LiquidVivo style: promote collapsed state (false) -> blur/material path (true)
-        try {
-            Method uba = findMethodUp(animCls, "updateBlurAppearance", boolean.class);
-            if (uba != null) {
-                XposedBridge.hookMethod(uba, new XC_MethodHook() {
+        // 3. SuperX capsule views (collapsed music/timer/live pills in statusbar)
+        String[] pillViews = {
+                "com.vivo.systemuiplugin.superx.statusbar.SuperXCapsuleBaseView",
+                "com.vivo.systemuiplugin.superx.statusbar.SuperXCapsuleLinearLayout",
+                "com.vivo.systemuiplugin.superx.statusbar.ProgressCapsule"
+        };
+        for (String clsName : pillViews) {
+            try {
+                Class<?> vCls = XposedHelpers.findClass(clsName, cl);
+                final Field fBgPaint = findFieldUp(vCls, "mBgPaint");
+                final Field fPaint = findFieldUp(vCls, "mPaint");
+                XposedBridge.hookAllMethods(vCls, "onDraw", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.args.length == 0 || !(param.args[0] instanceof Boolean)) return;
-                        boolean requested = (Boolean) param.args[0];
-                        boolean effective = requested;
-                        if (!requested && systemBlurAvailable()) {
-                            effective = true;
-                            if (sBlurVisibleField != null && param.thisObject != null) {
-                                try { sBlurVisibleField.setBoolean(param.thisObject, false); } catch (Throwable ignored) {}
+                        if (!(param.thisObject instanceof View)) return;
+                        View v = (View) param.thisObject;
+                        float r = v.getWidth();
+                        float b = v.getHeight();
+                        try {
+                            if (fBgPaint != null) {
+                                Object p = fBgPaint.get(v);
+                                if (p instanceof Paint) injectLightGlassPaint((Paint) p, 0f, 0f, r, b);
                             }
-                        }
-                        sBlurActive = effective;
-                        if (effective != requested) {
-                            param.args[0] = effective;
-                        }
-                    }
-
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (sBlurActive) {
-                            applyLightAgslToAnimatorPaint(param.thisObject);
-                        }
+                            if (fPaint != null) {
+                                Object p = fPaint.get(v);
+                                if (p instanceof Paint) injectLightGlassPaint((Paint) p, 0f, 0f, r, b);
+                            }
+                        } catch (Throwable ignored) {}
                     }
                 });
-            }
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": hook updateBlurAppearance err: " + t);
+            } catch (Throwable ignored) {}
         }
 
-        // 2. Transparent base color while active so solid black fill doesn't block blur/AGSL
+        // 4. RightIslandBean sub-capsule background color -> translucent light glass
         try {
-            Method getColor = findMethodUp(animCls, "getPaintColor");
-            if (getColor != null) {
-                XposedBridge.hookMethod(getColor, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (sBlurActive) {
-                            param.setResult(Color.TRANSPARENT);
-                        }
+            Class<?> rightBean = XposedHelpers.findClass("com.vivo.island.bean.RightIslandBean", cl);
+            XposedBridge.hookAllMethods(rightBean, "setRightBgCapColor", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args.length > 0 && param.args[0] instanceof Integer) {
+                        param.args[0] = 0x38FFFFFF;
                     }
-                });
-            }
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": hook getPaintColor err: " + t);
-        }
-
-        // 3. Keep light AGSL shader updated on bounds/draw updates without touching rims or children
-        XC_MethodHook syncPaintHook = new XC_MethodHook() {
-            @Override
-            protected void afterHookedMethod(MethodHookParam param) {
-                if (sBlurActive) {
-                    applyLightAgslToAnimatorPaint(param.thisObject);
                 }
-            }
-        };
-        try { XposedBridge.hookAllMethods(animCls, "updateCapsuleBounds", syncPaintHook); } catch (Throwable ignored) {}
-        try { XposedBridge.hookAllMethods(animCls, "drawBounds", syncPaintHook); } catch (Throwable ignored) {}
-
-        XposedBridge.log(TAG + ": installed clean light AGSL (no tint, no statusbar alpha)");
+            });
+        } catch (Throwable ignored) {}
     }
 }
