@@ -1,11 +1,11 @@
 package com.lyfofashu05.originflagship;
 
-import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewRootImpl;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Member;
@@ -86,12 +86,28 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private static void applyLiquidGlassDirectly(View v) {
+    private static void setForceRecording(View v, boolean force) {
+        if (v == null || sDelegatorCls == null) return;
+        try {
+            Object vri = v.getViewRootImpl();
+            if (vri == null) return;
+            for (Method m : sDelegatorCls.getDeclaredMethods()) {
+                if (!"setMaterialForceRecording".equals(m.getName())) continue;
+                Class<?>[] pts = m.getParameterTypes();
+                if (pts.length == 2 && ViewRootImpl.class.isAssignableFrom(pts[0]) && pts[1] == boolean.class) {
+                    m.setAccessible(true);
+                    m.invoke(sDelegatorInstance, vri, force);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void applyLiquidGlassAndRadius(View v) {
         if (v == null || sDelegatorCls == null) return;
         float radiusPx = Math.min(v.getWidth(), v.getHeight()) * 0.5f;
         if (radiusPx <= 0f) radiusPx = dpToPx(v, CIRCLE_DP) * 0.5f;
 
-        // 1. Set exact circular corner radius on blur layer
         try {
             for (Method m : sDelegatorCls.getDeclaredMethods()) {
                 if (!"setMaterialCornerRadius".equals(m.getName())) continue;
@@ -104,7 +120,6 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        // 2. Enable native Liquid Glass refraction + Rim Light (same as individual widget cards)
         try {
             for (Method m : sDelegatorCls.getDeclaredMethods()) {
                 if (!"setLiquidGlassEffect".equals(m.getName())) continue;
@@ -138,14 +153,18 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             frame.setVisibility(targetVis);
         }
 
-        // Non-zero alpha oval GradientDrawable so HWUI RenderNode creates a backdrop surface for VivoBlurRender
         frame.setWillNotDraw(false);
-        if (!(frame.getBackground() instanceof GradientDrawable)) {
-            GradientDrawable gd = new GradientDrawable();
+        GradientDrawable gd;
+        if (frame.getBackground() instanceof GradientDrawable) {
+            gd = (GradientDrawable) frame.getBackground();
+        } else {
+            gd = new GradientDrawable();
             gd.setShape(GradientDrawable.OVAL);
-            gd.setColor(0x02FFFFFF); // non-zero alpha required so HWUI does not cull empty View draw op
+            gd.setColor(0x0DFFFFFF);
             frame.setBackground(gd);
         }
+        // QuickToolView.updateEditState / initToThemeEdit calls background.setAlpha(0) — force it back!
+        gd.setAlpha(255);
 
         int targetPx = dpToPx(frame, CIRCLE_DP);
         ViewGroup.LayoutParams lp = frame.getLayoutParams();
@@ -155,17 +174,17 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             frame.setLayoutParams(lp);
         }
 
-        if (shortcut != null && shortcut.getWidth() > 0 && shortcut.getHeight() > 0
-                && frame.getWidth() > 0 && frame.getHeight() > 0) {
+        if (shortcut != null && shortcut.getWidth() > 0 && shortcut.getHeight() > 0) {
+            int fw = frame.getWidth() > 0 ? frame.getWidth() : targetPx;
+            int fh = frame.getHeight() > 0 ? frame.getHeight() : targetPx;
             float scCenterX = shortcut.getLeft() + shortcut.getWidth() * 0.5f;
             float scCenterY = shortcut.getTop() + shortcut.getHeight() * 0.5f;
-            float frCenterX = frame.getLeft() + frame.getWidth() * 0.5f;
-            float frCenterY = frame.getTop() + frame.getHeight() * 0.5f;
+            float frCenterX = frame.getLeft() + fw * 0.5f;
+            float frCenterY = frame.getTop() + fh * 0.5f;
 
             frame.setTranslationX(scCenterX - frCenterX);
             frame.setTranslationY(scCenterY - frCenterY);
 
-            // Ensure icon stays strictly above the glass circle
             if (shortcut.getZ() <= frame.getZ()) {
                 shortcut.setZ(frame.getZ() + 2f);
             }
@@ -179,39 +198,35 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void replayCallOnFrame(CapturedCall call, View frame) {
-        if (call == null || frame == null) return;
-        if (frame.getVisibility() != View.VISIBLE || frame.getWidth() <= 0 || frame.getHeight() <= 0) return;
-        if (Boolean.TRUE.equals(sReplaying.get())) return;
-
-        sReplaying.set(true);
-        try {
-            Object[] cloned = call.args.clone();
-            cloned[call.viewArgIdx] = frame;
-            call.method.setAccessible(true);
-            call.method.invoke(call.receiver, cloned);
-            applyLiquidGlassDirectly(frame);
-            frame.invalidate();
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": replay " + call.method.getName() + " err: " + t);
-        } finally {
-            sReplaying.set(false);
-        }
-    }
-
     private static void replayAllOnFrame(View frame) {
         if (frame == null) return;
         if (frame.getVisibility() != View.VISIBLE || frame.getWidth() <= 0 || frame.getHeight() <= 0) return;
+        if (Boolean.TRUE.equals(sReplaying.get())) return;
+
         List<CapturedCall> calls;
         synchronized (LATEST_WIDGET_CALLS) {
             calls = new ArrayList<>(LATEST_WIDGET_CALLS.values());
         }
-        for (CapturedCall c : calls) {
-            replayCallOnFrame(c, frame);
-        }
-        if (calls.isEmpty()) {
-            applyLiquidGlassDirectly(frame);
+
+        sReplaying.set(true);
+        try {
+            // Exact WidgetContainer.updateWidgetBlurCustomized sequence: forceRecording(true) -> calls -> forceRecording(false)
+            setForceRecording(frame, true);
+            for (CapturedCall c : calls) {
+                try {
+                    Object[] cloned = c.args.clone();
+                    cloned[c.viewArgIdx] = frame;
+                    c.method.setAccessible(true);
+                    c.method.invoke(c.receiver, cloned);
+                } catch (Throwable t) {
+                    XposedBridge.log(TAG + ": replay " + c.method.getName() + " err: " + t);
+                }
+            }
+            applyLiquidGlassAndRadius(frame);
+            setForceRecording(frame, false);
             frame.invalidate();
+        } finally {
+            sReplaying.set(false);
         }
     }
 
@@ -237,12 +252,10 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             if (shortcut != null) {
                 shortcut.addOnLayoutChangeListener(listener);
             }
-            XposedBridge.log(TAG + ": hooked & activated liquid glass on " + label);
+            XposedBridge.log(TAG + ": hooked " + label);
         }
         alignAndPrepareFrame(frame, shortcut);
-        if (added) {
-            replayAllOnFrame(frame);
-        }
+        replayAllOnFrame(frame);
     }
 
     private static void syncQuickToolFrames(Object qtv) {
@@ -329,7 +342,7 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
                         }
                         for (View frame : targets) {
                             alignAndPrepareFrame(frame, FRAME_TO_SHORTCUT.get(frame));
-                            replayCallOnFrame(call, frame);
+                            replayAllOnFrame(frame);
                         }
                     }
                 });
@@ -351,6 +364,8 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
                     "updateLeftToolView",
                     "updateRightToolView",
                     "updateLeftQuickToolVisible",
+                    "updateEditState",
+                    "initToThemeEdit",
                     "updateQuickToolViewAnim",
                     "onVisibilityAggregated"
             };
