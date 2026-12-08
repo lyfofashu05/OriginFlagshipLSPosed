@@ -53,12 +53,12 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
 
     private static String ancestry(View v) {
         StringBuilder sb = new StringBuilder();
-        ViewParent cur = v;
-        for (int i = 0; i < 5 && cur instanceof View; i++) {
-            View cv = (View) cur;
+        View cur = v;
+        for (int i = 0; i < 5 && cur != null; i++) {
             if (i > 0) sb.append(" < ");
-            sb.append(cv.getClass().getSimpleName()).append('(').append(resName(cv)).append(')');
-            cur = cv.getParent();
+            sb.append(cur.getClass().getSimpleName()).append('(').append(resName(cur)).append(')');
+            ViewParent p = cur.getParent();
+            cur = (p instanceof View) ? (View) p : null;
         }
         return sb.toString();
     }
