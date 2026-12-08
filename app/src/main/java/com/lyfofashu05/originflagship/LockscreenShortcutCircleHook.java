@@ -5,7 +5,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
-import android.view.ViewRootImpl;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Member;
@@ -89,12 +88,12 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
     private static void setForceRecording(View v, boolean force) {
         if (v == null || sDelegatorCls == null) return;
         try {
-            Object vri = v.getViewRootImpl();
+            Object vri = XposedHelpers.callMethod(v, "getViewRootImpl");
             if (vri == null) return;
             for (Method m : sDelegatorCls.getDeclaredMethods()) {
                 if (!"setMaterialForceRecording".equals(m.getName())) continue;
                 Class<?>[] pts = m.getParameterTypes();
-                if (pts.length == 2 && ViewRootImpl.class.isAssignableFrom(pts[0]) && pts[1] == boolean.class) {
+                if (pts.length == 2 && pts[0].getName().endsWith("ViewRootImpl") && pts[1] == boolean.class) {
                     m.setAccessible(true);
                     m.invoke(sDelegatorInstance, vri, force);
                     return;
@@ -163,7 +162,6 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             gd.setColor(0x0DFFFFFF);
             frame.setBackground(gd);
         }
-        // QuickToolView.updateEditState / initToThemeEdit calls background.setAlpha(0) — force it back!
         gd.setAlpha(255);
 
         int targetPx = dpToPx(frame, CIRCLE_DP);
@@ -210,7 +208,6 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
 
         sReplaying.set(true);
         try {
-            // Exact WidgetContainer.updateWidgetBlurCustomized sequence: forceRecording(true) -> calls -> forceRecording(false)
             setForceRecording(frame, true);
             for (CapturedCall c : calls) {
                 try {
