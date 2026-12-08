@@ -2,6 +2,7 @@ package com.lyfofashu05.originflagship;
 
 import android.graphics.Outline;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 
 import java.lang.reflect.Field;
@@ -47,7 +48,6 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         }
     }
 
-    // Preserves both setMaterial calls + updateWidgetBlurCustomized + rim light in order
     private static final Map<String, CapturedCall> LATEST_WIDGET_CALLS =
             Collections.synchronizedMap(new LinkedHashMap<>());
 
@@ -105,16 +105,21 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
     private static void prepareFrameView(View frame, View shortcut) {
         if (frame == null) return;
 
-        // Global/Overseas ROMs force frameLeft/frameRight to View.GONE; keep VISIBLE when shortcut is visible
         int targetVis = (shortcut != null) ? shortcut.getVisibility() : View.VISIBLE;
         if (frame.getVisibility() != targetVis) {
             frame.setVisibility(targetVis);
         }
-        if (shortcut != null && frame.getAlpha() != shortcut.getAlpha()) {
-            frame.setAlpha(shortcut.getAlpha());
+
+        // Ensure frame is at least 42dp x 42dp if XML collapsed it to 0x0
+        int minPx = dpToPx(frame, CIRCLE_DP);
+        ViewGroup.LayoutParams lp = frame.getLayoutParams();
+        if (lp != null && (lp.width == 0 || lp.height == 0 || (lp.width > 0 && lp.width < minPx) || (lp.height > 0 && lp.height < minPx))) {
+            lp.width = minPx;
+            lp.height = minPx;
+            frame.setLayoutParams(lp);
         }
 
-        // Remove stock opaque/tint drawable so pure native blur + vibrancy renders
+        // Clear any transparent/black stock drawable on frame so native material blur renders cleanly
         if (frame.getBackground() != null) {
             frame.setBackground(null);
         }
@@ -145,19 +150,21 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void replayAllOnFrame(View frame) {
+    private static void replayAllOnFrame(View frame, String trigger) {
         if (frame == null) return;
-        if (frame.getVisibility() != View.VISIBLE || frame.getWidth() <= 0 || frame.getHeight() <= 0) return;
         List<CapturedCall> calls;
         synchronized (LATEST_WIDGET_CALLS) {
             calls = new ArrayList<>(LATEST_WIDGET_CALLS.values());
         }
+        XposedBridge.log(TAG + ": replayAll(" + trigger + ") frame=" + frame.getWidth() + "x" + frame.getHeight()
+                + " vis=" + frame.getVisibility() + " alpha=" + frame.getAlpha() + " calls=" + calls.size());
+        if (frame.getVisibility() != View.VISIBLE || frame.getWidth() <= 0 || frame.getHeight() <= 0) return;
         for (CapturedCall c : calls) {
             replayCallOnFrame(c, frame);
         }
     }
 
-    private static void registerAndSyncFrame(final View frame, View shortcut, String label) {
+    private static void registerAndSyncFrame(final View frame, View shortcut, final String label) {
         if (frame == null) return;
         boolean added = FRAME_VIEWS.add(frame);
         if (added) {
@@ -169,14 +176,15 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
                         v.setOutlineProvider(CIRCLE_42DP_OUTLINE);
                         v.setClipToOutline(true);
                         v.invalidateOutline();
-                        replayAllOnFrame(v);
+                        replayAllOnFrame(v, label + ".onLayoutChange");
                     }
                 }
             });
-            XposedBridge.log(TAG + ": hooked " + label + " (initial vis=" + frame.getVisibility() + ")");
         }
         prepareFrameView(frame, shortcut);
-        replayAllOnFrame(frame);
+        if (added) {
+            replayAllOnFrame(frame, label + ".init");
+        }
     }
 
     private static void syncQuickToolFrames(Object qtv) {
@@ -248,15 +256,19 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
                         Member mem = param.method;
                         if (!(mem instanceof Method)) return;
 
-                        // Keep both setMaterial(v, a, b) invocations distinct
                         String key = mName;
                         if ("setMaterial".equals(mName) && param.args.length >= 3) {
                             key = mName + "_" + param.args[1] + "_" + param.args[2];
                         }
 
+                        boolean firstCapture = !LATEST_WIDGET_CALLS.containsKey(key);
                         CapturedCall call = new CapturedCall(
                                 param.thisObject, (Method) mem, param.args.clone(), viewIdx);
                         LATEST_WIDGET_CALLS.put(key, call);
+                        if (firstCapture) {
+                            XposedBridge.log(TAG + ": captured widget delegator call " + key
+                                    + " from " + srcView.getClass().getSimpleName());
+                        }
 
                         List<View> targets;
                         synchronized (FRAME_VIEWS) {
