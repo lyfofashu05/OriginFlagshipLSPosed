@@ -33,7 +33,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Seamless Liquid Glass: zero dark band, ultra-faded optical refraction edge, minimal smoke on light bg
+    // Liquid Glass: corner-only faded rim (0 on straight edges) + strong island-wide bevel, chromatic refraction & glossy reflection
     private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -52,7 +52,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float2 p = fragCoord - center;\n" +
             "    float d = sdRoundBox(p, halfSize, r);\n" +
             "\n" +
-            "    // Outward normal for smooth optical refraction along curved edges\n" +
+            "    // Analytical SDF outward normal\n" +
             "    float eps = 1.0;\n" +
             "    float2 n = normalize(float2(\n" +
             "        sdRoundBox(p + float2(eps, 0.0), halfSize, r) - sdRoundBox(p - float2(eps, 0.0), halfSize, r),\n" +
@@ -64,24 +64,43 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float ndl = dot(n, lightDir);\n" +
             "    float2 uv = clamp((fragCoord - uRect.xy) / size, 0.0, 1.0);\n" +
             "\n" +
-            "    // 1. Smoothly mixed glass body (minimal smoke tint on light bg, balanced clear on dark bg)\n" +
-            "    half3 bodyTint = mix(half3(0.10, 0.11, 0.13), half3(1.0, 1.0, 1.0), half(darkMode));\n" +
-            "    float bodyAlpha = mix(0.085 - uv.y * 0.015, 0.075 - uv.y * 0.015, darkMode);\n" +
+            "    // 1. Minimal base glass body (adaptive light/dark)\n" +
+            "    half3 bodyTint = mix(half3(0.09, 0.10, 0.12), half3(1.0, 1.0, 1.0), half(darkMode));\n" +
+            "    float bodyAlpha = mix(0.075 - uv.y * 0.015, 0.06 - uv.y * 0.015, darkMode);\n" +
             "\n" +
-            "    // 2. Smooth optical refraction curve (NO dark band, NO harsh white stripe)\n" +
-            "    float refractW = min(20.0, r * 0.60);\n" +
-            "    float refractZone = smoothstep(-refractW, 0.0, d) * smoothstep(0.5, -0.5, d);\n" +
-            "    float refractCurve = pow(refractZone, 2.2);\n" +
-            "    float dirWeight = 0.25 + 0.75 * (clamp(ndl, 0.0, 1.0) * 0.85 + clamp(-ndl, 0.0, 1.0) * 0.40);\n" +
-            "    float refractAlpha = refractCurve * dirWeight * mix(0.14, 0.18, darkMode);\n" +
+            "    // 2. Island-wide glossy liquid reflection (diagonal sweep + soft bottom caustic bounce)\n" +
+            "    float diagRefl = smoothstep(0.72, 0.0, uv.x * 0.42 + uv.y * 0.88) * 0.11;\n" +
+            "    float specBand = exp(-pow((uv.y * 1.15 + uv.x * 0.28 - 0.24) * 5.2, 2.0)) * 0.065;\n" +
+            "    float botBounce = smoothstep(0.68, 1.0, uv.y) * smoothstep(0.15, 0.85, uv.x) * 0.055;\n" +
+            "    float reflAlpha = (diagRefl + specBand + botBounce) * mix(0.85, 1.15, darkMode);\n" +
             "\n" +
-            "    // 3. Very faded corner-only refraction shimmer at outer edge\n" +
-            "    float rimLine = smoothstep(-2.0, -0.3, d) * smoothstep(0.5, -0.3, d);\n" +
-            "    float cornerFocus = pow(abs(ndl), 3.0);\n" +
-            "    float rimAlpha = rimLine * (0.015 + cornerFocus * mix(0.20, 0.26, darkMode));\n" +
+            "    // 3. Strong curved 3D bevel + chromatic refraction across the whole island perimeter\n" +
+            "    float bevelW = min(28.0, r * 0.78);\n" +
+            "    float bevelZone = smoothstep(-bevelW, 0.0, d) * smoothstep(0.5, -0.5, d);\n" +
+            "    float bevelCurve = pow(bevelZone, 1.55);\n" +
+            "    float bevelLight = 0.28 + 0.72 * (clamp(ndl, 0.0, 1.0) * 0.90 + clamp(-ndl, 0.0, 1.0) * 0.50);\n" +
+            "    float bevelAlpha = bevelCurve * bevelLight * mix(0.24, 0.30, darkMode);\n" +
             "\n" +
-            "    float totalAlpha = clamp(bodyAlpha + refractAlpha + rimAlpha, 0.0, 0.42);\n" +
-            "    half3 finalRgb = clamp(bodyTint * half(bodyAlpha) + half3(1.0, 1.0, 1.0) * half(refractAlpha + rimAlpha), half3(0.0), half3(1.0));\n" +
+            "    // Chromatic dispersion along the curved bevel (warm prism on one side, cool cyan/blue on opposite)\n" +
+            "    float dispAmt = bevelCurve * mix(0.26, 0.34, darkMode);\n" +
+            "    float shift = clamp(n.x * 0.7 + n.y * 0.4, -1.0, 1.0);\n" +
+            "    half3 chromaRgb = half3(\n" +
+            "        1.0 + dispAmt * max(-shift, 0.0) * 0.95,\n" +
+            "        1.0 + dispAmt * (1.0 - abs(shift)) * 0.22,\n" +
+            "        1.0 + dispAmt * max(shift, 0.0) * 1.05\n" +
+            "    );\n" +
+            "\n" +
+            "    // 4. Corner-only faded white rim (fades out cleanly right after the corners; ZERO on straight edges)\n" +
+            "    float rimLine = smoothstep(-2.2, -0.3, d) * smoothstep(0.5, -0.3, d);\n" +
+            "    float cornerOnly = smoothstep(0.06, 0.46, abs(n.x * n.y) * 2.0);\n" +
+            "    float cornerDir = 0.35 + 0.65 * pow(abs(ndl), 1.6);\n" +
+            "    float rimAlpha = rimLine * cornerOnly * cornerDir * mix(0.32, 0.42, darkMode);\n" +
+            "\n" +
+            "    // Combine smoothly\n" +
+            "    float totalAlpha = clamp(bodyAlpha + reflAlpha + bevelAlpha + rimAlpha, 0.0, 0.52);\n" +
+            "    half3 bodyRgb = bodyTint * half(bodyAlpha);\n" +
+            "    half3 lightRgb = clamp(chromaRgb, half3(0.0), half3(1.25)) * half(bevelAlpha) + half3(1.0, 1.0, 1.0) * half(reflAlpha + rimAlpha);\n" +
+            "    half3 finalRgb = clamp(bodyRgb + lightRgb, half3(0.0), half3(1.0));\n" +
             "    return half4(finalRgb, half(totalAlpha));\n" +
             "}\n";
 
@@ -443,7 +462,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": seamless refraction + light-bg vibrancy in " + lpparam.processName);
+        XposedBridge.log(TAG + ": corner-fade rim + chromatic bevel & reflection in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
