@@ -113,7 +113,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             boolean active = (v.getVisibility() == View.VISIBLE && v.getAlpha() > 0.01f);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 RenderEffect he = getHideEffect();
-                if (he != null && v.getRenderEffect() != he) {
+                if (he != null) {
                     v.setRenderEffect(he);
                 }
             }
