@@ -2,7 +2,7 @@ package com.lyfofashu05.originflagship;
 
 import android.graphics.Color;
 import android.graphics.Outline;
-import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -86,34 +86,47 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private static void enableNativeClipAndRadius(View v) {
-        if (v == null) return;
+    private static void applyLiquidGlassDirectly(View v) {
+        if (v == null || sDelegatorCls == null) return;
         float radiusPx = Math.min(v.getWidth(), v.getHeight()) * 0.5f;
         if (radiusPx <= 0f) radiusPx = dpToPx(v, CIRCLE_DP) * 0.5f;
 
-        // 1. VivoMaterialBlurDelegator.setMaterialCornerRadius
-        if (sDelegatorCls != null) {
-            try {
-                for (Method m : sDelegatorCls.getDeclaredMethods()) {
-                    if (!"setMaterialCornerRadius".equals(m.getName())) continue;
-                    Class<?>[] pts = m.getParameterTypes();
-                    if (pts.length == 2 && View.class.isAssignableFrom(pts[0]) && pts[1] == float.class) {
-                        m.setAccessible(true);
-                        m.invoke(sDelegatorInstance, v, radiusPx);
-                        break;
-                    }
+        // 1. Set exact circular corner radius on blur layer
+        try {
+            for (Method m : sDelegatorCls.getDeclaredMethods()) {
+                if (!"setMaterialCornerRadius".equals(m.getName())) continue;
+                Class<?>[] pts = m.getParameterTypes();
+                if (pts.length == 2 && View.class.isAssignableFrom(pts[0]) && pts[1] == float.class) {
+                    m.setAccessible(true);
+                    m.invoke(sDelegatorInstance, v, radiusPx);
+                    break;
                 }
-            } catch (Throwable ignored) {}
-        }
-
-        // 2. Enable mWindowBlurClipToOutline on View so VivoBlurRender clips blur to the 42dp oval!
-        try {
-            Method m = View.class.getMethod("setWindowBlurAutoClipToOutline", boolean.class);
-            m.invoke(v, true);
+            }
         } catch (Throwable ignored) {}
+
+        // 2. Enable native Liquid Glass refraction + Rim Light (same as individual widget cards)
         try {
-            Method m = View.class.getMethod("setBlurCornerRadius", float.class);
-            m.invoke(v, radiusPx);
+            for (Method m : sDelegatorCls.getDeclaredMethods()) {
+                if (!"setLiquidGlassEffect".equals(m.getName())) continue;
+                Class<?>[] pts = m.getParameterTypes();
+                if (pts.length == 2 && View.class.isAssignableFrom(pts[0]) && pts[1] == float.class) {
+                    m.setAccessible(true);
+                    m.invoke(sDelegatorInstance, v, 1.35f);
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        try {
+            for (Method m : sDelegatorCls.getDeclaredMethods()) {
+                if (!"setLiquidGlassRimLight".equals(m.getName())) continue;
+                Class<?>[] pts = m.getParameterTypes();
+                if (pts.length == 3 && View.class.isAssignableFrom(pts[0]) && pts[1] == int.class) {
+                    m.setAccessible(true);
+                    m.invoke(sDelegatorInstance, v, 1, 1.65f);
+                    break;
+                }
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -125,13 +138,15 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             frame.setVisibility(targetVis);
         }
 
-        // Force View into RenderNode draw list! Empty android.view.View with null background skips draw!
+        // Non-zero alpha oval GradientDrawable so HWUI RenderNode creates a backdrop surface for VivoBlurRender
         frame.setWillNotDraw(false);
-        if (!(frame.getBackground() instanceof ColorDrawable)) {
-            frame.setBackground(new ColorDrawable(Color.TRANSPARENT));
+        if (!(frame.getBackground() instanceof GradientDrawable)) {
+            GradientDrawable gd = new GradientDrawable();
+            gd.setShape(GradientDrawable.OVAL);
+            gd.setColor(0x02FFFFFF); // non-zero alpha required so HWUI does not cull empty View draw op
+            frame.setBackground(gd);
         }
 
-        // Exact 42dp x 42dp dimensions
         int targetPx = dpToPx(frame, CIRCLE_DP);
         ViewGroup.LayoutParams lp = frame.getLayoutParams();
         if (lp != null && (lp.width != targetPx || lp.height != targetPx)) {
@@ -140,7 +155,6 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             frame.setLayoutParams(lp);
         }
 
-        // Align center of frameLeft/frameRight directly onto center of leftShortcut/rightShortcut
         if (shortcut != null && shortcut.getWidth() > 0 && shortcut.getHeight() > 0
                 && frame.getWidth() > 0 && frame.getHeight() > 0) {
             float scCenterX = shortcut.getLeft() + shortcut.getWidth() * 0.5f;
@@ -151,9 +165,9 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             frame.setTranslationX(scCenterX - frCenterX);
             frame.setTranslationY(scCenterY - frCenterY);
 
-            // Keep blur frame strictly behind the shortcut icon
-            if (frame.getZ() >= shortcut.getZ()) {
-                frame.setZ(shortcut.getZ() - 1f);
+            // Ensure icon stays strictly above the glass circle
+            if (shortcut.getZ() <= frame.getZ()) {
+                shortcut.setZ(frame.getZ() + 2f);
             }
             frame.setAlpha(shortcut.getAlpha());
         }
@@ -176,7 +190,7 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             cloned[call.viewArgIdx] = frame;
             call.method.setAccessible(true);
             call.method.invoke(call.receiver, cloned);
-            enableNativeClipAndRadius(frame);
+            applyLiquidGlassDirectly(frame);
             frame.invalidate();
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": replay " + call.method.getName() + " err: " + t);
@@ -195,8 +209,10 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         for (CapturedCall c : calls) {
             replayCallOnFrame(c, frame);
         }
-        enableNativeClipAndRadius(frame);
-        frame.invalidate();
+        if (calls.isEmpty()) {
+            applyLiquidGlassDirectly(frame);
+            frame.invalidate();
+        }
     }
 
     private static void registerAndSyncFrame(final View frame, final View shortcut, final String label) {
@@ -221,7 +237,7 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             if (shortcut != null) {
                 shortcut.addOnLayoutChangeListener(listener);
             }
-            XposedBridge.log(TAG + ": hooked & enabled draw on " + label);
+            XposedBridge.log(TAG + ": hooked & activated liquid glass on " + label);
         }
         alignAndPrepareFrame(frame, shortcut);
         if (added) {
