@@ -17,7 +17,6 @@ import android.widget.ImageView;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
-import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 
@@ -32,7 +31,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Soft feathered 2-diagonal-corner shimmer + chromatic refraction + subtle smoke ONLY on light bg
+    // Soft feathered 2-diagonal-corner shimmer + chromatic refraction + minimal 0.05 smoke on light bg
     private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -63,8 +62,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float darkMode = clamp(uDarkBg, 0.0, 1.0);\n" +
             "    float lightMode = 1.0 - darkMode;\n" +
             "\n" +
-            "    // Subtle neutral smoke ONLY on light bg so the pill stands out cleanly\n" +
-            "    float smokeAlpha = lightMode * 0.16 * inside;\n" +
+            "    // Minimal noticeable smoke ONLY on light bg\n" +
+            "    float smokeAlpha = lightMode * 0.05 * inside;\n" +
             "    half3 smokeRgb = half3(0.08, 0.09, 0.11) * half(smokeAlpha);\n" +
             "\n" +
             "    // Smooth diagonal-only mask (TL & BR corners -> smoothly fades to 0.0 along straight edges)\n" +
@@ -93,30 +92,9 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float softRim = pow(smoothstep(-4.5, -0.2, d), 1.8) * inside;\n" +
             "    float rimAlpha = softRim * diagCorner * mix(0.24, 0.30, darkMode);\n" +
             "\n" +
-            "    float totalAlpha = clamp(smokeAlpha + bevelAlpha + rimAlpha, 0.0, 0.52);\n" +
+            "    float totalAlpha = clamp(smokeAlpha + bevelAlpha + rimAlpha, 0.0, 0.48);\n" +
             "    half3 finalRgb = clamp(smokeRgb + refractRgb * half(bevelAlpha) + half3(1.0, 1.0, 1.0) * half(rimAlpha), half3(0.0), half3(1.0));\n" +
             "    return half4(finalRgb, half(totalAlpha));\n" +
-            "}\n";
-
-    // Smart onSurface shader for Light BG: darkens white/monochrome text & icons to #1A1C1E while keeping colored icons intact
-    private static final String AGSL_LIGHT_BG_ON_SURFACE =
-            "uniform shader uContent;\n" +
-            "\n" +
-            "half4 main(float2 fragCoord) {\n" +
-            "    half4 c = uContent.eval(fragCoord);\n" +
-            "    if (c.a <= half(0.01)) return c;\n" +
-            "    half3 rgb = c.rgb / max(c.a, half(0.001));\n" +
-            "    half maxC = max(rgb.r, max(rgb.g, rgb.b));\n" +
-            "    half minC = min(rgb.r, min(rgb.g, rgb.b));\n" +
-            "    half sat = maxC - minC;\n" +
-            "\n" +
-            "    half isAchromatic = half(1.0) - smoothstep(half(0.08), half(0.24), sat);\n" +
-            "    half isBright = smoothstep(half(0.42), half(0.72), maxC);\n" +
-            "    half darkenMask = isAchromatic * isBright;\n" +
-            "\n" +
-            "    half3 onSurfaceDark = half3(0.10, 0.11, 0.13);\n" +
-            "    half3 outRgb = mix(rgb, onSurfaceDark, darkenMask);\n" +
-            "    return half4(outRgb * c.a, c.a);\n" +
             "}\n";
 
     // Unmult shader: strips black background cleanly (alpha = max RGB), keeping 100% stock orange/yellow rim
@@ -134,11 +112,9 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static RuntimeShader sShader;
     private static RenderEffect sUnmultEffect;
-    private static RenderEffect sOnSurfaceDarkEffect;
     private static Field sShadowPaintField;
     private static Field sStrokePaintField;
     private static Field sExpandedContentField;
-    private static Field sCollapsedContentField;
     private static Field sSmallEffectLightField;
     private static Field sExpandedRadiusField;
     private static Field sContainerField;
@@ -149,8 +125,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final Set<View> sUnmultApplied =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Map<View, Boolean> sOnSurfaceState =
-            Collections.synchronizedMap(new WeakHashMap<>());
 
     private static int sLastStrippedChildHash = 0;
     private static long sLastStripTimeMs = 0L;
@@ -184,53 +158,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         return sUnmultEffect;
     }
 
-    private static RenderEffect getOnSurfaceDarkEffect() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null;
-        if (sOnSurfaceDarkEffect == null) {
-            try {
-                RuntimeShader os = new RuntimeShader(AGSL_LIGHT_BG_ON_SURFACE);
-                sOnSurfaceDarkEffect = RenderEffect.createRuntimeShaderEffect(os, "uContent");
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + ": OnSurface AGSL err: " + t);
-            }
-        }
-        return sOnSurfaceDarkEffect;
-    }
-
     private static void syncFallbackThemeFromView(View v) {
         if (sHasDarkCallback || v == null) return;
         try {
             int uiMode = v.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
             sDarkBgFactor = (uiMode == Configuration.UI_MODE_NIGHT_YES) ? 1.0f : 0.0f;
-        } catch (Throwable ignored) {}
-    }
-
-    private static void applyOnSurfaceToView(View v, boolean needDarkText) {
-        if (v == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
-        Boolean prev = sOnSurfaceState.get(v);
-        if (prev != null && prev == needDarkText) return;
-        sOnSurfaceState.put(v, needDarkText);
-        v.setRenderEffect(needDarkText ? getOnSurfaceDarkEffect() : null);
-    }
-
-    private static void updateContentOnSurface(Object animator) {
-        if (animator == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
-        if (!sHasDarkCallback && sContainerField != null) {
-            try {
-                Object c = sContainerField.get(animator);
-                if (c instanceof View) syncFallbackThemeFromView((View) c);
-            } catch (Throwable ignored) {}
-        }
-        boolean needDarkText = (sDarkBgFactor < 0.5f);
-        try {
-            if (sExpandedContentField != null) {
-                Object obj = sExpandedContentField.get(animator);
-                if (obj instanceof View) applyOnSurfaceToView((View) obj, needDarkText);
-            }
-            if (sCollapsedContentField != null) {
-                Object obj = sCollapsedContentField.get(animator);
-                if (obj instanceof View) applyOnSurfaceToView((View) obj, needDarkText);
-            }
         } catch (Throwable ignored) {}
     }
 
@@ -399,7 +331,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                 protected void beforeHookedMethod(MethodHookParam param) {
                     for (Object arg : param.args) {
                         if (arg instanceof Float) {
-                            // darkIntensity > 0.5f => dark icons on LIGHT background
                             float intensity = (Float) arg;
                             sHasDarkCallback = true;
                             sDarkBgFactor = (intensity > 0.5f) ? 0.0f : 1.0f;
@@ -511,7 +442,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": light-bg dark text + subtle smoke + soft 2-corner liquid glass in " + lpparam.processName);
+        XposedBridge.log(TAG + ": normal icons + minimal 0.05 light-bg smoke + soft 2-corner liquid glass in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
@@ -533,13 +464,12 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon: dark text + subtle smoke on light bg
+        // 2. ContainerAnimatorCommon: normal icons/text, minimal smoke on light bg
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
             sStrokePaintField = findFieldUp(animCls, "mStrokePaint");
             sExpandedContentField = findFieldUp(animCls, "mCapContentExpanded");
-            sCollapsedContentField = findFieldUp(animCls, "mCapContentCollapsed");
             sSmallEffectLightField = findFieldUp(animCls, "smallEffectLightView");
             sExpandedRadiusField = findFieldUp(animCls, "mExpandedRadius");
             sContainerField = findFieldUp(animCls, "mContainer");
@@ -553,7 +483,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                         boolean isDarkRegion = (Boolean) param.args[0];
                         sHasDarkCallback = true;
                         sDarkBgFactor = isDarkRegion ? 1.0f : 0.0f;
-                        updateContentOnSurface(param.thisObject);
                     }
                 }
             });
@@ -581,10 +510,15 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     sDrawDepth.set(sDrawDepth.get() + 1);
+                    if (!sHasDarkCallback && sContainerField != null && param.thisObject != null) {
+                        try {
+                            Object c = sContainerField.get(param.thisObject);
+                            if (c instanceof View) syncFallbackThemeFromView((View) c);
+                        } catch (Throwable ignored) {}
+                    }
                     updateCurrentRadius(param.thisObject);
                     applyUnmultOnce(param.thisObject);
                     maybeStripExpandedBg(param.thisObject);
-                    updateContentOnSurface(param.thisObject);
 
                     if (sShadowPaintField != null && param.thisObject != null) {
                         try {
@@ -611,7 +545,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": ContainerAnimatorCommon err: " + t);
         }
 
-        // 3. Scope guard + direct onSurface dark text on SuperX capsule views & CapsuleContentView
+        // 3. Scope guard on SuperX capsule views & CapsuleContentView
         String[] capsuleViews = {
                 "com.vivo.systemuiplugin.superx.statusbar.SuperXCapsuleBaseView",
                 "com.vivo.systemuiplugin.superx.statusbar.SuperXCapsuleLinearLayout",
@@ -627,9 +561,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     protected void beforeHookedMethod(MethodHookParam param) {
                         sDrawDepth.set(sDrawDepth.get() + 1);
                         if (param.thisObject instanceof View) {
-                            View v = (View) param.thisObject;
-                            syncFallbackThemeFromView(v);
-                            applyOnSurfaceToView(v, sDarkBgFactor < 0.5f);
+                            syncFallbackThemeFromView((View) param.thisObject);
                         }
                     }
 
