@@ -1,0 +1,35 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+
+REPO="$HOME/OriginFlagshipLSPosed"
+APK_DIR="$HOME/OriginFlagshipApk"
+DEST="$REPO/app/src/main/java/com/lyfofashu05/originflagship/LockscreenShortcutCircleHook.java"
+
+# Optional: pass the new .java path as $1, otherwise uses the file already in repo
+if [ -n "${1:-}" ]; then
+    cp "$1" "$DEST"
+fi
+
+cd "$REPO"
+git add "$DEST"
+if git diff --cached --quiet; then
+    echo "No changes to commit, building anyway"
+else
+    git commit -m "shortcut: native bg blur via BackgroundBlurDrawable"
+fi
+git push origin main
+
+sleep 5
+RUN_ID=$(gh run list --workflow build.yml --limit 1 --json databaseId -q '.[0].databaseId')
+echo "Watching run $RUN_ID"
+gh run watch "$RUN_ID" --exit-status
+
+mkdir -p "$APK_DIR"
+gh release download latest-build --pattern '*.apk' --dir "$APK_DIR" --clobber
+APK=$(ls -t "$APK_DIR"/*.apk | head -n 1)
+echo "Installing $APK"
+
+su -c "cp '$APK' /data/local/tmp/OriginFlagship.apk && pm install -r /data/local/tmp/OriginFlagship.apk; rm -f /data/local/tmp/OriginFlagship.apk"
+su -c "pkill -f com.android.systemui || am force-stop com.android.systemui"
+
+echo "Done. Wait ~10s, then check logs."

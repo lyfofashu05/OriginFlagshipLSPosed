@@ -11,7 +11,6 @@
 -keepclassmembers class com.lyfofashu05.originflagship.DynamicIslandGlassHook { *; }
 
 # Keep Xposed entry points from R8 shrinking/obfuscation
--keep class com.lyfofashu05.originflagship.LockscreenShortcutCircleHook {
     public <init>();
     public void handleLoadPackage(de.robv.android.xposed.callbacks.XC_LoadPackage$LoadPackageParam);
 }
@@ -19,3 +18,4 @@
     public <init>();
     public void handleLoadPackage(de.robv.android.xposed.callbacks.XC_LoadPackage$LoadPackageParam);
 }
+-keep class com.lyfofashu05.originflagship.LockscreenShortcutGlassHook { *; }
