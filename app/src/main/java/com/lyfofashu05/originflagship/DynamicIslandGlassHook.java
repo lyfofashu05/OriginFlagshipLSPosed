@@ -7,12 +7,10 @@ import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
-import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -49,6 +47,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
     private static Field sShadowPaintField;
     private static Field sBlurVisibleField;
     private static Field sExpandedContentField;
+    private static Field sSmallEffectLightField;
+    private static Field sBigEffectLightField;
 
     private static final ThreadLocal<Integer> sDrawDepth = ThreadLocal.withInitial(() -> 0);
     private static final ThreadLocal<Paint> sCurrentShadowPaint = new ThreadLocal<>();
@@ -127,26 +127,53 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (aObj instanceof Integer) p.setAlpha((Integer) aObj);
     }
 
-    private static void stripOpaqueCardBg(View v, int depth) {
-        if (v == null || depth > 2) return;
-        Drawable bg = v.getBackground();
-        if (bg instanceof ColorDrawable) {
-            int c = ((ColorDrawable) bg).getColor();
-            if (Color.alpha(c) > 120) {
+    // Deep-strip ONLY full-bleed opaque backgrounds inside expanded cards (fixes Music Widget without hooking musicwidgetmix)
+    private static void stripFullBleedCardBg(View v, int rootW, int rootH, int depth) {
+        if (v == null || depth > 6) return;
+        int w = v.getWidth();
+        int h = v.getHeight();
+        boolean isFullBleed = (rootW > 0 && rootH > 0 && w >= rootW * 0.80f && h >= rootH * 0.80f);
+
+        if (isFullBleed || depth <= 2) {
+            if (v.getBackground() != null) {
                 v.setBackground(null);
             }
-        } else if (bg instanceof GradientDrawable) {
-            bg.setAlpha(0);
-        }
-        if (v instanceof ViewGroup) {
-            ViewGroup vg = (ViewGroup) v;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                View child = vg.getChildAt(i);
-                if (child instanceof ViewGroup) {
-                    stripOpaqueCardBg(child, depth + 1);
+            // Hide full-bleed backdrop ImageView (keeps small square album cover & buttons untouched)
+            if (isFullBleed && v instanceof ImageView) {
+                if (v.getAlpha() > 0f) {
+                    v.setAlpha(0f);
                 }
             }
         }
+
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                stripFullBleedCardBg(vg.getChildAt(i), rootW, rootH, depth + 1);
+            }
+        }
+    }
+
+    private static void hideEffectLightOverlays(Object animator) {
+        if (animator == null) return;
+        try {
+            if (sSmallEffectLightField != null) {
+                Object v = sSmallEffectLightField.get(animator);
+                if (v instanceof View) {
+                    View view = (View) v;
+                    if (view.getVisibility() != View.GONE) view.setVisibility(View.GONE);
+                    if (view.getAlpha() != 0f) view.setAlpha(0f);
+                }
+            }
+            if (sBigEffectLightField != null) {
+                Object v = sBigEffectLightField.get(animator);
+                if (v instanceof View) {
+                    View view = (View) v;
+                    if (view.getVisibility() != View.GONE) view.setVisibility(View.GONE);
+                    if (view.getAlpha() != 0f) view.setAlpha(0f);
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static void hookCanvasClass(Class<?> canvasCls) {
@@ -246,7 +273,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": unified AGSL + backdrop blur hook in " + lpparam.processName);
+        XposedBridge.log(TAG + ": unified AGSL + timer/music fix loaded in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
@@ -258,8 +285,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     if (param.thisObject == null) return;
                     if (!param.thisObject.getClass().getName().contains("DynamicCapsuleContainer")) return;
                     if (param.args.length >= 4) {
-                        if (param.args[0] instanceof Float) param.args[0] = 0.45f; // frosted blur behind AGSL
-                        if (param.args[3] instanceof Float) param.args[3] = 0.0f;  // remove 0.9f black mask
+                        if (param.args[0] instanceof Float) param.args[0] = 0.45f;
+                        if (param.args[3] instanceof Float) param.args[3] = 0.0f;
                     }
                     if (param.args.length >= 7 && param.args[6] instanceof Float) {
                         param.args[6] = 0.0f;
@@ -268,12 +295,14 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon: promote blur for collapsed + scope guard for AGSL + strip music card opaque bg
+        // 2. ContainerAnimatorCommon: promote blur + hide solid EffectLight overlay + strip expanded music bg
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
             sBlurVisibleField = findFieldUp(animCls, "mBlurVisible");
             sExpandedContentField = findFieldUp(animCls, "mCapContentExpanded");
+            sSmallEffectLightField = findFieldUp(animCls, "smallEffectLightView");
+            sBigEffectLightField = findFieldUp(animCls, "bigEffectLightView");
 
             Method uba = findMethodUp(animCls, "updateBlurAppearance", boolean.class);
             if (uba != null) {
@@ -290,21 +319,33 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                 });
             }
 
+            // Prevent EffectLight (black+orange glow on collapsed timer) from covering AGSL glass
+            XposedBridge.hookAllMethods(animCls, "updateEffectLight", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    hideEffectLightOverlays(param.thisObject);
+                }
+            });
+
             XposedBridge.hookAllMethods(animCls, "drawBounds", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     sDrawDepth.set(sDrawDepth.get() + 1);
+                    hideEffectLightOverlays(param.thisObject);
+
                     if (sShadowPaintField != null && param.thisObject != null) {
                         try {
                             Object sp = sShadowPaintField.get(param.thisObject);
                             if (sp instanceof Paint) sCurrentShadowPaint.set((Paint) sp);
                         } catch (Throwable ignored) {}
                     }
-                    // Strip opaque background from expanded music/remote card so AGSL + blur shows through
                     if (sExpandedContentField != null && param.thisObject != null) {
                         try {
                             Object exp = sExpandedContentField.get(param.thisObject);
-                            if (exp instanceof View) stripOpaqueCardBg((View) exp, 0);
+                            if (exp instanceof View) {
+                                View ev = (View) exp;
+                                stripFullBleedCardBg(ev, ev.getWidth(), ev.getHeight(), 0);
+                            }
                         } catch (Throwable ignored) {}
                     }
                 }
