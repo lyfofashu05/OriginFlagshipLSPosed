@@ -1,10 +1,14 @@
 package com.lyfofashu05.originflagship;
 
+import android.graphics.Outline;
 import android.view.View;
-import android.view.ViewParent;
+import android.view.ViewOutlineProvider;
 
+import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 
@@ -16,133 +20,229 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-// TRACE-ONLY: changes no visuals. Logs which view the Vivo blur/glass calls target,
-// the view ancestry, and the caller stack.
+// Applies the same Vivo delegator calls the widget and clock use to the shortcut views,
+// and clips the shortcut to a centered 42dp circle via outline.
 public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
 
-    private static final String TAG = "OriginLsTrace";
+    private static final String TAG = "OriginLsShortcut";
     private static final String DELEGATOR =
             "com.vivo.systemuiplugin.keyguard.blur.VivoMaterialBlurDelegator";
-    private static final String[] VIEW_CANDIDATES = {
-            "com.vivo.systemuiplugin.keyguard.blur.VivoViewImpl",
-            "com.vivo.blur.VivoViewImpl",
-            "com.vivo.systemuiplugin.common.blur.VivoViewImpl"
-    };
-    private static final String[] METHODS = {
-            "setMaterial",
-            "updateWidgetBlurCustomized",
-            "setLiquidGlassEffect",
-            "setLiquidGlassRimLight",
-            "setLiquidGlassRimLightIfNeeded",
-            "setMaterialAlpha",
-            "setMaterialCornerRadius",
-            "setMaterialCustomized",
-            "setMaterialForceRecording"
-    };
+    private static final float CIRCLE_DP = 42f;
 
-    private static final Set<String> SEEN = Collections.synchronizedSet(new HashSet<String>());
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<ClassLoader, Boolean>()));
+    private static final Map<View, Boolean> LISTENED =
+            Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
+    private static final Map<View, Long> APPLIED =
+            Collections.synchronizedMap(new WeakHashMap<View, Long>());
+
+    private static volatile Object sDelegator = null;
+    private static volatile Class<?> sDelegatorCls = null;
+    private static volatile boolean sDumped = false;
+
+    private static int dp(View v, float value) {
+        return Math.round(value * v.getResources().getDisplayMetrics().density);
+    }
 
     private static String resName(View v) {
         try {
-            if (v.getId() != View.NO_ID) return v.getResources().getResourceEntryName(v.getId());
-        } catch (Throwable ignored) {}
-        return "-";
-    }
-
-    private static String ancestry(View v) {
-        StringBuilder sb = new StringBuilder();
-        View cur = v;
-        for (int i = 0; i < 5 && cur != null; i++) {
-            if (i > 0) sb.append(" < ");
-            sb.append(cur.getClass().getSimpleName()).append('(').append(resName(cur)).append(')');
-            ViewParent p = cur.getParent();
-            cur = (p instanceof View) ? (View) p : null;
-        }
-        return sb.toString();
-    }
-
-    private static String callerStack() {
-        StringBuilder sb = new StringBuilder();
-        int n = 0;
-        for (StackTraceElement e : Thread.currentThread().getStackTrace()) {
-            String c = e.getClassName();
-            if (c.startsWith("java.") || c.startsWith("dalvik.") || c.startsWith("android.")
-                    || c.startsWith("de.robv.") || c.startsWith("com.android.internal.")
-                    || c.startsWith("com.lyfofashu05.")) continue;
-            if (n > 0) sb.append(" | ");
-            sb.append(c).append('.').append(e.getMethodName()).append(':').append(e.getLineNumber());
-            if (++n >= 6) break;
-        }
-        return sb.toString();
-    }
-
-    private static String summarize(Object[] args) {
-        StringBuilder sb = new StringBuilder("[");
-        for (int i = 0; i < args.length; i++) {
-            Object a = args[i];
-            if (i > 0) sb.append(',');
-            if (a == null) {
-                sb.append("null");
-            } else if (a instanceof View) {
-                sb.append("View");
-            } else {
-                String s = String.valueOf(a);
-                if (s.length() > 40) s = s.substring(0, 40);
-                sb.append(a.getClass().getSimpleName()).append(':').append(s);
-            }
-        }
-        return sb.append(']').toString();
-    }
-
-    private static void traceCall(String owner, String method, Object[] args) {
-        try {
-            if (args == null) return;
-            View v = null;
-            for (Object a : args) {
-                if (a instanceof View) { v = (View) a; break; }
-            }
-            if (v == null) return;
-
-            String stack = callerStack();
-            String key = owner + "|" + method + "|" + v.getClass().getName() + "|" + resName(v) + "|" + stack;
-            if (!SEEN.add(key)) return;
-
-            XposedBridge.log(TAG + ": " + owner.substring(owner.lastIndexOf('.') + 1) + "." + method
-                    + " view=" + v.getClass().getSimpleName()
-                    + " res=" + resName(v)
-                    + " size=" + v.getWidth() + "x" + v.getHeight()
-                    + " vis=" + v.getVisibility()
-                    + " anc=[" + ancestry(v) + "]"
-                    + " args=" + summarize(args)
-                    + " stack=" + stack);
+            return v.getResources().getResourceEntryName(v.getId());
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": trace err " + t);
+            return "?";
         }
     }
 
-    private static void hookClass(ClassLoader cl, final String clsName) {
-        Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
-        if (cls == null) return;
-        XposedBridge.log(TAG + ": hooking " + clsName);
-        for (final String m : METHODS) {
-            try {
-                XposedBridge.hookAllMethods(cls, m, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        traceCall(clsName, m, param.args);
-                    }
-                });
-            } catch (Throwable ignored) {}
+    private static Method findMethod(Class<?> cls, String name, Class<?>... params) {
+        for (Method m : cls.getDeclaredMethods()) {
+            if (!m.getName().equals(name)) continue;
+            Class<?>[] pt = m.getParameterTypes();
+            if (pt.length != params.length) continue;
+            boolean ok = true;
+            for (int i = 0; i < pt.length; i++) {
+                boolean same = pt[i] == params[i];
+                boolean viewOk = params[i] == View.class && View.class.isAssignableFrom(pt[i]);
+                if (!same && !viewOk) { ok = false; break; }
+            }
+            if (ok) {
+                m.setAccessible(true);
+                return m;
+            }
         }
+        return null;
+    }
+
+    private static void dumpDelegatorMethods(Class<?> cls) {
+        if (sDumped) return;
+        sDumped = true;
+        for (Method m : cls.getDeclaredMethods()) {
+            String n = m.getName().toLowerCase();
+            if (n.contains("region") || n.contains("rect") || n.contains("corner")
+                    || n.contains("clip") || n.contains("outline") || n.contains("material")
+                    || n.contains("liquid") || n.contains("rim")) {
+                StringBuilder sb = new StringBuilder();
+                for (Class<?> p : m.getParameterTypes()) sb.append(p.getSimpleName()).append(',');
+                XposedBridge.log(TAG + ": DELEGATOR METHOD " + m.getName() + "(" + sb + ")");
+            }
+        }
+    }
+
+    private static void applyCircleOutline(final View v) {
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                int w = view.getWidth();
+                int h = view.getHeight();
+                if (w <= 0 || h <= 0) return;
+                int d = dp(view, CIRCLE_DP);
+                int l = (w - d) / 2;
+                int t = (h - d) / 2;
+                outline.setOval(l, t, l + d, t + d);
+            }
+        });
+        v.setClipToOutline(true);
+    }
+
+    // Same calls the widget (updateWidgetBlurCustomized) and clock (GlassApplier) make.
+    // Returns true only if both calls ran.
+    private static boolean applyBlur(View sc) {
+        Object d = sDelegator;
+        Class<?> dc = sDelegatorCls;
+        if (d == null || dc == null) return false;
+        try {
+            Method m1 = findMethod(dc, "setMaterial", View.class, int.class, int.class);
+            Method m2 = findMethod(dc, "setMaterialCustomized", View.class,
+                    float.class, float.class, int.class, float.class, int.class, int.class,
+                    float.class, int.class, float.class, int.class, boolean.class);
+            if (m1 == null || m2 == null) {
+                XposedBridge.log(TAG + ": missing setMaterial=" + (m1 != null)
+                        + " setMaterialCustomized=" + (m2 != null));
+                return false;
+            }
+            m1.invoke(d, sc, 0, 2);
+            m2.invoke(d, sc, 0.37f, 40f, 0xFF000000, 0f, 0, 0xFF000000, 0f, 0, 1f, 0, false);
+            XposedBridge.log(TAG + ": blur applied to " + resName(sc)
+                    + " " + sc.getWidth() + "x" + sc.getHeight());
+            return true;
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": blur err " + t);
+            return false;
+        }
+    }
+
+    private static void maybeApply(View sc) {
+        if (sc.getWidth() <= 0 || sc.getHeight() <= 0) return;
+        if (sc.getVisibility() != View.VISIBLE) return;
+        long key = ((long) sc.getWidth() << 32) | (sc.getHeight() & 0xffffffffL);
+        Long prev = APPLIED.get(sc);
+        if (prev != null && prev.longValue() == key) return;
+        if (applyBlur(sc)) {
+            APPLIED.put(sc, key);
+            sc.invalidateOutline();
+        }
+    }
+
+    private static void registerShortcut(final View sc) {
+        if (sc == null) return;
+        if (LISTENED.put(sc, Boolean.TRUE) == null) {
+            applyCircleOutline(sc);
+            sc.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override
+                public void onLayoutChange(View v, int l, int t, int r, int b,
+                                           int ol, int ot, int or, int ob) {
+                    maybeApply(v);
+                }
+            });
+            XposedBridge.log(TAG + ": registered " + resName(sc));
+        }
+        maybeApply(sc);
+    }
+
+    private static void reapplyAll() {
+        List<View> views = new ArrayList<View>();
+        synchronized (LISTENED) {
+            views.addAll(LISTENED.keySet());
+        }
+        for (View v : views) maybeApply(v);
+    }
+
+    private static void syncQuickToolShortcuts(Object qtv) {
+        if (qtv == null) return;
+        Class<?> cls = qtv.getClass();
+        View left = null, right = null;
+        try {
+            java.lang.reflect.Field f = findFieldUp(cls, "leftShortcut");
+            if (f != null && f.get(qtv) instanceof View) left = (View) f.get(qtv);
+        } catch (Throwable ignored) {}
+        try {
+            java.lang.reflect.Field f = findFieldUp(cls, "rightShortcut");
+            if (f != null && f.get(qtv) instanceof View) right = (View) f.get(qtv);
+        } catch (Throwable ignored) {}
+        registerShortcut(left);
+        registerShortcut(right);
+    }
+
+    private static java.lang.reflect.Field findFieldUp(Class<?> cls, String name) {
+        Class<?> c = cls;
+        while (c != null && c != Object.class) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (Throwable ignored) {}
+            c = c.getSuperclass();
+        }
+        return null;
+    }
+
+    private static void hookDelegator(ClassLoader cl) {
+        Class<?> dc = XposedHelpers.findClassIfExists(DELEGATOR, cl);
+        if (dc == null) return;
+        sDelegatorCls = dc;
+        dumpDelegatorMethods(dc);
+        try {
+            XposedBridge.hookAllMethods(dc, "setMaterial", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (sDelegator == null && param.thisObject != null) {
+                        sDelegator = param.thisObject;
+                        XposedBridge.log(TAG + ": delegator captured");
+                        reapplyAll();
+                    }
+                }
+            });
+        } catch (Throwable ignored) {}
     }
 
     private static void patchPluginClassLoader(ClassLoader cl, String tag) {
         if (cl == null || !PATCHED_CLS.add(cl)) return;
-        XposedBridge.log(TAG + ": patch " + tag);
-        hookClass(cl, DELEGATOR);
-        for (String c : VIEW_CANDIDATES) hookClass(cl, c);
+
+        hookDelegator(cl);
+
+        Class<?> qtvCls = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.keyguard.tools.QuickToolView", cl);
+        if (qtvCls == null) return;
+
+        XposedBridge.log(TAG + ": QuickToolView found in " + tag);
+        String[] methods = {
+                "updateShortcutBackground",
+                "updateLeftToolView",
+                "updateRightToolView",
+                "updateLeftQuickToolVisible",
+                "updateEditState",
+                "initToThemeEdit",
+                "updateQuickToolViewAnim",
+                "onVisibilityAggregated"
+        };
+        for (final String m : methods) {
+            try {
+                XposedBridge.hookAllMethods(qtvCls, m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        syncQuickToolShortcuts(param.thisObject);
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
     }
 
     @Override
