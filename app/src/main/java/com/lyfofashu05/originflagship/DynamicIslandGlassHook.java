@@ -5,6 +5,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.RenderEffect;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.os.Build;
@@ -43,10 +44,23 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    return half4(rgb, half(alpha));\n" +
             "}\n";
 
+    // Luma-key AGSL shader for smallEffectLightView: strips opaque black center, keeps yellow/colored rim
+    private static final String AGSL_KEY_OUT_BLACK =
+            "uniform shader uContent;\n" +
+            "\n" +
+            "half4 main(float2 fragCoord) {\n" +
+            "    half4 c = uContent.eval(fragCoord);\n" +
+            "    half lum = max(c.r, max(c.g, c.b));\n" +
+            "    half mask = smoothstep(half(0.06), half(0.22), lum);\n" +
+            "    return half4(c.rgb * mask, c.a * mask);\n" +
+            "}\n";
+
     private static RuntimeShader sShader;
+    private static RenderEffect sKeyOutBlackEffect;
     private static Field sShadowPaintField;
     private static Field sBlurVisibleField;
     private static Field sExpandedContentField;
+    private static Field sSmallEffectLightField;
 
     private static final ThreadLocal<Integer> sDrawDepth = ThreadLocal.withInitial(() -> 0);
     private static final ThreadLocal<Paint> sCurrentShadowPaint = new ThreadLocal<>();
@@ -62,6 +76,33 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             }
         }
         return sShader;
+    }
+
+    private static RenderEffect getKeyOutBlackEffect() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null;
+        if (sKeyOutBlackEffect == null) {
+            try {
+                RuntimeShader keyShader = new RuntimeShader(AGSL_KEY_OUT_BLACK);
+                sKeyOutBlackEffect = RenderEffect.createRuntimeShaderEffect(keyShader, "uContent");
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + ": KeyOutBlack AGSL err: " + t);
+            }
+        }
+        return sKeyOutBlackEffect;
+    }
+
+    private static void keyOutSmallEffectLightBlack(Object animator) {
+        if (animator == null || sSmallEffectLightField == null) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        try {
+            Object v = sSmallEffectLightField.get(animator);
+            if (v instanceof View) {
+                RenderEffect eff = getKeyOutBlackEffect();
+                if (eff != null) {
+                    ((View) v).setRenderEffect(eff);
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static Field findFieldUp(Class<?> cls, String name) {
@@ -248,7 +289,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": unified AGSL + stock EffectLight restored in " + lpparam.processName);
+        XposedBridge.log(TAG + ": unified AGSL + luma-keyed smallEffectLight in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
@@ -270,12 +311,13 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon: promote blur + scope guard for AGSL + strip expanded music bg (keep EffectLight intact!)
+        // 2. ContainerAnimatorCommon: promote blur + luma-key black center of smallEffectLightView + strip expanded music bg
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
             sBlurVisibleField = findFieldUp(animCls, "mBlurVisible");
             sExpandedContentField = findFieldUp(animCls, "mCapContentExpanded");
+            sSmallEffectLightField = findFieldUp(animCls, "smallEffectLightView");
 
             Method uba = findMethodUp(animCls, "updateBlurAppearance", boolean.class);
             if (uba != null) {
@@ -292,10 +334,18 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                 });
             }
 
+            XposedBridge.hookAllMethods(animCls, "updateEffectLight", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    keyOutSmallEffectLightBlack(param.thisObject);
+                }
+            });
+
             XposedBridge.hookAllMethods(animCls, "drawBounds", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     sDrawDepth.set(sDrawDepth.get() + 1);
+                    keyOutSmallEffectLightBlack(param.thisObject);
 
                     if (sShadowPaintField != null && param.thisObject != null) {
                         try {
