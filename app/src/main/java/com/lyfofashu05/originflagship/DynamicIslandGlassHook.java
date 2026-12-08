@@ -30,38 +30,51 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // kyant0-inspired Liquid Glass AGSL shader (analytical SDF: Fresnel rim + optical dome sheen, zero tint)
+    // Max Liquid Glass AGSL: crystal-clear center, optical refraction & subtle dispersion strictly limited to stock rim, auto light/dark vibrancy
     private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
+            "uniform float uRadius;\n" +
+            "uniform float uDarkBg;\n" +
             "\n" +
             "half4 main(float2 fragCoord) {\n" +
             "    float2 size = max(uRect.zw - uRect.xy, float2(1.0));\n" +
             "    float2 center = (uRect.xy + uRect.zw) * 0.5;\n" +
             "    float2 halfSize = size * 0.5;\n" +
-            "    float r = min(halfSize.x, halfSize.y);\n" +
+            "    float r = clamp(uRadius, 1.0, min(halfSize.x, halfSize.y));\n" +
+            "\n" +
+            "    // Exact rounded-rect SDF matching stock corner radius (zero corner double-rim)\n" +
             "    float2 q = abs(fragCoord - center) - (halfSize - float2(r));\n" +
             "    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n" +
             "\n" +
             "    float2 uv = clamp((fragCoord - uRect.xy) / size, 0.0, 1.0);\n" +
             "\n" +
-            "    // 1. Optical lens Fresnel rim (brighter near glass curvature edge)\n" +
-            "    float edgeDist = clamp(-d / max(r * 0.42, 1.0), 0.0, 1.0);\n" +
-            "    float fresnel = pow(1.0 - edgeDist, 2.4);\n" +
+            "    // Strictly limit optical refraction to the outer stock-rim band (~16px inward)\n" +
+            "    float rimBand = smoothstep(-16.0, 0.0, d) * smoothstep(0.5, -0.5, d);\n" +
+            "    float refractCurve = pow(rimBand, 1.8);\n" +
             "\n" +
-            "    // 2. Directional specular highlight (top-left key light + subtle bottom bounce)\n" +
-            "    float topLeft = smoothstep(0.75, 0.0, uv.x * 0.45 + uv.y * 0.85);\n" +
-            "    float bottomBounce = smoothstep(0.72, 1.0, uv.y) * smoothstep(0.25, 0.85, uv.x);\n" +
+            "    // Directional optical lensing (top-left key light + bottom-right caustic bounce)\n" +
+            "    float topLeft = smoothstep(0.85, 0.0, uv.x * 0.45 + uv.y * 0.85);\n" +
+            "    float bottomRight = smoothstep(0.35, 1.0, uv.x * 0.45 + uv.y * 0.85);\n" +
+            "    float lensLight = 0.25 + 0.75 * max(topLeft, bottomRight * 0.65);\n" +
             "\n" +
-            "    // 3. Crisp inner specular bezel (1.5px optical catchlight)\n" +
-            "    float catchlight = smoothstep(-2.8, -0.4, d) * smoothstep(0.4, -0.4, d) * (0.35 + 0.65 * topLeft);\n" +
+            "    // Subtle chromatic refraction only at the very edge of the rim\n" +
+            "    float edgeDisp = smoothstep(-7.0, -0.5, d) * smoothstep(0.5, -0.5, d);\n" +
+            "    half3 dispRgb = half3(\n" +
+            "        1.0 + 0.08 * edgeDisp * (1.0 - uv.x),\n" +
+            "        1.0,\n" +
+            "        1.0 + 0.08 * edgeDisp * uv.x\n" +
+            "    );\n" +
             "\n" +
-            "    // 4. Combine into ultra-clean neutral liquid glass (no heavy milky fog)\n" +
-            "    float bodyAlpha = 0.08 + topLeft * 0.09 + bottomBounce * 0.04;\n" +
-            "    float rimAlpha = fresnel * (0.14 + topLeft * 0.14) + catchlight * 0.24;\n" +
-            "    float alpha = clamp(bodyAlpha + rimAlpha, 0.0, 0.44);\n" +
+            "    // Auto vibrancy: crisp luminous liquid on dark bg, balanced clear contrast on light bg\n" +
+            "    float darkMode = clamp(uDarkBg, 0.0, 1.0);\n" +
+            "    float centerAlpha = mix(0.02, 0.04, darkMode) + topLeft * mix(0.02, 0.04, darkMode);\n" +
+            "    float rimAlpha = refractCurve * lensLight * mix(0.28, 0.36, darkMode);\n" +
             "\n" +
-            "    half3 rgb = half3(1.0, 1.0, 1.0) * half(alpha);\n" +
-            "    return half4(rgb, half(alpha));\n" +
+            "    float alpha = clamp(centerAlpha + rimAlpha, 0.0, 0.42);\n" +
+            "    half3 baseRgb = mix(half3(0.94, 0.96, 1.0), half3(1.0, 1.0, 1.0), half(darkMode));\n" +
+            "    half3 finalRgb = clamp(baseRgb * dispRgb, half3(0.0), half3(1.0)) * half(alpha);\n" +
+            "\n" +
+            "    return half4(finalRgb, half(alpha));\n" +
             "}\n";
 
     // Unmult shader: strips black background cleanly (alpha = max RGB), keeping 100% stock orange/yellow rim
@@ -82,8 +95,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
     private static Field sShadowPaintField;
     private static Field sExpandedContentField;
     private static Field sSmallEffectLightField;
+    private static Field sExpandedRadiusField;
 
-    // Caches to eliminate per-frame allocations, RenderEffect churn, and view-tree walks
+    private static volatile float sDarkBgFactor = 1.0f;
+    private static volatile float sCurrentCapsuleRadius = -1f;
+
     private static final Set<View> sUnmultApplied =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static int sLastStrippedChildHash = 0;
@@ -161,6 +177,28 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         return null;
     }
 
+    private static void updateCurrentRadius(Object animator) {
+        if (animator == null) return;
+        try {
+            Object mainCap = XposedHelpers.callMethod(animator, "getMainCapsule");
+            if (mainCap != null) {
+                Object rad = XposedHelpers.callMethod(mainCap, "getDisplayRadius");
+                if (rad instanceof Number && ((Number) rad).floatValue() > 0f) {
+                    sCurrentCapsuleRadius = ((Number) rad).floatValue();
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (sExpandedRadiusField != null) {
+                Object er = sExpandedRadiusField.get(animator);
+                if (er instanceof Number && ((Number) er).floatValue() > 0f) {
+                    sCurrentCapsuleRadius = ((Number) er).floatValue();
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private static boolean shouldInjectPaint(Paint p) {
         if (p == null) return false;
         if (p.getStyle() == Paint.Style.STROKE) return false; // Preserve stock rims
@@ -168,11 +206,21 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         return true;
     }
 
-    private static void injectBefore(XC_MethodHook.MethodHookParam param, Paint p, float l, float t, float r, float b) {
+    private static void injectBefore(XC_MethodHook.MethodHookParam param, Paint p, float l, float t, float r, float b, float radius) {
         if (!shouldInjectPaint(p)) return;
         RuntimeShader shader = getShader();
         if (shader == null) return;
         if (r <= l || b <= t) return;
+
+        float h = b - t;
+        float effRadius = radius;
+        if (effRadius <= 0f) {
+            if (sCurrentCapsuleRadius > 0f) {
+                effRadius = Math.min(sCurrentCapsuleRadius, h * 0.5f);
+            } else {
+                effRadius = (h > 160f) ? Math.min(h * 0.32f, 96f) : (h * 0.5f);
+            }
+        }
 
         param.setObjectExtra("agsl_paint", p);
         param.setObjectExtra("agsl_shader", p.getShader());
@@ -180,6 +228,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         param.setObjectExtra("agsl_alpha", p.getAlpha());
 
         shader.setFloatUniform("uRect", l, t, r, b);
+        shader.setFloatUniform("uRadius", effRadius);
+        shader.setFloatUniform("uDarkBg", sDarkBgFactor);
         p.setShader(shader);
         p.setColor(Color.WHITE);
         p.setAlpha(255);
@@ -196,7 +246,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (aObj instanceof Integer) p.setAlpha((Integer) aObj);
     }
 
-    // Throttled deep-strip of full-bleed opaque backgrounds inside expanded cards (fixes Music Widget with zero frame lag)
     private static void maybeStripExpandedBg(Object animator) {
         if (sExpandedContentField == null || animator == null) return;
         try {
@@ -255,7 +304,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     if (path == null || !shouldInjectPaint(paint)) return;
                     RectF rf = sTmpRect.get();
                     path.computeBounds(rf, true);
-                    injectBefore(param, paint, rf.left, rf.top, rf.right, rf.bottom);
+                    injectBefore(param, paint, rf.left, rf.top, rf.right, rf.bottom, -1f);
                 }
 
                 @Override
@@ -274,9 +323,10 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                         protected void beforeHookedMethod(MethodHookParam param) {
                             if (sDrawDepth.get() <= 0) return;
                             RectF rf = (RectF) param.args[0];
+                            float rx = (Float) param.args[1];
                             Paint paint = (Paint) param.args[3];
                             if (rf == null || !shouldInjectPaint(paint)) return;
-                            injectBefore(param, paint, rf.left, rf.top, rf.right, rf.bottom);
+                            injectBefore(param, paint, rf.left, rf.top, rf.right, rf.bottom, rx);
                         }
 
                         @Override
@@ -298,7 +348,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                             if (!shouldInjectPaint(paint)) return;
                             injectBefore(param, paint,
                                     (Float) param.args[0], (Float) param.args[1],
-                                    (Float) param.args[2], (Float) param.args[3]);
+                                    (Float) param.args[2], (Float) param.args[3],
+                                    (Float) param.args[4]);
                         }
 
                         @Override
@@ -339,11 +390,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": kyant0-style fast Liquid Glass loaded in " + lpparam.processName);
+        XposedBridge.log(TAG + ": max Liquid Glass (no double-rim, auto vibrancy) in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
-        // 1. Crisp, fast backdrop blur (0.22f instead of heavy 0.45f) with ZERO black mask
+        // 1. Ultra-clear liquid glass backdrop blur (0.09f instead of frosted 0.22f) with ZERO black mask
         try {
             XposedBridge.hookAllMethods(View.class, "setMaterialCustomized", new XC_MethodHook() {
                 @Override
@@ -351,8 +402,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     if (param.thisObject == null) return;
                     if (!param.thisObject.getClass().getName().contains("DynamicCapsuleContainer")) return;
                     if (param.args.length >= 4) {
-                        if (param.args[0] instanceof Float) param.args[0] = 0.22f; // crisp liquid glass blur, low GPU cost
-                        if (param.args[3] instanceof Float) param.args[3] = 0.0f;  // remove 0.9f black mask
+                        if (param.args[0] instanceof Float) param.args[0] = 0.09f; // crystal-clear liquid glass, minimal frost
+                        if (param.args[3] instanceof Float) param.args[3] = 0.0f;  // zero black mask
                     }
                     if (param.args.length >= 7 && param.args[6] instanceof Float) {
                         param.args[6] = 0.0f;
@@ -361,12 +412,24 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon: promote blur WITHOUT resetting mBlurVisible (avoids per-frame rebake lag)
+        // 2. ContainerAnimatorCommon: auto light/dark vibrancy + exact radius + Unmult + strip expanded music bg
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
             sExpandedContentField = findFieldUp(animCls, "mCapContentExpanded");
             sSmallEffectLightField = findFieldUp(animCls, "smallEffectLightView");
+            sExpandedRadiusField = findFieldUp(animCls, "mExpandedRadius");
+
+            // Auto-adapt vibrancy based on background darkness behind the island
+            XposedBridge.hookAllMethods(animCls, "onRegionDarknessChanged", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args.length > 0 && param.args[0] instanceof Boolean) {
+                        boolean isDarkRegion = (Boolean) param.args[0];
+                        sDarkBgFactor = isDarkRegion ? 1.0f : 0.0f;
+                    }
+                }
+            });
 
             Method uba = findMethodUp(animCls, "updateBlurAppearance", boolean.class);
             if (uba != null) {
@@ -391,6 +454,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     sDrawDepth.set(sDrawDepth.get() + 1);
+                    updateCurrentRadius(param.thisObject);
                     applyUnmultOnce(param.thisObject);
                     maybeStripExpandedBg(param.thisObject);
 
