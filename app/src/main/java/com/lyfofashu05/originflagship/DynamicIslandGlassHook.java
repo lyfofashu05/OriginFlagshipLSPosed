@@ -31,7 +31,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Crystal-clear Liquid Glass: ZERO milky fade, true 3D curved raised bevel, corner-to-middle faded rim
+    // Pure Smooth Liquid Glass: ZERO milky center, ZERO plastic ridge, ONLY 2 diagonal corners (TL + BR), max smooth bevel & chromatic refraction
     private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -50,11 +50,10 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float2 p = fragCoord - center;\n" +
             "    float d = sdRoundBox(p, halfSize, r);\n" +
             "\n" +
-            "    // Outside pill -> transparent\n" +
             "    float inside = smoothstep(0.5, -0.5, d);\n" +
             "    if (inside <= 0.001) return half4(0.0);\n" +
             "\n" +
-            "    // 2D outward SDF normal\n" +
+            "    // Smooth outward SDF normal\n" +
             "    float eps = 1.0;\n" +
             "    float2 n2 = normalize(float2(\n" +
             "        sdRoundBox(p + float2(eps, 0.0), halfSize, r) - sdRoundBox(p - float2(eps, 0.0), halfSize, r),\n" +
@@ -63,40 +62,34 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "\n" +
             "    float darkMode = clamp(uDarkBg, 0.0, 1.0);\n" +
             "\n" +
-            "    // 1. True 3D curved glass bevel along edges (ubhri hui glass lip, ZERO milky center fog)\n" +
-            "    float bevelW = min(15.0, r * 0.50);\n" +
-            "    float t = clamp(1.0 + d / bevelW, 0.0, 1.0); // 0 inside flat center -> 1 at outer edge\n" +
-            "    float bevelMask = smoothstep(0.0, 0.25, t) * inside;\n" +
+            "    // 1. Wide, silky-smooth optical liquid bevel (NO plastic bump, NO dark groove, ZERO milky center)\n" +
+            "    float bevelW = min(32.0, r * 0.85);\n" +
+            "    float edgeT = clamp(1.0 + d / bevelW, 0.0, 1.0);\n" +
+            "    // Smooth Fresnel-like curve: 0 in center -> smoothly rises toward outer edge\n" +
+            "    float smoothBevel = pow(edgeT, 2.4) * inside;\n" +
             "\n" +
-            "    // 3D curved surface normal N on the raised bevel\n" +
-            "    float nz = sqrt(max(1.0 - t * t, 0.02));\n" +
-            "    float3 N = normalize(float3(n2 * t, nz));\n" +
-            "    float3 V = float3(0.0, 0.0, 1.0);\n" +
-            "    float3 L1 = normalize(float3(-0.62, -0.68, 0.39)); // top-left key light\n" +
-            "    float3 L2 = normalize(float3(0.58, 0.65, 0.49));   // bottom-right bounce light\n" +
-            "    float3 H1 = normalize(L1 + V);\n" +
-            "    float3 H2 = normalize(L2 + V);\n" +
+            "    // 2. Max smooth chromatic refraction along the curved glass bevel\n" +
+            "    float2 diagDir = normalize(float2(-0.72, -0.69));\n" +
+            "    float ndl = dot(n2, diagDir);\n" +
+            "    float refractLight = 0.22 + 0.78 * max(clamp(ndl, 0.0, 1.0), clamp(-ndl, 0.0, 1.0) * 0.65);\n" +
+            "    float bevelAlpha = smoothBevel * refractLight * mix(0.24, 0.30, darkMode);\n" +
             "\n" +
-            "    // Crisp curved specular highlights (gives glossy raised glass look without white haze)\n" +
-            "    float spec1 = pow(max(dot(N, H1), 0.0), 14.0) * bevelMask;\n" +
-            "    float spec2 = pow(max(dot(N, H2), 0.0), 18.0) * bevelMask * 0.55;\n" +
-            "    float bevelSpec = (spec1 + spec2) * mix(0.42, 0.52, darkMode);\n" +
+            "    // Prism dispersion split across the smooth curved edge (warm amber/magenta vs cool cyan/blue)\n" +
+            "    float prism = smoothBevel * mix(0.45, 0.55, darkMode);\n" +
+            "    float shift = clamp(n2.x * 0.75 + n2.y * 0.45, -1.0, 1.0);\n" +
+            "    half3 refractRgb = half3(\n" +
+            "        1.0 + prism * max(-shift, 0.0),\n" +
+            "        1.0 + prism * (1.0 - abs(shift)) * 0.25,\n" +
+            "        1.0 + prism * max(shift, 0.0) * 1.15\n" +
+            "    );\n" +
             "\n" +
-            "    // Subtle dark refractive depth on the shaded side of the 3D bevel\n" +
-            "    float shade = pow(t, 2.2) * clamp(-dot(n2, L1.xy), 0.0, 1.0) * bevelMask;\n" +
-            "    float bevelDepth = shade * mix(0.18, 0.14, darkMode);\n" +
+            "    // 3. ONLY 2 opposite diagonal corners shimmer (TL: n2.x<0,n2.y<0 & BR: n2.x>0,n2.y>0 -> n2.x*n2.y > 0)\n" +
+            "    float diag2Corner = smoothstep(0.04, 0.48, max(n2.x * n2.y, 0.0) * 2.0);\n" +
+            "    float rimLine = smoothstep(-2.0, -0.3, d) * inside;\n" +
+            "    float rimAlpha = rimLine * diag2Corner * mix(0.46, 0.58, darkMode);\n" +
             "\n" +
-            "    // 2. Corner-to-middle faded rim (brightest at corners, fades smoothly to 0 in the middle)\n" +
-            "    float rimLine = smoothstep(-2.0, -0.35, d) * inside;\n" +
-            "    float cornerFactor = smoothstep(0.02, 0.55, abs(n2.x * n2.y) * 2.0);\n" +
-            "    float edgeFade = smoothstep(0.18, 0.88, abs(p.x) / max(halfSize.x, 1.0));\n" +
-            "    float rimMask = max(cornerFactor, cornerFactor * 0.5 + edgeFade * 0.35 * smoothstep(0.0, 0.25, abs(n2.x * n2.y) * 2.0));\n" +
-            "    float rimAlpha = rimLine * rimMask * mix(0.45, 0.58, darkMode);\n" +
-            "\n" +
-            "    // Combine ONLY crisp 3D bevel + corner-faded rim (center stays 100% clear)\n" +
-            "    float brightAlpha = clamp(bevelSpec + rimAlpha, 0.0, 0.65);\n" +
-            "    float totalAlpha = clamp(brightAlpha + bevelDepth, 0.0, 0.72);\n" +
-            "    half3 finalRgb = half3(1.0, 1.0, 1.0) * half(brightAlpha);\n" +
+            "    float totalAlpha = clamp(bevelAlpha + rimAlpha, 0.0, 0.64);\n" +
+            "    half3 finalRgb = clamp(refractRgb * half(bevelAlpha) + half3(1.0, 1.0, 1.0) * half(rimAlpha), half3(0.0), half3(1.0));\n" +
             "    return half4(finalRgb, half(totalAlpha));\n" +
             "}\n";
 
@@ -112,7 +105,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    half minC = min(rgb.r, min(rgb.g, rgb.b));\n" +
             "    half sat = maxC - minC;\n" +
             "\n" +
-            "    // Detect achromatic light pixels (white/light-gray text & monochrome icons)\n" +
             "    half isAchromatic = half(1.0) - smoothstep(half(0.08), half(0.22), sat);\n" +
             "    half isBright = smoothstep(half(0.45), half(0.75), maxC);\n" +
             "    half darkenMask = isAchromatic * isBright;\n" +
@@ -474,11 +466,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": clear 3D raised bevel + corner-faded rim + light-bg onSurface in " + lpparam.processName);
+        XposedBridge.log(TAG + ": smooth 2-corner liquid glass + max refraction in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
-        // 1. Clean backdrop blur (0.11f) with ZERO black/white mask
+        // 1. Ultra-clear backdrop blur (0.06f) with ZERO milky white/black mask
         try {
             XposedBridge.hookAllMethods(View.class, "setMaterialCustomized", new XC_MethodHook() {
                 @Override
@@ -486,7 +478,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     if (param.thisObject == null) return;
                     if (!param.thisObject.getClass().getName().contains("DynamicCapsuleContainer")) return;
                     if (param.args.length >= 4) {
-                        if (param.args[0] instanceof Float) param.args[0] = 0.11f;
+                        if (param.args[0] instanceof Float) param.args[0] = 0.06f;
                         if (param.args[3] instanceof Float) param.args[3] = 0.0f;
                     }
                     if (param.args.length >= 7 && param.args[6] instanceof Float) {
