@@ -1,5 +1,6 @@
 package com.lyfofashu05.originflagship;
 
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -31,7 +32,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Zero uniform white edge fade; silky-smooth feathered 2-diagonal-corner shimmer & directional chromatic refraction
+    // Soft feathered 2-diagonal-corner shimmer + chromatic refraction + subtle smoke ONLY on light bg
     private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -60,6 +61,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    ) + float2(0.0001));\n" +
             "\n" +
             "    float darkMode = clamp(uDarkBg, 0.0, 1.0);\n" +
+            "    float lightMode = 1.0 - darkMode;\n" +
+            "\n" +
+            "    // Subtle neutral smoke ONLY on light bg so the pill stands out cleanly\n" +
+            "    float smokeAlpha = lightMode * 0.16 * inside;\n" +
+            "    half3 smokeRgb = half3(0.08, 0.09, 0.11) * half(smokeAlpha);\n" +
             "\n" +
             "    // Smooth diagonal-only mask (TL & BR corners -> smoothly fades to 0.0 along straight edges)\n" +
             "    float diagCorner = pow(clamp(max(n2.x * n2.y, 0.0) * 2.0, 0.0, 1.0), 2.4);\n" +
@@ -87,8 +93,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float softRim = pow(smoothstep(-4.5, -0.2, d), 1.8) * inside;\n" +
             "    float rimAlpha = softRim * diagCorner * mix(0.24, 0.30, darkMode);\n" +
             "\n" +
-            "    float totalAlpha = clamp(bevelAlpha + rimAlpha, 0.0, 0.46);\n" +
-            "    half3 finalRgb = clamp(refractRgb * half(bevelAlpha) + half3(1.0, 1.0, 1.0) * half(rimAlpha), half3(0.0), half3(1.0));\n" +
+            "    float totalAlpha = clamp(smokeAlpha + bevelAlpha + rimAlpha, 0.0, 0.52);\n" +
+            "    half3 finalRgb = clamp(smokeRgb + refractRgb * half(bevelAlpha) + half3(1.0, 1.0, 1.0) * half(rimAlpha), half3(0.0), half3(1.0));\n" +
             "    return half4(finalRgb, half(totalAlpha));\n" +
             "}\n";
 
@@ -104,8 +110,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    half minC = min(rgb.r, min(rgb.g, rgb.b));\n" +
             "    half sat = maxC - minC;\n" +
             "\n" +
-            "    half isAchromatic = half(1.0) - smoothstep(half(0.08), half(0.22), sat);\n" +
-            "    half isBright = smoothstep(half(0.45), half(0.75), maxC);\n" +
+            "    half isAchromatic = half(1.0) - smoothstep(half(0.08), half(0.24), sat);\n" +
+            "    half isBright = smoothstep(half(0.42), half(0.72), maxC);\n" +
             "    half darkenMask = isAchromatic * isBright;\n" +
             "\n" +
             "    half3 onSurfaceDark = half3(0.10, 0.11, 0.13);\n" +
@@ -135,8 +141,10 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
     private static Field sCollapsedContentField;
     private static Field sSmallEffectLightField;
     private static Field sExpandedRadiusField;
+    private static Field sContainerField;
 
     private static volatile float sDarkBgFactor = 1.0f;
+    private static volatile boolean sHasDarkCallback = false;
     private static volatile float sCurrentCapsuleRadius = -1f;
 
     private static final Set<View> sUnmultApplied =
@@ -189,23 +197,40 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         return sOnSurfaceDarkEffect;
     }
 
-    private static void updateContentOnSurface(Object animator) {
-        if (animator == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
-        boolean needDarkText = (sDarkBgFactor < 0.5f);
-        applyOnSurfaceToField(animator, sExpandedContentField, needDarkText);
-        applyOnSurfaceToField(animator, sCollapsedContentField, needDarkText);
+    private static void syncFallbackThemeFromView(View v) {
+        if (sHasDarkCallback || v == null) return;
+        try {
+            int uiMode = v.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+            sDarkBgFactor = (uiMode == Configuration.UI_MODE_NIGHT_YES) ? 1.0f : 0.0f;
+        } catch (Throwable ignored) {}
     }
 
-    private static void applyOnSurfaceToField(Object animator, Field field, boolean needDarkText) {
-        if (field == null) return;
+    private static void applyOnSurfaceToView(View v, boolean needDarkText) {
+        if (v == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        Boolean prev = sOnSurfaceState.get(v);
+        if (prev != null && prev == needDarkText) return;
+        sOnSurfaceState.put(v, needDarkText);
+        v.setRenderEffect(needDarkText ? getOnSurfaceDarkEffect() : null);
+    }
+
+    private static void updateContentOnSurface(Object animator) {
+        if (animator == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        if (!sHasDarkCallback && sContainerField != null) {
+            try {
+                Object c = sContainerField.get(animator);
+                if (c instanceof View) syncFallbackThemeFromView((View) c);
+            } catch (Throwable ignored) {}
+        }
+        boolean needDarkText = (sDarkBgFactor < 0.5f);
         try {
-            Object obj = field.get(animator);
-            if (!(obj instanceof View)) return;
-            View v = (View) obj;
-            Boolean prev = sOnSurfaceState.get(v);
-            if (prev != null && prev == needDarkText) return;
-            sOnSurfaceState.put(v, needDarkText);
-            v.setRenderEffect(needDarkText ? getOnSurfaceDarkEffect() : null);
+            if (sExpandedContentField != null) {
+                Object obj = sExpandedContentField.get(animator);
+                if (obj instanceof View) applyOnSurfaceToView((View) obj, needDarkText);
+            }
+            if (sCollapsedContentField != null) {
+                Object obj = sCollapsedContentField.get(animator);
+                if (obj instanceof View) applyOnSurfaceToView((View) obj, needDarkText);
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -366,6 +391,26 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static void hookDarkChangedOn(Class<?> cls) {
+        if (cls == null) return;
+        try {
+            XposedBridge.hookAllMethods(cls, "onDarkChanged", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    for (Object arg : param.args) {
+                        if (arg instanceof Float) {
+                            // darkIntensity > 0.5f => dark icons on LIGHT background
+                            float intensity = (Float) arg;
+                            sHasDarkCallback = true;
+                            sDarkBgFactor = (intensity > 0.5f) ? 0.0f : 1.0f;
+                            break;
+                        }
+                    }
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
     private static void hookCanvasClass(Class<?> canvasCls) {
         if (canvasCls == null) return;
 
@@ -457,6 +502,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         try {
             Class<?> container = XposedHelpers.findClass("com.vivo.island.view.DynamicCapsuleContainer", cl);
             XposedBridge.hookAllMethods(container, "needUseBlurScene", XC_MethodReplacement.returnConstant(true));
+            hookDarkChangedOn(container);
         } catch (Throwable ignored) {}
     }
 
@@ -465,7 +511,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": soft feathered 2-corner liquid glass (zero uniform edge fade) in " + lpparam.processName);
+        XposedBridge.log(TAG + ": light-bg dark text + subtle smoke + soft 2-corner liquid glass in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
@@ -487,7 +533,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon: suppress uniform mStrokePaint, dark onSurface text on light bg
+        // 2. ContainerAnimatorCommon: dark text + subtle smoke on light bg
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
@@ -496,12 +542,16 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             sCollapsedContentField = findFieldUp(animCls, "mCapContentCollapsed");
             sSmallEffectLightField = findFieldUp(animCls, "smallEffectLightView");
             sExpandedRadiusField = findFieldUp(animCls, "mExpandedRadius");
+            sContainerField = findFieldUp(animCls, "mContainer");
+
+            hookDarkChangedOn(animCls);
 
             XposedBridge.hookAllMethods(animCls, "onRegionDarknessChanged", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (param.args.length > 0 && param.args[0] instanceof Boolean) {
                         boolean isDarkRegion = (Boolean) param.args[0];
+                        sHasDarkCallback = true;
                         sDarkBgFactor = isDarkRegion ? 1.0f : 0.0f;
                         updateContentOnSurface(param.thisObject);
                     }
@@ -561,7 +611,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": ContainerAnimatorCommon err: " + t);
         }
 
-        // 3. Scope guard on SuperX capsule views & CapsuleContentView
+        // 3. Scope guard + direct onSurface dark text on SuperX capsule views & CapsuleContentView
         String[] capsuleViews = {
                 "com.vivo.systemuiplugin.superx.statusbar.SuperXCapsuleBaseView",
                 "com.vivo.systemuiplugin.superx.statusbar.SuperXCapsuleLinearLayout",
@@ -571,10 +621,16 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         for (String clsName : capsuleViews) {
             try {
                 Class<?> vCls = XposedHelpers.findClass(clsName, cl);
+                hookDarkChangedOn(vCls);
                 XposedBridge.hookAllMethods(vCls, "onDraw", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         sDrawDepth.set(sDrawDepth.get() + 1);
+                        if (param.thisObject instanceof View) {
+                            View v = (View) param.thisObject;
+                            syncFallbackThemeFromView(v);
+                            applyOnSurfaceToView(v, sDarkBgFactor < 0.5f);
+                        }
                     }
 
                     @Override
