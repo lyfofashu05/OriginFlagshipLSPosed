@@ -21,7 +21,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Pure light, tint-free AGSL Liquid Glass shader (applied ONLY to bg fill)
+    // Pure light, tint-free AGSL glass shader (applied ONLY to bg fill)
     private static final String AGSL_LIGHT_GLASS =
             "uniform float4 uRect;\n" +
             "\n" +
@@ -29,18 +29,18 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float2 size = max(uRect.zw - uRect.xy, float2(1.0));\n" +
             "    float2 uv = clamp((fragCoord - uRect.xy) / size, 0.0, 1.0);\n" +
             "\n" +
-            "    // Neutral light glass sheen (zero color tint)\n" +
-            "    float topSheen = smoothstep(0.55, 0.0, uv.y) * 0.16;\n" +
-            "    float diagSheen = smoothstep(0.68, 0.0, uv.x * 0.5 + uv.y * 0.8) * 0.08;\n" +
+            "    float topSheen = smoothstep(0.55, 0.0, uv.y) * 0.18;\n" +
+            "    float diagSheen = smoothstep(0.68, 0.0, uv.x * 0.5 + uv.y * 0.8) * 0.09;\n" +
             "    float bottomLift = smoothstep(0.80, 1.0, uv.y) * 0.05;\n" +
             "\n" +
-            "    float alpha = clamp(0.18 + topSheen + diagSheen + bottomLift, 0.0, 0.38);\n" +
+            "    float alpha = clamp(0.22 + topSheen + diagSheen + bottomLift, 0.0, 0.44);\n" +
             "    half3 rgb = half3(1.0, 1.0, 1.0) * half(alpha);\n" +
             "    return half4(rgb, half(alpha));\n" +
             "}\n";
 
     private static RuntimeShader sShader;
     private static Field sShadowPaintField;
+    private static volatile boolean sLoggedHit = false;
 
     private static final ThreadLocal<Integer> sDrawDepth = ThreadLocal.withInitial(() -> 0);
     private static final ThreadLocal<Paint> sCurrentShadowPaint = new ThreadLocal<>();
@@ -73,8 +73,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static boolean shouldInjectPaint(Paint p) {
         if (p == null) return false;
-        if (p.getStyle() == Paint.Style.STROKE) return false; // Keep stock rims untouched
-        if (p == sCurrentShadowPaint.get()) return false;     // Keep stock shadow untouched
+        if (p.getStyle() == Paint.Style.STROKE) return false; // Preserve stock rims
+        if (p == sCurrentShadowPaint.get()) return false;     // Preserve stock shadow
         return true;
     }
 
@@ -83,6 +83,12 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         RuntimeShader shader = getShader();
         if (shader == null) return;
         if (r <= l || b <= t) return;
+
+        if (!sLoggedHit) {
+            sLoggedHit = true;
+            XposedBridge.log(TAG + ": AGSL HIT on " + param.thisObject.getClass().getSimpleName()
+                    + "." + param.method.getName() + " rect=[" + l + "," + t + "," + r + "," + b + "]");
+        }
 
         param.setObjectExtra("agsl_paint", p);
         param.setObjectExtra("agsl_shader", p.getShader());
@@ -106,14 +112,81 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (aObj instanceof Integer) p.setAlpha((Integer) aObj);
     }
 
+    private static void hookCanvasClass(Class<?> canvasCls) {
+        if (canvasCls == null) return;
+
+        try {
+            XposedHelpers.findAndHookMethod(canvasCls, "drawPath", Path.class, Paint.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (sDrawDepth.get() <= 0) return;
+                    Path path = (Path) param.args[0];
+                    Paint paint = (Paint) param.args[1];
+                    if (path == null || !shouldInjectPaint(paint)) return;
+                    RectF rf = sTmpRect.get();
+                    path.computeBounds(rf, true);
+                    injectBefore(param, paint, rf.left, rf.top, rf.right, rf.bottom);
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    restoreAfter(param);
+                }
+            });
+        } catch (Throwable ignored) {}
+
+        try {
+            XposedHelpers.findAndHookMethod(
+                    canvasCls, "drawRoundRect",
+                    RectF.class, float.class, float.class, Paint.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (sDrawDepth.get() <= 0) return;
+                            RectF rf = (RectF) param.args[0];
+                            Paint paint = (Paint) param.args[3];
+                            if (rf == null || !shouldInjectPaint(paint)) return;
+                            injectBefore(param, paint, rf.left, rf.top, rf.right, rf.bottom);
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            restoreAfter(param);
+                        }
+                    });
+        } catch (Throwable ignored) {}
+
+        try {
+            XposedHelpers.findAndHookMethod(
+                    canvasCls, "drawRoundRect",
+                    float.class, float.class, float.class, float.class, float.class, float.class, Paint.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (sDrawDepth.get() <= 0) return;
+                            Paint paint = (Paint) param.args[6];
+                            if (!shouldInjectPaint(paint)) return;
+                            injectBefore(param, paint,
+                                    (Float) param.args[0], (Float) param.args[1],
+                                    (Float) param.args[2], (Float) param.args[3]);
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            restoreAfter(param);
+                        }
+                    });
+        } catch (Throwable ignored) {}
+    }
+
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": pure AGSL canvas-intercept hook loaded in " + lpparam.processName);
+        XposedBridge.log(TAG + ": BaseRecordingCanvas AGSL hook loaded in " + lpparam.processName);
 
-        // 1. Scope guard on ContainerAnimatorCommon.drawBounds (covers collapsed, expanded, dual, timer, music)
+        // 1. Scope guard on ContainerAnimatorCommon.drawBounds
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
@@ -141,7 +214,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": hook ContainerAnimatorCommon.drawBounds err: " + t);
         }
 
-        // 2. Scope guard on SuperX statusbar capsule views
+        // 2. Scope guard on SuperX capsule views
         String[] capsuleViews = {
                 "com.vivo.systemuiplugin.superx.statusbar.SuperXCapsuleBaseView",
                 "com.vivo.systemuiplugin.superx.statusbar.SuperXCapsuleLinearLayout",
@@ -164,71 +237,14 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // 3. Intercept Canvas.drawPath(Path, Paint) ONLY inside island bg draw scope
+        // 3. Hook BaseRecordingCanvas (hardware-accelerated) + Canvas (software fallback)
         try {
-            XposedHelpers.findAndHookMethod(Canvas.class, "drawPath", Path.class, Paint.class, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (sDrawDepth.get() <= 0) return;
-                    Path path = (Path) param.args[0];
-                    Paint paint = (Paint) param.args[1];
-                    if (path == null || !shouldInjectPaint(paint)) return;
-                    RectF rf = sTmpRect.get();
-                    path.computeBounds(rf, true);
-                    injectBefore(param, paint, rf.left, rf.top, rf.right, rf.bottom);
-                }
-
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    restoreAfter(param);
-                }
-            });
+            Class<?> brc = Class.forName("android.graphics.BaseRecordingCanvas");
+            hookCanvasClass(brc);
+            XposedBridge.log(TAG + ": hooked BaseRecordingCanvas");
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": hook Canvas.drawPath err: " + t);
+            XposedBridge.log(TAG + ": BaseRecordingCanvas err: " + t);
         }
-
-        // 4. Intercept Canvas.drawRoundRect(...) ONLY inside island bg draw scope
-        try {
-            XposedHelpers.findAndHookMethod(
-                    Canvas.class, "drawRoundRect",
-                    RectF.class, float.class, float.class, Paint.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (sDrawDepth.get() <= 0) return;
-                            RectF rf = (RectF) param.args[0];
-                            Paint paint = (Paint) param.args[3];
-                            if (rf == null || !shouldInjectPaint(paint)) return;
-                            injectBefore(param, paint, rf.left, rf.top, rf.right, rf.bottom);
-                        }
-
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            restoreAfter(param);
-                        }
-                    });
-        } catch (Throwable ignored) {}
-
-        try {
-            XposedHelpers.findAndHookMethod(
-                    Canvas.class, "drawRoundRect",
-                    float.class, float.class, float.class, float.class, float.class, float.class, Paint.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (sDrawDepth.get() <= 0) return;
-                            Paint paint = (Paint) param.args[6];
-                            if (!shouldInjectPaint(paint)) return;
-                            injectBefore(param, paint,
-                                    (Float) param.args[0], (Float) param.args[1],
-                                    (Float) param.args[2], (Float) param.args[3]);
-                        }
-
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            restoreAfter(param);
-                        }
-                    });
-        } catch (Throwable ignored) {}
+        hookCanvasClass(Canvas.class);
     }
 }
