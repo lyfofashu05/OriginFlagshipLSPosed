@@ -31,7 +31,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Pure Smooth Liquid Glass: ZERO milky center, ZERO plastic ridge, ONLY 2 diagonal corners (TL + BR), max smooth bevel & chromatic refraction
+    // Zero uniform white edge fade; silky-smooth feathered 2-diagonal-corner shimmer & directional chromatic refraction
     private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -53,7 +53,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float inside = smoothstep(0.5, -0.5, d);\n" +
             "    if (inside <= 0.001) return half4(0.0);\n" +
             "\n" +
-            "    // Smooth outward SDF normal\n" +
             "    float eps = 1.0;\n" +
             "    float2 n2 = normalize(float2(\n" +
             "        sdRoundBox(p + float2(eps, 0.0), halfSize, r) - sdRoundBox(p - float2(eps, 0.0), halfSize, r),\n" +
@@ -62,20 +61,21 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "\n" +
             "    float darkMode = clamp(uDarkBg, 0.0, 1.0);\n" +
             "\n" +
-            "    // 1. Wide, silky-smooth optical liquid bevel (NO plastic bump, NO dark groove, ZERO milky center)\n" +
-            "    float bevelW = min(32.0, r * 0.85);\n" +
-            "    float edgeT = clamp(1.0 + d / bevelW, 0.0, 1.0);\n" +
-            "    // Smooth Fresnel-like curve: 0 in center -> smoothly rises toward outer edge\n" +
-            "    float smoothBevel = pow(edgeT, 2.4) * inside;\n" +
+            "    // Smooth diagonal-only mask (TL & BR corners -> smoothly fades to 0.0 along straight edges)\n" +
+            "    float diagCorner = pow(clamp(max(n2.x * n2.y, 0.0) * 2.0, 0.0, 1.0), 2.4);\n" +
             "\n" +
-            "    // 2. Max smooth chromatic refraction along the curved glass bevel\n" +
+            "    // 1. Directional curved bevel refraction (ZERO uniform white floor on straight edges)\n" +
+            "    float bevelW = min(26.0, r * 0.78);\n" +
+            "    float edgeT = clamp(1.0 + d / bevelW, 0.0, 1.0);\n" +
+            "    float smoothBevel = pow(edgeT, 2.6) * inside;\n" +
+            "\n" +
             "    float2 diagDir = normalize(float2(-0.72, -0.69));\n" +
             "    float ndl = dot(n2, diagDir);\n" +
-            "    float refractLight = 0.22 + 0.78 * max(clamp(ndl, 0.0, 1.0), clamp(-ndl, 0.0, 1.0) * 0.65);\n" +
-            "    float bevelAlpha = smoothBevel * refractLight * mix(0.24, 0.30, darkMode);\n" +
+            "    float dirFade = pow(max(clamp(ndl, 0.0, 1.0), clamp(-ndl, 0.0, 1.0) * 0.72), 2.2);\n" +
+            "    float bevelAlpha = smoothBevel * dirFade * mix(0.18, 0.24, darkMode);\n" +
             "\n" +
-            "    // Prism dispersion split across the smooth curved edge (warm amber/magenta vs cool cyan/blue)\n" +
-            "    float prism = smoothBevel * mix(0.45, 0.55, darkMode);\n" +
+            "    // Subtle chromatic dispersion along the directional bevel\n" +
+            "    float prism = smoothBevel * dirFade * mix(0.45, 0.55, darkMode);\n" +
             "    float shift = clamp(n2.x * 0.75 + n2.y * 0.45, -1.0, 1.0);\n" +
             "    half3 refractRgb = half3(\n" +
             "        1.0 + prism * max(-shift, 0.0),\n" +
@@ -83,12 +83,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "        1.0 + prism * max(shift, 0.0) * 1.15\n" +
             "    );\n" +
             "\n" +
-            "    // 3. ONLY 2 opposite diagonal corners shimmer (TL: n2.x<0,n2.y<0 & BR: n2.x>0,n2.y>0 -> n2.x*n2.y > 0)\n" +
-            "    float diag2Corner = smoothstep(0.04, 0.48, max(n2.x * n2.y, 0.0) * 2.0);\n" +
-            "    float rimLine = smoothstep(-2.0, -0.3, d) * inside;\n" +
-            "    float rimAlpha = rimLine * diag2Corner * mix(0.46, 0.58, darkMode);\n" +
+            "    // 2. Softly feathered 2-corner shimmer (no hard line, smooth gradual fade-out)\n" +
+            "    float softRim = pow(smoothstep(-4.5, -0.2, d), 1.8) * inside;\n" +
+            "    float rimAlpha = softRim * diagCorner * mix(0.24, 0.30, darkMode);\n" +
             "\n" +
-            "    float totalAlpha = clamp(bevelAlpha + rimAlpha, 0.0, 0.64);\n" +
+            "    float totalAlpha = clamp(bevelAlpha + rimAlpha, 0.0, 0.46);\n" +
             "    half3 finalRgb = clamp(refractRgb * half(bevelAlpha) + half3(1.0, 1.0, 1.0) * half(rimAlpha), half3(0.0), half3(1.0));\n" +
             "    return half4(finalRgb, half(totalAlpha));\n" +
             "}\n";
@@ -466,7 +465,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": smooth 2-corner liquid glass + max refraction in " + lpparam.processName);
+        XposedBridge.log(TAG + ": soft feathered 2-corner liquid glass (zero uniform edge fade) in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
