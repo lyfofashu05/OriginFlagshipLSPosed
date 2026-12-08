@@ -15,6 +15,9 @@ import android.widget.ImageView;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -27,19 +30,36 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Pure light, tint-free AGSL glass shader (sits on top of real-time backdrop blur)
-    private static final String AGSL_LIGHT_GLASS =
+    // kyant0-inspired Liquid Glass AGSL shader (analytical SDF: Fresnel rim + optical dome sheen, zero tint)
+    private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
             "\n" +
             "half4 main(float2 fragCoord) {\n" +
             "    float2 size = max(uRect.zw - uRect.xy, float2(1.0));\n" +
+            "    float2 center = (uRect.xy + uRect.zw) * 0.5;\n" +
+            "    float2 halfSize = size * 0.5;\n" +
+            "    float r = min(halfSize.x, halfSize.y);\n" +
+            "    float2 q = abs(fragCoord - center) - (halfSize - float2(r));\n" +
+            "    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n" +
+            "\n" +
             "    float2 uv = clamp((fragCoord - uRect.xy) / size, 0.0, 1.0);\n" +
             "\n" +
-            "    float topSheen = smoothstep(0.55, 0.0, uv.y) * 0.16;\n" +
-            "    float diagSheen = smoothstep(0.68, 0.0, uv.x * 0.5 + uv.y * 0.8) * 0.08;\n" +
-            "    float bottomLift = smoothstep(0.80, 1.0, uv.y) * 0.04;\n" +
+            "    // 1. Optical lens Fresnel rim (brighter near glass curvature edge)\n" +
+            "    float edgeDist = clamp(-d / max(r * 0.42, 1.0), 0.0, 1.0);\n" +
+            "    float fresnel = pow(1.0 - edgeDist, 2.4);\n" +
             "\n" +
-            "    float alpha = clamp(0.14 + topSheen + diagSheen + bottomLift, 0.0, 0.34);\n" +
+            "    // 2. Directional specular highlight (top-left key light + subtle bottom bounce)\n" +
+            "    float topLeft = smoothstep(0.75, 0.0, uv.x * 0.45 + uv.y * 0.85);\n" +
+            "    float bottomBounce = smoothstep(0.72, 1.0, uv.y) * smoothstep(0.25, 0.85, uv.x);\n" +
+            "\n" +
+            "    // 3. Crisp inner specular bezel (1.5px optical catchlight)\n" +
+            "    float catchlight = smoothstep(-2.8, -0.4, d) * smoothstep(0.4, -0.4, d) * (0.35 + 0.65 * topLeft);\n" +
+            "\n" +
+            "    // 4. Combine into ultra-clean neutral liquid glass (no heavy milky fog)\n" +
+            "    float bodyAlpha = 0.08 + topLeft * 0.09 + bottomBounce * 0.04;\n" +
+            "    float rimAlpha = fresnel * (0.14 + topLeft * 0.14) + catchlight * 0.24;\n" +
+            "    float alpha = clamp(bodyAlpha + rimAlpha, 0.0, 0.44);\n" +
+            "\n" +
             "    half3 rgb = half3(1.0, 1.0, 1.0) * half(alpha);\n" +
             "    return half4(rgb, half(alpha));\n" +
             "}\n";
@@ -60,9 +80,14 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
     private static RuntimeShader sShader;
     private static RenderEffect sUnmultEffect;
     private static Field sShadowPaintField;
-    private static Field sBlurVisibleField;
     private static Field sExpandedContentField;
     private static Field sSmallEffectLightField;
+
+    // Caches to eliminate per-frame allocations, RenderEffect churn, and view-tree walks
+    private static final Set<View> sUnmultApplied =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static int sLastStrippedChildHash = 0;
+    private static long sLastStripTimeMs = 0L;
 
     private static final ThreadLocal<Integer> sDrawDepth = ThreadLocal.withInitial(() -> 0);
     private static final ThreadLocal<Paint> sCurrentShadowPaint = new ThreadLocal<>();
@@ -72,7 +97,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null;
         if (sShader == null) {
             try {
-                sShader = new RuntimeShader(AGSL_LIGHT_GLASS);
+                sShader = new RuntimeShader(AGSL_LIQUID_GLASS);
             } catch (Throwable t) {
                 XposedBridge.log(TAG + ": AGSL compile err: " + t);
             }
@@ -93,15 +118,18 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         return sUnmultEffect;
     }
 
-    private static void applyUnmultToSmallEffectLight(Object animator) {
+    private static void applyUnmultOnce(Object animator) {
         if (animator == null || sSmallEffectLightField == null) return;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
         try {
             Object obj = sSmallEffectLightField.get(animator);
             if (obj instanceof View) {
-                RenderEffect eff = getUnmultEffect();
-                if (eff != null) {
-                    ((View) obj).setRenderEffect(eff);
+                View v = (View) obj;
+                if (sUnmultApplied.add(v)) {
+                    RenderEffect eff = getUnmultEffect();
+                    if (eff != null) {
+                        v.setRenderEffect(eff);
+                    }
                 }
             }
         } catch (Throwable ignored) {}
@@ -135,8 +163,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static boolean shouldInjectPaint(Paint p) {
         if (p == null) return false;
-        if (p.getStyle() == Paint.Style.STROKE) return false; // Keep stock rims untouched
-        if (p == sCurrentShadowPaint.get()) return false;     // Keep stock shadow untouched
+        if (p.getStyle() == Paint.Style.STROKE) return false; // Preserve stock rims
+        if (p == sCurrentShadowPaint.get()) return false;     // Preserve stock shadow
         return true;
     }
 
@@ -168,7 +196,27 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (aObj instanceof Integer) p.setAlpha((Integer) aObj);
     }
 
-    // Deep-strip ONLY full-bleed opaque backgrounds inside expanded cards (fixes Music Widget without hooking musicwidgetmix)
+    // Throttled deep-strip of full-bleed opaque backgrounds inside expanded cards (fixes Music Widget with zero frame lag)
+    private static void maybeStripExpandedBg(Object animator) {
+        if (sExpandedContentField == null || animator == null) return;
+        try {
+            Object exp = sExpandedContentField.get(animator);
+            if (!(exp instanceof ViewGroup)) return;
+            ViewGroup vg = (ViewGroup) exp;
+            if (vg.getVisibility() != View.VISIBLE || vg.getChildCount() == 0) return;
+
+            View firstChild = vg.getChildAt(0);
+            int hash = System.identityHashCode(firstChild) ^ (vg.getWidth() << 16) ^ vg.getHeight();
+            long now = android.os.SystemClock.uptimeMillis();
+            if (hash == sLastStrippedChildHash && (now - sLastStripTimeMs) < 400L) {
+                return;
+            }
+            sLastStrippedChildHash = hash;
+            sLastStripTimeMs = now;
+            stripFullBleedCardBg(vg, vg.getWidth(), vg.getHeight(), 0);
+        } catch (Throwable ignored) {}
+    }
+
     private static void stripFullBleedCardBg(View v, int rootW, int rootH, int depth) {
         if (v == null || depth > 6) return;
         int w = v.getWidth();
@@ -291,11 +339,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": unified AGSL + stock Unmult EffectLight in " + lpparam.processName);
+        XposedBridge.log(TAG + ": kyant0-style fast Liquid Glass loaded in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
-        // 1. Backdrop blur strictly clipped to DynamicCapsuleContainer region with ZERO black mask
+        // 1. Crisp, fast backdrop blur (0.22f instead of heavy 0.45f) with ZERO black mask
         try {
             XposedBridge.hookAllMethods(View.class, "setMaterialCustomized", new XC_MethodHook() {
                 @Override
@@ -303,8 +351,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     if (param.thisObject == null) return;
                     if (!param.thisObject.getClass().getName().contains("DynamicCapsuleContainer")) return;
                     if (param.args.length >= 4) {
-                        if (param.args[0] instanceof Float) param.args[0] = 0.45f;
-                        if (param.args[3] instanceof Float) param.args[3] = 0.0f;
+                        if (param.args[0] instanceof Float) param.args[0] = 0.22f; // crisp liquid glass blur, low GPU cost
+                        if (param.args[3] instanceof Float) param.args[3] = 0.0f;  // remove 0.9f black mask
                     }
                     if (param.args.length >= 7 && param.args[6] instanceof Float) {
                         param.args[6] = 0.0f;
@@ -313,11 +361,10 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon: promote blur + Unmult black on smallEffectLightView + strip expanded music bg
+        // 2. ContainerAnimatorCommon: promote blur WITHOUT resetting mBlurVisible (avoids per-frame rebake lag)
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
-            sBlurVisibleField = findFieldUp(animCls, "mBlurVisible");
             sExpandedContentField = findFieldUp(animCls, "mCapContentExpanded");
             sSmallEffectLightField = findFieldUp(animCls, "smallEffectLightView");
 
@@ -327,9 +374,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (param.args.length > 0 && param.args[0] instanceof Boolean && !((Boolean) param.args[0])) {
-                            if (sBlurVisibleField != null && param.thisObject != null) {
-                                try { sBlurVisibleField.setBoolean(param.thisObject, false); } catch (Throwable ignored) {}
-                            }
                             param.args[0] = true;
                         }
                     }
@@ -339,7 +383,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             XposedBridge.hookAllMethods(animCls, "updateEffectLight", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    applyUnmultToSmallEffectLight(param.thisObject);
+                    applyUnmultOnce(param.thisObject);
                 }
             });
 
@@ -347,21 +391,13 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     sDrawDepth.set(sDrawDepth.get() + 1);
-                    applyUnmultToSmallEffectLight(param.thisObject);
+                    applyUnmultOnce(param.thisObject);
+                    maybeStripExpandedBg(param.thisObject);
 
                     if (sShadowPaintField != null && param.thisObject != null) {
                         try {
                             Object sp = sShadowPaintField.get(param.thisObject);
                             if (sp instanceof Paint) sCurrentShadowPaint.set((Paint) sp);
-                        } catch (Throwable ignored) {}
-                    }
-                    if (sExpandedContentField != null && param.thisObject != null) {
-                        try {
-                            Object exp = sExpandedContentField.get(param.thisObject);
-                            if (exp instanceof View) {
-                                View ev = (View) exp;
-                                stripFullBleedCardBg(ev, ev.getWidth(), ev.getHeight(), 0);
-                            }
                         } catch (Throwable ignored) {}
                     }
                 }
