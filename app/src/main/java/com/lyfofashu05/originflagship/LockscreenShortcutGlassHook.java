@@ -3,15 +3,18 @@ package com.lyfofashu05.originflagship;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
+import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RenderEffect;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.widget.ImageView;
 
 import java.lang.reflect.Field;
@@ -32,9 +35,10 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginLsShortcutGlass";
     private static final float CIRCLE_DP = 42f;
+    private static final float BLUR_RADIUS_PX = 28f;
 
-    // Smooth AGSL liquid glass shader: frosted/translucent glass fill + top-left specular rim + subtle refraction sheen
-    private static final String AGSL_LIQUID_GLASS =
+    // AGSL refraction + frosted glass + soft rim (non-thick)
+    private static final String AGSL_GLASS_SHADER =
             "uniform vec2 uSize;\n" +
             "uniform vec4 uGlassTint;\n" +
             "uniform vec4 uRimColor;\n" +
@@ -46,37 +50,47 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.96, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    float rimBand = exp(-pow((dist - 0.91) / 0.065, 2.0));\n" +
-            "    float topHighlight = clamp(dot(dir, normalize(vec2(-0.45, -0.89))), 0.0, 1.0);\n" +
-            "    float bottomBounce = clamp(dot(dir, normalize(vec2(0.35, 0.93))), 0.0, 1.0) * 0.35;\n" +
-            "    float sheen = smoothstep(0.85, -0.85, p.y * 0.75 + p.x * 0.35) * 0.14;\n" +
-            "    vec4 baseCol = uGlassTint + vec4(vec3(sheen), sheen * 0.65);\n" +
-            "    float rimStrength = rimBand * (0.35 + 0.85 * pow(topHighlight, 1.8) + bottomBounce);\n" +
-            "    vec4 outCol = mix(baseCol, uRimColor, clamp(rimStrength, 0.0, 0.95));\n" +
+            "    float rimBand = exp(-pow((dist - 0.94) / 0.032, 2.0));\n" +
+            "    float topLight = clamp(dot(dir, normalize(vec2(-0.4, -0.91))), 0.0, 1.0);\n" +
+            "    float lensLift = (1.0 - smoothstep(0.0, 0.95, dist)) * 0.08;\n" +
+            "    vec4 col = uGlassTint + vec4(vec3(lensLift), lensLift * 0.5);\n" +
+            "    float rim = rimBand * (0.20 + 0.55 * pow(topLight, 2.0));\n" +
+            "    vec4 outCol = mix(col, uRimColor, clamp(rim, 0.0, 0.75));\n" +
             "    outCol.a *= aa;\n" +
             "    return half4(outCol.rgb * outCol.a, outCol.a);\n" +
             "}\n";
 
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Set<View> HOOKED_SHORTCUTS =
-            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Map<View, AgslGlassDrawable> SHORTCUT_GLASS =
+    private static final Map<View, View> SHORTCUT_BACKDROPS =
             Collections.synchronizedMap(new WeakHashMap<>());
 
-    private static final class AgslGlassDrawable extends Drawable {
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint fallbackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final ViewOutlineProvider CIRCLE_OUTLINE = new ViewOutlineProvider() {
+        @Override
+        public void getOutline(View view, Outline outline) {
+            int w = view.getWidth();
+            int h = view.getHeight();
+            if (w <= 0 || h <= 0) return;
+            int d = Math.min(w, h);
+            int l = (w - d) / 2;
+            int t = (h - d) / 2;
+            outline.setOval(l, t, l + d, t + d);
+        }
+    };
+
+    private static final class GlassSurfaceDrawable extends Drawable {
+        private final Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint frostPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private RuntimeShader shader;
 
-        AgslGlassDrawable() {
-            fallbackPaint.setStyle(Paint.Style.FILL);
-            fallbackPaint.setColor(0x52FFFFFF);
+        GlassSurfaceDrawable() {
+            frostPaint.setStyle(Paint.Style.FILL);
+            frostPaint.setColor(0x38DCE8F8);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 try {
-                    shader = new RuntimeShader(AGSL_LIQUID_GLASS);
+                    shader = new RuntimeShader(AGSL_GLASS_SHADER);
                 } catch (Throwable t) {
-                    XposedBridge.log(TAG + ": RuntimeShader compile err: " + t);
+                    XposedBridge.log(TAG + ": RuntimeShader init failed: " + t);
                     shader = null;
                 }
             }
@@ -86,39 +100,31 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         public void draw(Canvas canvas) {
             Rect b = getBounds();
             if (b.width() <= 0 || b.height() <= 0) return;
-
             float w = b.width();
             float h = b.height();
 
+            // Base frosted glass wash over the blurred backdrop
+            canvas.drawOval(0f, 0f, w, h, frostPaint);
+
             if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 shader.setFloatUniform("uSize", w, h);
-                shader.setFloatUniform("uGlassTint", 0.78f, 0.86f, 0.96f, 0.30f);
-                shader.setFloatUniform("uRimColor", 1.0f, 1.0f, 1.0f, 0.85f);
-                paint.setShader(shader);
-                canvas.save();
-                canvas.translate(b.left, b.top);
-                canvas.drawRect(0f, 0f, w, h, paint);
-                canvas.restore();
-            } else {
-                float cx = b.exactCenterX();
-                float cy = b.exactCenterY();
-                float r = Math.min(w, h) * 0.5f;
-                canvas.drawCircle(cx, cy, r, fallbackPaint);
+                shader.setFloatUniform("uGlassTint", 0.75f, 0.85f, 0.96f, 0.16f);
+                shader.setFloatUniform("uRimColor", 1.0f, 1.0f, 1.0f, 0.65f);
+                shaderPaint.setShader(shader);
+                canvas.drawRect(0f, 0f, w, h, shaderPaint);
             }
         }
 
         @Override
         public void setAlpha(int alpha) {
-            if (shader == null) {
-                fallbackPaint.setAlpha(Math.max(0, Math.min(255, alpha)));
-            }
+            frostPaint.setAlpha(Math.max(0, Math.min(255, alpha)));
             invalidateSelf();
         }
 
         @Override
         public void setColorFilter(ColorFilter colorFilter) {
-            paint.setColorFilter(colorFilter);
-            fallbackPaint.setColorFilter(colorFilter);
+            frostPaint.setColorFilter(colorFilter);
+            shaderPaint.setColorFilter(colorFilter);
             invalidateSelf();
         }
 
@@ -147,91 +153,131 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private static void updateGlassBounds(View shortcut) {
+    private static void applyBlurAndGlassEffect(View backdrop) {
+        if (backdrop == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                RenderEffect blur = RenderEffect.createBlurEffect(
+                        BLUR_RADIUS_PX, BLUR_RADIUS_PX, Shader.TileMode.CLAMP);
+                backdrop.setRenderEffect(blur);
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + ": setRenderEffect failed: " + t);
+            }
+        }
+    }
+
+    private static void syncBackdropToShortcut(View shortcut) {
         if (shortcut == null) return;
-        AgslGlassDrawable glass = SHORTCUT_GLASS.get(shortcut);
-        if (glass == null) return;
+        if (!(shortcut.getParent() instanceof ViewGroup)) return;
+        ViewGroup parent = (ViewGroup) shortcut.getParent();
 
-        int w = shortcut.getWidth();
-        int h = shortcut.getHeight();
-        if (w <= 0 || h <= 0) return;
+        View backdrop = SHORTCUT_BACKDROPS.get(shortcut);
+        Context ctx = shortcut.getContext();
+        int diameter = dpToPx(shortcut, CIRCLE_DP);
 
-        int diameter = Math.min(dpToPx(shortcut, CIRCLE_DP), Math.min(w, h));
-        int left = Math.round((w - diameter) * 0.5f);
-        int top = Math.round((h - diameter) * 0.5f);
-        glass.setBounds(left, top, left + diameter, top + diameter);
+        if (backdrop == null || backdrop.getParent() != parent) {
+            backdrop = new View(ctx) {
+                private final GlassSurfaceDrawable glassDrawable = new GlassSurfaceDrawable();
 
-        // Keep icon drawable crisp and unclipped by outline distortion
+                @Override
+                protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+                    super.onSizeChanged(w, h, oldw, oldh);
+                    glassDrawable.setBounds(0, 0, w, h);
+                }
+
+                @Override
+                protected void onDraw(Canvas canvas) {
+                    super.onDraw(canvas);
+                    glassDrawable.setBounds(0, 0, getWidth(), getHeight());
+                    glassDrawable.draw(canvas);
+                }
+            };
+            backdrop.setWillNotDraw(false);
+            backdrop.setOutlineProvider(CIRCLE_OUTLINE);
+            backdrop.setClipToOutline(true);
+            ViewGroup.LayoutParams lp = new ViewGroup.LayoutParams(diameter, diameter);
+            parent.addView(backdrop, lp);
+            SHORTCUT_BACKDROPS.put(shortcut, backdrop);
+        }
+
+        // Hide Vivo's stock frameLeft/frameRight views
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            View c = parent.getChildAt(i);
+            if (c != null && c != shortcut && c != backdrop && c.getId() != View.NO_ID && c.getResources() != null) {
+                try {
+                    String entry = c.getResources().getResourceEntryName(c.getId());
+                    if ("frame_left".equals(entry) || "frame_right".equals(entry)) {
+                        c.setVisibility(View.GONE);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        ViewGroup.LayoutParams blp = backdrop.getLayoutParams();
+        if (blp != null && (blp.width != diameter || blp.height != diameter)) {
+            blp.width = diameter;
+            blp.height = diameter;
+            backdrop.setLayoutParams(blp);
+        }
+
+        if (shortcut.getWidth() > 0 && shortcut.getHeight() > 0) {
+            float scCenterX = shortcut.getLeft() + shortcut.getWidth() * 0.5f;
+            float scCenterY = shortcut.getTop() + shortcut.getHeight() * 0.5f;
+            float left = scCenterX - diameter * 0.5f;
+            float top = scCenterY - diameter * 0.5f;
+            backdrop.layout(
+                    Math.round(left),
+                    Math.round(top),
+                    Math.round(left + diameter),
+                    Math.round(top + diameter)
+            );
+            backdrop.setTranslationX(0f);
+            backdrop.setTranslationY(0f);
+        }
+
+        backdrop.setVisibility(shortcut.getVisibility());
+        backdrop.setAlpha(shortcut.getAlpha());
+
+        // Keep backdrop strictly behind shortcut icon
+        float baseZ = shortcut.getElevation();
+        backdrop.setTranslationZ(Math.max(0f, baseZ - 1f));
+        shortcut.setTranslationZ(Math.max(2f, baseZ + 2f));
         shortcut.setClipToOutline(false);
         shortcut.setOutlineProvider(null);
         if (shortcut instanceof ImageView) {
             ((ImageView) shortcut).setCropToPadding(false);
         }
-        shortcut.invalidate();
+
+        applyBlurAndGlassEffect(backdrop);
+        backdrop.invalidateOutline();
+        backdrop.invalidate();
     }
 
-    private static void attachAgslBackdropToShortcut(final View shortcut, String label) {
+    private static void registerShortcut(final View shortcut, String label) {
         if (shortcut == null) return;
-
-        AgslGlassDrawable glass = SHORTCUT_GLASS.get(shortcut);
-        if (glass == null) {
-            glass = new AgslGlassDrawable();
-            SHORTCUT_GLASS.put(shortcut, glass);
-        }
-
-        boolean added = HOOKED_SHORTCUTS.add(shortcut);
-        if (added) {
-            shortcut.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+        if (!SHORTCUT_BACKDROPS.containsKey(shortcut)) {
+            View.OnLayoutChangeListener l = new View.OnLayoutChangeListener() {
                 @Override
-                public void onLayoutChange(View v, int l, int t, int r, int b,
-                                           int ol, int ot, int or, int ob) {
-                    updateGlassBounds(v);
+                public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                           int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                    syncBackdropToShortcut(v);
                 }
-            });
-            XposedBridge.log(TAG + ": attached AGSL liquid glass backdrop to " + label);
+            };
+            shortcut.addOnLayoutChangeListener(l);
+            XposedBridge.log(TAG + ": registered real blur + AGSL glass on " + label);
         }
-
-        // Draw AGSL backdrop strictly behind the icon content without adding extra child views
-        Drawable fg = shortcut.getForeground();
-        if (fg != glass) {
-            if (fg != null && !(fg instanceof AgslGlassDrawable)) {
-                shortcut.setBackground(fg);
-            }
-            shortcut.setForeground(glass);
-        }
-
-        // Ensure QuickToolView's frameLeft/frameRight don't draw stray outlines over the shortcut
-        ViewGroup parent = (shortcut.getParent() instanceof ViewGroup) ? (ViewGroup) shortcut.getParent() : null;
-        if (parent != null) {
-            for (int i = 0; i < parent.getChildCount(); i++) {
-                View child = parent.getChildAt(i);
-                if (child != null && child != shortcut) {
-                    int id = child.getId();
-                    if (id != View.NO_ID && child.getResources() != null) {
-                        try {
-                            String name = child.getResources().getResourceEntryName(id);
-                            if ("frame_left".equals(name) || "frame_right".equals(name)) {
-                                child.setVisibility(View.GONE);
-                            }
-                        } catch (Throwable ignored) {}
-                    }
-                }
-            }
-        }
-
-        updateGlassBounds(shortcut);
+        syncBackdropToShortcut(shortcut);
     }
 
     private static void syncQuickToolView(Object qtv) {
         if (qtv == null) return;
-        String[] fields = {"leftShortcut", "rightShortcut"};
-        for (String fn : fields) {
+        for (String fn : new String[]{"leftShortcut", "rightShortcut"}) {
             try {
                 Field f = findFieldUp(qtv.getClass(), fn);
                 if (f != null) {
                     Object obj = f.get(qtv);
                     if (obj instanceof View) {
-                        attachAgslBackdropToShortcut((View) obj, fn);
+                        registerShortcut((View) obj, fn);
                     }
                 }
             } catch (Throwable ignored) {}
@@ -277,7 +323,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         if (param.thisObject instanceof View) {
-                            attachAgslBackdropToShortcut((View) param.thisObject, "ShortcutIcon.onLayout");
+                            registerShortcut((View) param.thisObject, "ShortcutIcon.onLayout");
                         }
                     }
                 });
