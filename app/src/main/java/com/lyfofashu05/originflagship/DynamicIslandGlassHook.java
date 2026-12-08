@@ -47,8 +47,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
     private static Field sShadowPaintField;
     private static Field sBlurVisibleField;
     private static Field sExpandedContentField;
-    private static Field sSmallEffectLightField;
-    private static Field sBigEffectLightField;
 
     private static final ThreadLocal<Integer> sDrawDepth = ThreadLocal.withInitial(() -> 0);
     private static final ThreadLocal<Paint> sCurrentShadowPaint = new ThreadLocal<>();
@@ -138,7 +136,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             if (v.getBackground() != null) {
                 v.setBackground(null);
             }
-            // Hide full-bleed backdrop ImageView (keeps small square album cover & buttons untouched)
             if (isFullBleed && v instanceof ImageView) {
                 if (v.getAlpha() > 0f) {
                     v.setAlpha(0f);
@@ -152,28 +149,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                 stripFullBleedCardBg(vg.getChildAt(i), rootW, rootH, depth + 1);
             }
         }
-    }
-
-    private static void hideEffectLightOverlays(Object animator) {
-        if (animator == null) return;
-        try {
-            if (sSmallEffectLightField != null) {
-                Object v = sSmallEffectLightField.get(animator);
-                if (v instanceof View) {
-                    View view = (View) v;
-                    if (view.getVisibility() != View.GONE) view.setVisibility(View.GONE);
-                    if (view.getAlpha() != 0f) view.setAlpha(0f);
-                }
-            }
-            if (sBigEffectLightField != null) {
-                Object v = sBigEffectLightField.get(animator);
-                if (v instanceof View) {
-                    View view = (View) v;
-                    if (view.getVisibility() != View.GONE) view.setVisibility(View.GONE);
-                    if (view.getAlpha() != 0f) view.setAlpha(0f);
-                }
-            }
-        } catch (Throwable ignored) {}
     }
 
     private static void hookCanvasClass(Class<?> canvasCls) {
@@ -273,7 +248,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": unified AGSL + timer/music fix loaded in " + lpparam.processName);
+        XposedBridge.log(TAG + ": unified AGSL + stock EffectLight restored in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
@@ -295,14 +270,12 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon: promote blur + hide solid EffectLight overlay + strip expanded music bg
+        // 2. ContainerAnimatorCommon: promote blur + scope guard for AGSL + strip expanded music bg (keep EffectLight intact!)
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
             sBlurVisibleField = findFieldUp(animCls, "mBlurVisible");
             sExpandedContentField = findFieldUp(animCls, "mCapContentExpanded");
-            sSmallEffectLightField = findFieldUp(animCls, "smallEffectLightView");
-            sBigEffectLightField = findFieldUp(animCls, "bigEffectLightView");
 
             Method uba = findMethodUp(animCls, "updateBlurAppearance", boolean.class);
             if (uba != null) {
@@ -319,19 +292,10 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                 });
             }
 
-            // Prevent EffectLight (black+orange glow on collapsed timer) from covering AGSL glass
-            XposedBridge.hookAllMethods(animCls, "updateEffectLight", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    hideEffectLightOverlays(param.thisObject);
-                }
-            });
-
             XposedBridge.hookAllMethods(animCls, "drawBounds", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     sDrawDepth.set(sDrawDepth.get() + 1);
-                    hideEffectLightOverlays(param.thisObject);
 
                     if (sShadowPaintField != null && param.thisObject != null) {
                         try {
