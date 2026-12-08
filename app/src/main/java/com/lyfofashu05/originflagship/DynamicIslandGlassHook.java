@@ -44,40 +44,18 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    return half4(rgb, half(alpha));\n" +
             "}\n";
 
-    // Luma-key AGSL shader for smallEffectLightView: strips opaque black center, keeps yellow/colored rim
+    // Strip inner bleed completely; keep only a very subtle faded yellow on the dynamic rim
     private static final String AGSL_KEY_OUT_BLACK =
             "uniform shader uContent;\n" +
             "\n" +
             "half4 main(float2 fragCoord) {\n" +
             "    half4 c = uContent.eval(fragCoord);\n" +
             "    half lum = max(c.r, max(c.g, c.b));\n" +
-            "    // Strip inner bleed completely; keep only a very subtle faded yellow on the dynamic rim\n" +
             "    half rimMask = smoothstep(half(0.18), half(0.55), lum) * c.a;\n" +
             "    half outAlpha = clamp(rimMask * half(0.24), half(0.0), half(0.24));\n" +
             "    half3 yellow = half3(1.0, 0.78, 0.22);\n" +
             "    return half4(yellow * outAlpha, outAlpha);\n" +
             "}\n";
-" +
-            "
-" +
-            "half4 main(float2 fragCoord) {
-" +
-            "    half4 c = uContent.eval(fragCoord);
-" +
-            "    half lum = max(c.r, max(c.g, c.b));
-" +
-            "    // Strip inner bleed completely; keep only a very subtle faded yellow on the dynamic rim
-" +
-            "    half rimMask = smoothstep(half(0.18), half(0.55), lum) * c.a;
-" +
-            "    half outAlpha = clamp(rimMask * half(0.24), half(0.0), half(0.24));
-" +
-            "    half3 yellow = half3(1.0, 0.78, 0.22);
-" +
-            "    return half4(yellow * outAlpha, outAlpha);
-" +
-            "}
-";
 
     private static RuntimeShader sShader;
     private static RenderEffect sKeyOutBlackEffect;
@@ -313,7 +291,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": unified AGSL + luma-keyed smallEffectLight in " + lpparam.processName);
+        XposedBridge.log(TAG + ": unified AGSL + subtle rim fade in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
@@ -335,7 +313,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon: promote blur + luma-key black center of smallEffectLightView + strip expanded music bg
+        // 2. ContainerAnimatorCommon: promote blur + subtle yellow rim on smallEffectLightView + strip expanded music bg
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
