@@ -30,51 +30,28 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Max Liquid Glass AGSL: crystal-clear center, optical refraction & subtle dispersion strictly limited to stock rim, auto light/dark vibrancy
+    // Clean Liquid Glass: ZERO uniform white edge shimmer, adaptive contrast for light vs dark bg
     private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
-            "uniform float uRadius;\n" +
             "uniform float uDarkBg;\n" +
             "\n" +
             "half4 main(float2 fragCoord) {\n" +
             "    float2 size = max(uRect.zw - uRect.xy, float2(1.0));\n" +
-            "    float2 center = (uRect.xy + uRect.zw) * 0.5;\n" +
-            "    float2 halfSize = size * 0.5;\n" +
-            "    float r = clamp(uRadius, 1.0, min(halfSize.x, halfSize.y));\n" +
-            "\n" +
-            "    // Exact rounded-rect SDF matching stock corner radius (zero corner double-rim)\n" +
-            "    float2 q = abs(fragCoord - center) - (halfSize - float2(r));\n" +
-            "    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n" +
-            "\n" +
             "    float2 uv = clamp((fragCoord - uRect.xy) / size, 0.0, 1.0);\n" +
             "\n" +
-            "    // Strictly limit optical refraction to the outer stock-rim band (~16px inward)\n" +
-            "    float rimBand = smoothstep(-16.0, 0.0, d) * smoothstep(0.5, -0.5, d);\n" +
-            "    float refractCurve = pow(rimBand, 1.8);\n" +
-            "\n" +
-            "    // Directional optical lensing (top-left key light + bottom-right caustic bounce)\n" +
-            "    float topLeft = smoothstep(0.85, 0.0, uv.x * 0.45 + uv.y * 0.85);\n" +
-            "    float bottomRight = smoothstep(0.35, 1.0, uv.x * 0.45 + uv.y * 0.85);\n" +
-            "    float lensLight = 0.25 + 0.75 * max(topLeft, bottomRight * 0.65);\n" +
-            "\n" +
-            "    // Subtle chromatic refraction only at the very edge of the rim\n" +
-            "    float edgeDisp = smoothstep(-7.0, -0.5, d) * smoothstep(0.5, -0.5, d);\n" +
-            "    half3 dispRgb = half3(\n" +
-            "        1.0 + 0.08 * edgeDisp * (1.0 - uv.x),\n" +
-            "        1.0,\n" +
-            "        1.0 + 0.08 * edgeDisp * uv.x\n" +
-            "    );\n" +
-            "\n" +
-            "    // Auto vibrancy: crisp luminous liquid on dark bg, balanced clear contrast on light bg\n" +
             "    float darkMode = clamp(uDarkBg, 0.0, 1.0);\n" +
-            "    float centerAlpha = mix(0.02, 0.04, darkMode) + topLeft * mix(0.02, 0.04, darkMode);\n" +
-            "    float rimAlpha = refractCurve * lensLight * mix(0.28, 0.36, darkMode);\n" +
             "\n" +
-            "    float alpha = clamp(centerAlpha + rimAlpha, 0.0, 0.42);\n" +
-            "    half3 baseRgb = mix(half3(0.94, 0.96, 1.0), half3(1.0, 1.0, 1.0), half(darkMode));\n" +
-            "    half3 finalRgb = clamp(baseRgb * dispRgb, half3(0.0), half3(1.0)) * half(alpha);\n" +
+            "    // Light bg (darkMode=0): subtle neutral dark-glass tint so pill & white icons never wash out\n" +
+            "    // Dark bg  (darkMode=1): ultra-clear neutral glass with faint vertical depth\n" +
+            "    half3 lightBgTint = half3(0.08, 0.09, 0.11);\n" +
+            "    half3 darkBgTint  = half3(1.0, 1.0, 1.0);\n" +
             "\n" +
-            "    return half4(finalRgb, half(alpha));\n" +
+            "    float lightAlpha = 0.28 - uv.y * 0.04;\n" +
+            "    float darkAlpha  = 0.07 - uv.y * 0.02;\n" +
+            "\n" +
+            "    float alpha = mix(lightAlpha, darkAlpha, darkMode);\n" +
+            "    half3 rgb = mix(lightBgTint, darkBgTint, half(darkMode)) * half(alpha);\n" +
+            "    return half4(rgb, half(alpha));\n" +
             "}\n";
 
     // Unmult shader: strips black background cleanly (alpha = max RGB), keeping 100% stock orange/yellow rim
@@ -95,10 +72,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
     private static Field sShadowPaintField;
     private static Field sExpandedContentField;
     private static Field sSmallEffectLightField;
-    private static Field sExpandedRadiusField;
 
-    private static volatile float sDarkBgFactor = 1.0f;
-    private static volatile float sCurrentCapsuleRadius = -1f;
+    private static volatile float sDarkBgFactor = 0.0f;
 
     private static final Set<View> sUnmultApplied =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
@@ -177,28 +152,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private static void updateCurrentRadius(Object animator) {
-        if (animator == null) return;
-        try {
-            Object mainCap = XposedHelpers.callMethod(animator, "getMainCapsule");
-            if (mainCap != null) {
-                Object rad = XposedHelpers.callMethod(mainCap, "getDisplayRadius");
-                if (rad instanceof Number && ((Number) rad).floatValue() > 0f) {
-                    sCurrentCapsuleRadius = ((Number) rad).floatValue();
-                    return;
-                }
-            }
-        } catch (Throwable ignored) {}
-        try {
-            if (sExpandedRadiusField != null) {
-                Object er = sExpandedRadiusField.get(animator);
-                if (er instanceof Number && ((Number) er).floatValue() > 0f) {
-                    sCurrentCapsuleRadius = ((Number) er).floatValue();
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
-
     private static boolean shouldInjectPaint(Paint p) {
         if (p == null) return false;
         if (p.getStyle() == Paint.Style.STROKE) return false; // Preserve stock rims
@@ -206,21 +159,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         return true;
     }
 
-    private static void injectBefore(XC_MethodHook.MethodHookParam param, Paint p, float l, float t, float r, float b, float radius) {
+    private static void injectBefore(XC_MethodHook.MethodHookParam param, Paint p, float l, float t, float r, float b) {
         if (!shouldInjectPaint(p)) return;
         RuntimeShader shader = getShader();
         if (shader == null) return;
         if (r <= l || b <= t) return;
-
-        float h = b - t;
-        float effRadius = radius;
-        if (effRadius <= 0f) {
-            if (sCurrentCapsuleRadius > 0f) {
-                effRadius = Math.min(sCurrentCapsuleRadius, h * 0.5f);
-            } else {
-                effRadius = (h > 160f) ? Math.min(h * 0.32f, 96f) : (h * 0.5f);
-            }
-        }
 
         param.setObjectExtra("agsl_paint", p);
         param.setObjectExtra("agsl_shader", p.getShader());
@@ -228,7 +171,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         param.setObjectExtra("agsl_alpha", p.getAlpha());
 
         shader.setFloatUniform("uRect", l, t, r, b);
-        shader.setFloatUniform("uRadius", effRadius);
         shader.setFloatUniform("uDarkBg", sDarkBgFactor);
         p.setShader(shader);
         p.setColor(Color.WHITE);
@@ -304,7 +246,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     if (path == null || !shouldInjectPaint(paint)) return;
                     RectF rf = sTmpRect.get();
                     path.computeBounds(rf, true);
-                    injectBefore(param, paint, rf.left, rf.top, rf.right, rf.bottom, -1f);
+                    injectBefore(param, paint, rf.left, rf.top, rf.right, rf.bottom);
                 }
 
                 @Override
@@ -323,10 +265,9 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                         protected void beforeHookedMethod(MethodHookParam param) {
                             if (sDrawDepth.get() <= 0) return;
                             RectF rf = (RectF) param.args[0];
-                            float rx = (Float) param.args[1];
                             Paint paint = (Paint) param.args[3];
                             if (rf == null || !shouldInjectPaint(paint)) return;
-                            injectBefore(param, paint, rf.left, rf.top, rf.right, rf.bottom, rx);
+                            injectBefore(param, paint, rf.left, rf.top, rf.right, rf.bottom);
                         }
 
                         @Override
@@ -348,8 +289,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                             if (!shouldInjectPaint(paint)) return;
                             injectBefore(param, paint,
                                     (Float) param.args[0], (Float) param.args[1],
-                                    (Float) param.args[2], (Float) param.args[3],
-                                    (Float) param.args[4]);
+                                    (Float) param.args[2], (Float) param.args[3]);
                         }
 
                         @Override
@@ -390,11 +330,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": max Liquid Glass (no double-rim, auto vibrancy) in " + lpparam.processName);
+        XposedBridge.log(TAG + ": clean Liquid Glass (no white shimmer, light-bg contrast) in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
-        // 1. Ultra-clear liquid glass backdrop blur (0.09f instead of frosted 0.22f) with ZERO black mask
+        // 1. Crystal-clear backdrop blur (0.09f) with ZERO black mask
         try {
             XposedBridge.hookAllMethods(View.class, "setMaterialCustomized", new XC_MethodHook() {
                 @Override
@@ -402,8 +342,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     if (param.thisObject == null) return;
                     if (!param.thisObject.getClass().getName().contains("DynamicCapsuleContainer")) return;
                     if (param.args.length >= 4) {
-                        if (param.args[0] instanceof Float) param.args[0] = 0.09f; // crystal-clear liquid glass, minimal frost
-                        if (param.args[3] instanceof Float) param.args[3] = 0.0f;  // zero black mask
+                        if (param.args[0] instanceof Float) param.args[0] = 0.09f;
+                        if (param.args[3] instanceof Float) param.args[3] = 0.0f;
                     }
                     if (param.args.length >= 7 && param.args[6] instanceof Float) {
                         param.args[6] = 0.0f;
@@ -412,15 +352,13 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon: auto light/dark vibrancy + exact radius + Unmult + strip expanded music bg
+        // 2. ContainerAnimatorCommon: adaptive light/dark contrast + Unmult + strip expanded music bg
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
             sExpandedContentField = findFieldUp(animCls, "mCapContentExpanded");
             sSmallEffectLightField = findFieldUp(animCls, "smallEffectLightView");
-            sExpandedRadiusField = findFieldUp(animCls, "mExpandedRadius");
 
-            // Auto-adapt vibrancy based on background darkness behind the island
             XposedBridge.hookAllMethods(animCls, "onRegionDarknessChanged", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -454,7 +392,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     sDrawDepth.set(sDrawDepth.get() + 1);
-                    updateCurrentRadius(param.thisObject);
                     applyUnmultOnce(param.thisObject);
                     maybeStripExpandedBg(param.thisObject);
 
