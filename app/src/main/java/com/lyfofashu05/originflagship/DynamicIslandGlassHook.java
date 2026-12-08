@@ -83,8 +83,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    // Boosted chromatic prism dispersion along the curved lens lip\n" +
             "    float prism = (smoothBevel * 0.55 + lensCaustic * 0.95) * dirFade * mix(0.75, 0.90, darkMode);\n" +
             "    float shift = clamp(n2.x * 0.80 + n2.y * 0.50, -1.0, 1.0);\n" +
-            "    // Pure neutral crystal lens caustic (zero red/pink color tint)
-    half3 refractRgb = half3(1.0, 1.0, 1.0);\n" +
+            "    // Pure neutral crystal lens caustic (zero red/pink color tint)\n" +\n            "    half3 refractRgb = half3(1.0, 1.0, 1.0);\n" +
             "\n" +
             "    // 2. Softly feathered 2-corner shimmer (unchanged)\n" +
             "    float softRim = pow(smoothstep(-4.5, -0.2, d), 1.8) * inside;\n" +
