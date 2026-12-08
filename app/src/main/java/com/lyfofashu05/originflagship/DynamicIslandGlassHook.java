@@ -46,7 +46,17 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     // Luma-key AGSL shader for smallEffectLightView: strips opaque black center, keeps yellow/colored rim
     private static final String AGSL_KEY_OUT_BLACK =
-            "uniform shader uContent;
+            "uniform shader uContent;\n" +
+            "\n" +
+            "half4 main(float2 fragCoord) {\n" +
+            "    half4 c = uContent.eval(fragCoord);\n" +
+            "    half lum = max(c.r, max(c.g, c.b));\n" +
+            "    // Strip inner bleed completely; keep only a very subtle faded yellow on the dynamic rim\n" +
+            "    half rimMask = smoothstep(half(0.18), half(0.55), lum) * c.a;\n" +
+            "    half outAlpha = clamp(rimMask * half(0.24), half(0.0), half(0.24));\n" +
+            "    half3 yellow = half3(1.0, 0.78, 0.22);\n" +
+            "    return half4(yellow * outAlpha, outAlpha);\n" +
+            "}\n";
 " +
             "
 " +
