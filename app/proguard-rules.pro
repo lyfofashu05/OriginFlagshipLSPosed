@@ -11,7 +11,6 @@
 -keepclassmembers class com.lyfofashu05.originflagship.DynamicIslandGlassHook { *; }
 
 # Keep Xposed entry points from R8 shrinking/obfuscation
-    public <init>();
     public void handleLoadPackage(de.robv.android.xposed.callbacks.XC_LoadPackage$LoadPackageParam);
 }
 -keepclassmembers class * implements de.robv.android.xposed.IXposedHookLoadPackage {
