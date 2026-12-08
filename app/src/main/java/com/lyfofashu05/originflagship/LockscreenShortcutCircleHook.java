@@ -2,18 +2,16 @@ package com.lyfofashu05.originflagship;
 
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
 import android.graphics.Paint;
-import android.graphics.RadialGradient;
-import android.graphics.Shader;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RuntimeShader;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.view.View;
-import android.view.ViewGroup;
-import android.view.ViewParent;
-import android.widget.ImageView;
 
-import java.util.Collections;
-import java.util.Set;
-import java.util.WeakHashMap;
+import java.lang.reflect.Field;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -25,168 +23,168 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginLsShortcutCircle";
 
-    private static final Set<View> sHookedViews =
-            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Set<View> sTargetShortcuts =
-            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    // Circular liquid glass shader: subtle dark-glass body + soft 2-diagonal-corner (TL/BR) shimmer
+    private static final String AGSL_CIRCLE_GLASS =
+            "uniform float2 uCenter;\n" +
+            "uniform float uRadius;\n" +
+            "\n" +
+            "half4 main(float2 fragCoord) {\n" +
+            "    float2 p = fragCoord - uCenter;\n" +
+            "    float dist = length(p);\n" +
+            "    float d = dist - uRadius;\n" +
+            "    float inside = smoothstep(0.6, -0.6, d);\n" +
+            "    if (inside <= 0.001) return half4(0.0);\n" +
+            "\n" +
+            "    float2 n = p / max(dist, 0.001);\n" +
+            "\n" +
+            "    // Subtle translucent glass fill\n" +
+            "    float fillAlpha = 0.22 * inside;\n" +
+            "    half3 fillRgb = half3(0.08, 0.09, 0.12) * half(fillAlpha);\n" +
+            "\n" +
+            "    // Smooth directional bevel near outer edge\n" +
+            "    float edgeT = clamp(1.0 + d / max(uRadius * 0.38, 1.0), 0.0, 1.0);\n" +
+            "    float bevel = pow(edgeT, 2.6) * inside;\n" +
+            "    float2 diagDir = normalize(float2(-0.72, -0.69));\n" +
+            "    float ndl = dot(n, diagDir);\n" +
+            "    float dirFade = pow(max(clamp(ndl, 0.0, 1.0), clamp(-ndl, 0.0, 1.0) * 0.72), 2.0);\n" +
+            "    float bevelAlpha = bevel * dirFade * 0.28;\n" +
+            "\n" +
+            "    // Softly feathered 2-diagonal-corner rim (TL & BR)\n" +
+            "    float diagCorner = pow(clamp(max(n.x * n.y, 0.0) * 2.0, 0.0, 1.0), 2.2);\n" +
+            "    float softRim = pow(smoothstep(-3.8, -0.2, d), 1.8) * inside;\n" +
+            "    float rimAlpha = softRim * (0.08 + diagCorner * 0.34);\n" +
+            "\n" +
+            "    float totalAlpha = clamp(fillAlpha + bevelAlpha + rimAlpha, 0.0, 0.62);\n" +
+            "    half3 finalRgb = clamp(fillRgb + half3(1.0, 1.0, 1.0) * half(bevelAlpha + rimAlpha), half3(0.0), half3(1.0));\n" +
+            "    return half4(finalRgb, half(totalAlpha));\n" +
+            "}\n";
 
-    private static final ThreadLocal<Paint> sFillPaint = new ThreadLocal<>();
-    private static final ThreadLocal<Paint> sRimPaint = new ThreadLocal<>();
+    private static final class CircleGlassDrawable extends Drawable {
+        private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mFallbackRim = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private RuntimeShader mShader;
 
-    private static Paint getFillPaint(float cx, float cy, float radius) {
-        Paint p = sFillPaint.get();
-        if (p == null) {
-            p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setStyle(Paint.Style.FILL);
-            sFillPaint.set(p);
+        CircleGlassDrawable() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                try {
+                    mShader = new RuntimeShader(AGSL_CIRCLE_GLASS);
+                    mPaint.setShader(mShader);
+                } catch (Throwable ignored) {}
+            }
+            if (mShader == null) {
+                mPaint.setStyle(Paint.Style.FILL);
+                mPaint.setColor(Color.argb(64, 20, 22, 28));
+                mFallbackRim.setStyle(Paint.Style.STROKE);
+                mFallbackRim.setStrokeWidth(2.2f);
+                mFallbackRim.setColor(Color.argb(120, 255, 255, 255));
+            }
         }
-        Shader grad = new RadialGradient(
-                cx, cy, Math.max(radius, 1f),
-                new int[]{
-                        Color.argb(46, 255, 255, 255),
-                        Color.argb(24, 240, 245, 255),
-                        Color.argb(12, 200, 215, 235)
-                },
-                new float[]{0.0f, 0.72f, 1.0f},
-                Shader.TileMode.CLAMP
-        );
-        p.setShader(grad);
-        return p;
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            float w = b.width();
+            float h = b.height();
+            if (w <= 2f || h <= 2f) return;
+            float cx = b.left + w * 0.5f;
+            float cy = b.top + h * 0.5f;
+            float r = Math.min(w, h) * 0.5f - 1.0f;
+
+            if (mShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                mShader.setFloatUniform("uCenter", cx, cy);
+                mShader.setFloatUniform("uRadius", r);
+                canvas.drawCircle(cx, cy, r, mPaint);
+            } else {
+                canvas.drawCircle(cx, cy, r, mPaint);
+                canvas.drawCircle(cx, cy, r - 1f, mFallbackRim);
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            mPaint.setAlpha(alpha);
+            mFallbackRim.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {
+            mPaint.setColorFilter(colorFilter);
+            mFallbackRim.setColorFilter(colorFilter);
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
     }
 
-    private static Paint getRimPaint(float strokeWidth) {
-        Paint p = sRimPaint.get();
-        if (p == null) {
-            p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setStyle(Paint.Style.STROKE);
-            sRimPaint.set(p);
+    private static void applyCircleBg(View v) {
+        if (v == null) return;
+        Drawable cur = v.getBackground();
+        if (!(cur instanceof CircleGlassDrawable)) {
+            v.setBackground(new CircleGlassDrawable());
         }
-        p.setStrokeWidth(Math.max(strokeWidth, 1.5f));
-        p.setColor(Color.argb(115, 255, 255, 255));
-        return p;
     }
 
-    private static boolean isLockscreenShortcutView(View v) {
-        if (v == null || !(v instanceof ImageView)) return false;
-        if (sTargetShortcuts.contains(v)) return true;
-
-        int w = v.getWidth();
-        int h = v.getHeight();
-        float density = v.getResources().getDisplayMetrics().density;
-        int minPx = Math.round(36f * density);
-        int maxPx = Math.round(92f * density);
-        if (w < minPx || h < minPx || w > maxPx || h > maxPx) return false;
-        if (Math.abs(w - h) > Math.round(10f * density)) return false;
-
-        String clsName = v.getClass().getName().toLowerCase();
-        String idName = "";
+    private static void applyToQuickToolView(Object qtv) {
+        if (qtv == null) return;
         try {
-            if (v.getId() != View.NO_ID && v.getId() > 0) {
-                idName = v.getResources().getResourceEntryName(v.getId()).toLowerCase();
-            }
+            Object left = XposedHelpers.getObjectField(qtv, "leftShortcut");
+            if (left instanceof View) applyCircleBg((View) left);
         } catch (Throwable ignored) {}
-
-        boolean nameMatch = clsName.contains("keyguard")
-                || clsName.contains("shortcut")
-                || clsName.contains("aff快捷".replace("快捷", ""))
-                || idName.contains("shortcut")
-                || idName.contains("aff")
-                || idName.contains("lockscreen")
-                || idName.contains("keyguard");
-
-        boolean parentMatch = false;
-        ViewParent parent = v.getParent();
-        int depth = 0;
-        while (parent != null && depth < 5) {
-            String pName = parent.getClass().getName().toLowerCase();
-            if (pName.contains("keyguard") || pName.contains("lockscreen") || pName.contains("shortcut")) {
-                parentMatch = true;
-                break;
-            }
-            parent = parent.getParent();
-            depth++;
-        }
-
-        if (nameMatch || parentMatch) {
-            sTargetShortcuts.add(v);
-            return true;
-        }
-        return false;
-    }
-
-    private static void ensureDrawHookOnView(View v) {
-        if (v == null || !sHookedViews.add(v)) return;
         try {
-            XposedHelpers.findAndHookMethod(
-                    v.getClass(), "onDraw", Canvas.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            View target = (View) param.thisObject;
-                            if (!isLockscreenShortcutView(target)) return;
-                            Canvas canvas = (Canvas) param.args[0];
-                            if (canvas == null) return;
-
-                            float w = target.getWidth();
-                            float h = target.getHeight();
-                            float cx = w * 0.5f;
-                            float cy = h * 0.5f;
-                            float radius = Math.min(cx, cy) - 1.5f;
-                            if (radius <= 4f) return;
-
-                            if (target.getBackground() != null) {
-                                target.setBackground(null);
-                            }
-
-                            float density = target.getResources().getDisplayMetrics().density;
-                            canvas.drawCircle(cx, cy, radius, getFillPaint(cx, cy, radius));
-                            canvas.drawCircle(cx, cy, radius - 0.5f, getRimPaint(1.1f * density));
-                        }
-                    });
+            Object right = XposedHelpers.getObjectField(qtv, "rightShortcut");
+            if (right instanceof View) applyCircleBg((View) right);
         } catch (Throwable ignored) {}
-    }
-
-    private static void scanTreeForShortcuts(View root) {
-        if (root == null) return;
-        if (isLockscreenShortcutView(root)) {
-            ensureDrawHookOnView(root);
-        }
-        if (root instanceof ViewGroup) {
-            ViewGroup vg = (ViewGroup) root;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                scanTreeForShortcuts(vg.getChildAt(i));
-            }
-        }
     }
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (lpparam == null) return;
-        String pkg = lpparam.packageName;
-        if (!"com.android.systemui".equals(pkg) && !"com.vivo.systemuiplugin".equals(pkg)) {
-            return;
-        }
+        if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
-        XposedBridge.log(TAG + ": hooking lockscreen shortcuts in " + pkg + " (" + lpparam.processName + ")");
+        ClassLoader cl = lpparam.classLoader;
+        XposedBridge.log(TAG + ": loaded in " + lpparam.processName);
 
+        // 1. Hook QuickToolView background & icon updates
         try {
-            XposedHelpers.findAndHookMethod(
-                    ViewGroup.class, "onLayout",
-                    boolean.class, int.class, int.class, int.class, int.class,
-                    new XC_MethodHook() {
+            Class<?> qtvCls = XposedHelpers.findClass(
+                    "com.vivo.systemuiplugin.keyguard.tools.QuickToolView", cl);
+
+            String[] methods = {
+                    "updateShortcutBackground",
+                    "updateLeftToolView",
+                    "updateRightToolView",
+                    "updateIconByInfo",
+                    "onVisibilityAggregated"
+            };
+            for (String m : methods) {
+                try {
+                    XposedBridge.hookAllMethods(qtvCls, m, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
-                            ViewGroup vg = (ViewGroup) param.thisObject;
-                            if (vg == null || vg.getChildCount() == 0) return;
-                            String name = vg.getClass().getName().toLowerCase();
-                            if (name.contains("keyguard") || name.contains("lockscreen") || name.contains("shortcut") || name.contains("bottom")) {
-                                scanTreeForShortcuts(vg);
-                            }
+                            applyToQuickToolView(param.thisObject);
                         }
                     });
+                } catch (Throwable ignored) {}
+            }
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": layout hook err: " + t);
+            XposedBridge.log(TAG + ": QuickToolView hook err: " + t);
+        }
+
+        // 2. Direct backup on ShortcutIcon.onLayout so circle bg is always attached
+        try {
+            Class<?> iconCls = XposedHelpers.findClass(
+                    "com.vivo.systemuiplugin.keyguard.util.ShortcutIcon", cl);
+            XposedBridge.hookAllMethods(iconCls, "onLayout", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.thisObject instanceof View) {
+                        applyCircleBg((View) param.thisObject);
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": ShortcutIcon hook err: " + t);
         }
     }
 }
