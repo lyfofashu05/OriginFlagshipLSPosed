@@ -103,7 +103,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             float w = b.width();
             float h = b.height();
 
-            // Base frosted glass wash over the blurred backdrop
             canvas.drawOval(0f, 0f, w, h, frostPaint);
 
             if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -166,7 +165,21 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void syncBackdropToShortcut(View shortcut) {
+    private static void alignIconToBackdropCenter(View shortcut, View backdrop) {
+        if (shortcut == null || backdrop == null) return;
+        if (shortcut.getWidth() <= 0 || shortcut.getHeight() <= 0) return;
+        if (backdrop.getWidth() <= 0 || backdrop.getHeight() <= 0) return;
+
+        float scCenterX = shortcut.getLeft() + shortcut.getWidth() * 0.5f;
+        float scCenterY = shortcut.getTop() + shortcut.getHeight() * 0.5f;
+        float bdCenterX = backdrop.getLeft() + backdrop.getTranslationX() + backdrop.getWidth() * 0.5f;
+        float bdCenterY = backdrop.getTop() + backdrop.getTranslationY() + backdrop.getHeight() * 0.5f;
+
+        shortcut.setTranslationX(bdCenterX - scCenterX);
+        shortcut.setTranslationY(bdCenterY - scCenterY);
+    }
+
+    private static void syncBackdropToShortcut(final View shortcut) {
         if (shortcut == null) return;
         if (!(shortcut.getParent() instanceof ViewGroup)) return;
         ViewGroup parent = (ViewGroup) shortcut.getParent();
@@ -200,7 +213,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             SHORTCUT_BACKDROPS.put(shortcut, backdrop);
         }
 
-        // Hide Vivo's stock frameLeft/frameRight views
         for (int i = 0; i < parent.getChildCount(); i++) {
             View c = parent.getChildAt(i);
             if (c != null && c != shortcut && c != backdrop && c.getId() != View.NO_ID && c.getResources() != null) {
@@ -220,6 +232,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             backdrop.setLayoutParams(blp);
         }
 
+        final View bdRef = backdrop;
         if (shortcut.getWidth() > 0 && shortcut.getHeight() > 0) {
             float scCenterX = shortcut.getLeft() + shortcut.getWidth() * 0.5f;
             float scCenterY = shortcut.getTop() + shortcut.getHeight() * 0.5f;
@@ -234,17 +247,17 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             backdrop.setTranslationX(0f);
             backdrop.setTranslationY(0f);
 
-            // Center shortcut view around the backdrop center
-            float bdCenterX = backdrop.getLeft() + backdrop.getWidth() * 0.5f;
-            float bdCenterY = backdrop.getTop() + backdrop.getHeight() * 0.5f;
-            shortcut.setTranslationX(bdCenterX - scCenterX);
-            shortcut.setTranslationY(bdCenterY - scCenterY);
+            shortcut.post(new Runnable() {
+                @Override
+                public void run() {
+                    alignIconToBackdropCenter(shortcut, bdRef);
+                }
+            });
         }
 
         backdrop.setVisibility(shortcut.getVisibility());
         backdrop.setAlpha(shortcut.getAlpha());
 
-        // Keep backdrop strictly behind shortcut icon
         float baseZ = shortcut.getElevation();
         backdrop.setTranslationZ(Math.max(0f, baseZ - 1f));
         shortcut.setTranslationZ(Math.max(2f, baseZ + 2f));
