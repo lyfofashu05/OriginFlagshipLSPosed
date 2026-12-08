@@ -163,7 +163,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
         // Keep icon drawable crisp and unclipped by outline distortion
         shortcut.setClipToOutline(false);
-        shortcut.setOutlineProvider(ViewOutlineProvider.BOUNDS);
+        shortcut.setOutlineProvider(null);
         if (shortcut instanceof ImageView) {
             ((ImageView) shortcut).setCropToPadding(false);
         }
