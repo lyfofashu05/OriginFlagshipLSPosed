@@ -31,7 +31,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Soft feathered 2-diagonal-corner shimmer + chromatic refraction + minimal 0.05 smoke on light bg
+    // Same clean look + boosted grazing-angle lens caustic & chromatic prism at the curved edge (zero shading)
     private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -62,37 +62,38 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float darkMode = clamp(uDarkBg, 0.0, 1.0);\n" +
             "    float lightMode = 1.0 - darkMode;\n" +
             "\n" +
-            "    // Minimal noticeable smoke ONLY on light bg\n" +
+            "    // Minimal noticeable smoke ONLY on light bg (unchanged)\n" +
             "    float smokeAlpha = lightMode * 0.05 * inside;\n" +
             "    half3 smokeRgb = half3(0.08, 0.09, 0.11) * half(smokeAlpha);\n" +
             "\n" +
-            "    // Smooth diagonal-only mask (TL & BR corners -> smoothly fades to 0.0 along straight edges)\n" +
+            "    // Smooth diagonal-only mask (TL & BR corners -> fades cleanly to 0.0 along straight edges)\n" +
             "    float diagCorner = pow(clamp(max(n2.x * n2.y, 0.0) * 2.0, 0.0, 1.0), 2.4);\n" +
             "\n" +
-            "    // 1. Directional curved bevel refraction (ZERO uniform white floor on straight edges)\n" +
+            "    // 1. Directional curved bevel + boosted optical lens caustic near the outer lip (ZERO shading)\n" +
             "    float bevelW = min(26.0, r * 0.78);\n" +
             "    float edgeT = clamp(1.0 + d / bevelW, 0.0, 1.0);\n" +
-            "    float smoothBevel = pow(edgeT, 2.6) * inside;\n" +
+            "    float smoothBevel = pow(edgeT, 2.5) * inside;\n" +
+            "    float lensCaustic = pow(edgeT, 5.2) * inside;\n" +
             "\n" +
             "    float2 diagDir = normalize(float2(-0.72, -0.69));\n" +
             "    float ndl = dot(n2, diagDir);\n" +
-            "    float dirFade = pow(max(clamp(ndl, 0.0, 1.0), clamp(-ndl, 0.0, 1.0) * 0.72), 2.2);\n" +
-            "    float bevelAlpha = smoothBevel * dirFade * mix(0.18, 0.24, darkMode);\n" +
+            "    float dirFade = pow(max(clamp(ndl, 0.0, 1.0), clamp(-ndl, 0.0, 1.0) * 0.72), 2.1);\n" +
+            "    float bevelAlpha = (smoothBevel * 0.85 + lensCaustic * 0.65) * dirFade * mix(0.20, 0.27, darkMode);\n" +
             "\n" +
-            "    // Subtle chromatic dispersion along the directional bevel\n" +
-            "    float prism = smoothBevel * dirFade * mix(0.45, 0.55, darkMode);\n" +
-            "    float shift = clamp(n2.x * 0.75 + n2.y * 0.45, -1.0, 1.0);\n" +
+            "    // Boosted chromatic prism dispersion along the curved lens lip\n" +
+            "    float prism = (smoothBevel * 0.55 + lensCaustic * 0.95) * dirFade * mix(0.75, 0.90, darkMode);\n" +
+            "    float shift = clamp(n2.x * 0.80 + n2.y * 0.50, -1.0, 1.0);\n" +
             "    half3 refractRgb = half3(\n" +
-            "        1.0 + prism * max(-shift, 0.0),\n" +
-            "        1.0 + prism * (1.0 - abs(shift)) * 0.25,\n" +
-            "        1.0 + prism * max(shift, 0.0) * 1.15\n" +
+            "        1.0 + prism * max(-shift, 0.0) * 1.15,\n" +
+            "        1.0 + prism * (1.0 - abs(shift)) * 0.28,\n" +
+            "        1.0 + prism * max(shift, 0.0) * 1.25\n" +
             "    );\n" +
             "\n" +
-            "    // 2. Softly feathered 2-corner shimmer (no hard line, smooth gradual fade-out)\n" +
+            "    // 2. Softly feathered 2-corner shimmer (unchanged)\n" +
             "    float softRim = pow(smoothstep(-4.5, -0.2, d), 1.8) * inside;\n" +
             "    float rimAlpha = softRim * diagCorner * mix(0.24, 0.30, darkMode);\n" +
             "\n" +
-            "    float totalAlpha = clamp(smokeAlpha + bevelAlpha + rimAlpha, 0.0, 0.48);\n" +
+            "    float totalAlpha = clamp(smokeAlpha + bevelAlpha + rimAlpha, 0.0, 0.54);\n" +
             "    half3 finalRgb = clamp(smokeRgb + refractRgb * half(bevelAlpha) + half3(1.0, 1.0, 1.0) * half(rimAlpha), half3(0.0), half3(1.0));\n" +
             "    return half4(finalRgb, half(totalAlpha));\n" +
             "}\n";
@@ -442,7 +443,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": normal icons + minimal 0.05 light-bg smoke + soft 2-corner liquid glass in " + lpparam.processName);
+        XposedBridge.log(TAG + ": boosted edge lens caustic & prism (no shade) in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
@@ -464,7 +465,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon: normal icons/text, minimal smoke on light bg
+        // 2. ContainerAnimatorCommon
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
