@@ -2,8 +2,6 @@ package com.lyfofashu05.originflagship;
 
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.ColorMatrix;
-import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
@@ -33,7 +31,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Liquid Glass: corner-only faded rim (0 on straight edges) + strong island-wide bevel, chromatic refraction & glossy reflection
+    // Crystal-clear Liquid Glass: ZERO milky fade, true 3D curved raised bevel, corner-to-middle faded rim
     private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -52,56 +50,76 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float2 p = fragCoord - center;\n" +
             "    float d = sdRoundBox(p, halfSize, r);\n" +
             "\n" +
-            "    // Analytical SDF outward normal\n" +
+            "    // Outside pill -> transparent\n" +
+            "    float inside = smoothstep(0.5, -0.5, d);\n" +
+            "    if (inside <= 0.001) return half4(0.0);\n" +
+            "\n" +
+            "    // 2D outward SDF normal\n" +
             "    float eps = 1.0;\n" +
-            "    float2 n = normalize(float2(\n" +
+            "    float2 n2 = normalize(float2(\n" +
             "        sdRoundBox(p + float2(eps, 0.0), halfSize, r) - sdRoundBox(p - float2(eps, 0.0), halfSize, r),\n" +
             "        sdRoundBox(p + float2(0.0, eps), halfSize, r) - sdRoundBox(p - float2(0.0, eps), halfSize, r)\n" +
             "    ) + float2(0.0001));\n" +
             "\n" +
             "    float darkMode = clamp(uDarkBg, 0.0, 1.0);\n" +
-            "    float2 lightDir = normalize(float2(-0.72, -0.69));\n" +
-            "    float ndl = dot(n, lightDir);\n" +
-            "    float2 uv = clamp((fragCoord - uRect.xy) / size, 0.0, 1.0);\n" +
             "\n" +
-            "    // 1. Minimal base glass body (adaptive light/dark)\n" +
-            "    half3 bodyTint = mix(half3(0.09, 0.10, 0.12), half3(1.0, 1.0, 1.0), half(darkMode));\n" +
-            "    float bodyAlpha = mix(0.075 - uv.y * 0.015, 0.06 - uv.y * 0.015, darkMode);\n" +
+            "    // 1. True 3D curved glass bevel along edges (ubhri hui glass lip, ZERO milky center fog)\n" +
+            "    float bevelW = min(15.0, r * 0.50);\n" +
+            "    float t = clamp(1.0 + d / bevelW, 0.0, 1.0); // 0 inside flat center -> 1 at outer edge\n" +
+            "    float bevelMask = smoothstep(0.0, 0.25, t) * inside;\n" +
             "\n" +
-            "    // 2. Island-wide glossy liquid reflection (diagonal sweep + soft bottom caustic bounce)\n" +
-            "    float diagRefl = smoothstep(0.72, 0.0, uv.x * 0.42 + uv.y * 0.88) * 0.11;\n" +
-            "    float specBand = exp(-pow((uv.y * 1.15 + uv.x * 0.28 - 0.24) * 5.2, 2.0)) * 0.065;\n" +
-            "    float botBounce = smoothstep(0.68, 1.0, uv.y) * smoothstep(0.15, 0.85, uv.x) * 0.055;\n" +
-            "    float reflAlpha = (diagRefl + specBand + botBounce) * mix(0.85, 1.15, darkMode);\n" +
+            "    // 3D curved surface normal N on the raised bevel\n" +
+            "    float nz = sqrt(max(1.0 - t * t, 0.02));\n" +
+            "    float3 N = normalize(float3(n2 * t, nz));\n" +
+            "    float3 V = float3(0.0, 0.0, 1.0);\n" +
+            "    float3 L1 = normalize(float3(-0.62, -0.68, 0.39)); // top-left key light\n" +
+            "    float3 L2 = normalize(float3(0.58, 0.65, 0.49));   // bottom-right bounce light\n" +
+            "    float3 H1 = normalize(L1 + V);\n" +
+            "    float3 H2 = normalize(L2 + V);\n" +
             "\n" +
-            "    // 3. Strong curved 3D bevel + chromatic refraction across the whole island perimeter\n" +
-            "    float bevelW = min(28.0, r * 0.78);\n" +
-            "    float bevelZone = smoothstep(-bevelW, 0.0, d) * smoothstep(0.5, -0.5, d);\n" +
-            "    float bevelCurve = pow(bevelZone, 1.55);\n" +
-            "    float bevelLight = 0.28 + 0.72 * (clamp(ndl, 0.0, 1.0) * 0.90 + clamp(-ndl, 0.0, 1.0) * 0.50);\n" +
-            "    float bevelAlpha = bevelCurve * bevelLight * mix(0.24, 0.30, darkMode);\n" +
+            "    // Crisp curved specular highlights (gives glossy raised glass look without white haze)\n" +
+            "    float spec1 = pow(max(dot(N, H1), 0.0), 14.0) * bevelMask;\n" +
+            "    float spec2 = pow(max(dot(N, H2), 0.0), 18.0) * bevelMask * 0.55;\n" +
+            "    float bevelSpec = (spec1 + spec2) * mix(0.42, 0.52, darkMode);\n" +
             "\n" +
-            "    // Chromatic dispersion along the curved bevel (warm prism on one side, cool cyan/blue on opposite)\n" +
-            "    float dispAmt = bevelCurve * mix(0.26, 0.34, darkMode);\n" +
-            "    float shift = clamp(n.x * 0.7 + n.y * 0.4, -1.0, 1.0);\n" +
-            "    half3 chromaRgb = half3(\n" +
-            "        1.0 + dispAmt * max(-shift, 0.0) * 0.95,\n" +
-            "        1.0 + dispAmt * (1.0 - abs(shift)) * 0.22,\n" +
-            "        1.0 + dispAmt * max(shift, 0.0) * 1.05\n" +
-            "    );\n" +
+            "    // Subtle dark refractive depth on the shaded side of the 3D bevel\n" +
+            "    float shade = pow(t, 2.2) * clamp(-dot(n2, L1.xy), 0.0, 1.0) * bevelMask;\n" +
+            "    float bevelDepth = shade * mix(0.18, 0.14, darkMode);\n" +
             "\n" +
-            "    // 4. Corner-only faded white rim (fades out cleanly right after the corners; ZERO on straight edges)\n" +
-            "    float rimLine = smoothstep(-2.2, -0.3, d) * smoothstep(0.5, -0.3, d);\n" +
-            "    float cornerOnly = smoothstep(0.06, 0.46, abs(n.x * n.y) * 2.0);\n" +
-            "    float cornerDir = 0.35 + 0.65 * pow(abs(ndl), 1.6);\n" +
-            "    float rimAlpha = rimLine * cornerOnly * cornerDir * mix(0.32, 0.42, darkMode);\n" +
+            "    // 2. Corner-to-middle faded rim (brightest at corners, fades smoothly to 0 in the middle)\n" +
+            "    float rimLine = smoothstep(-2.0, -0.35, d) * inside;\n" +
+            "    float cornerFactor = smoothstep(0.02, 0.55, abs(n2.x * n2.y) * 2.0);\n" +
+            "    float edgeFade = smoothstep(0.18, 0.88, abs(p.x) / max(halfSize.x, 1.0));\n" +
+            "    float rimMask = max(cornerFactor, cornerFactor * 0.5 + edgeFade * 0.35 * smoothstep(0.0, 0.25, abs(n2.x * n2.y) * 2.0));\n" +
+            "    float rimAlpha = rimLine * rimMask * mix(0.45, 0.58, darkMode);\n" +
             "\n" +
-            "    // Combine smoothly\n" +
-            "    float totalAlpha = clamp(bodyAlpha + reflAlpha + bevelAlpha + rimAlpha, 0.0, 0.52);\n" +
-            "    half3 bodyRgb = bodyTint * half(bodyAlpha);\n" +
-            "    half3 lightRgb = clamp(chromaRgb, half3(0.0), half3(1.25)) * half(bevelAlpha) + half3(1.0, 1.0, 1.0) * half(reflAlpha + rimAlpha);\n" +
-            "    half3 finalRgb = clamp(bodyRgb + lightRgb, half3(0.0), half3(1.0));\n" +
+            "    // Combine ONLY crisp 3D bevel + corner-faded rim (center stays 100% clear)\n" +
+            "    float brightAlpha = clamp(bevelSpec + rimAlpha, 0.0, 0.65);\n" +
+            "    float totalAlpha = clamp(brightAlpha + bevelDepth, 0.0, 0.72);\n" +
+            "    half3 finalRgb = half3(1.0, 1.0, 1.0) * half(brightAlpha);\n" +
             "    return half4(finalRgb, half(totalAlpha));\n" +
+            "}\n";
+
+    // Smart onSurface shader for Light BG: darkens white/monochrome text & icons to #1A1C1E while keeping colored icons intact
+    private static final String AGSL_LIGHT_BG_ON_SURFACE =
+            "uniform shader uContent;\n" +
+            "\n" +
+            "half4 main(float2 fragCoord) {\n" +
+            "    half4 c = uContent.eval(fragCoord);\n" +
+            "    if (c.a <= half(0.01)) return c;\n" +
+            "    half3 rgb = c.rgb / max(c.a, half(0.001));\n" +
+            "    half maxC = max(rgb.r, max(rgb.g, rgb.b));\n" +
+            "    half minC = min(rgb.r, min(rgb.g, rgb.b));\n" +
+            "    half sat = maxC - minC;\n" +
+            "\n" +
+            "    // Detect achromatic light pixels (white/light-gray text & monochrome icons)\n" +
+            "    half isAchromatic = half(1.0) - smoothstep(half(0.08), half(0.22), sat);\n" +
+            "    half isBright = smoothstep(half(0.45), half(0.75), maxC);\n" +
+            "    half darkenMask = isAchromatic * isBright;\n" +
+            "\n" +
+            "    half3 onSurfaceDark = half3(0.10, 0.11, 0.13);\n" +
+            "    half3 outRgb = mix(rgb, onSurfaceDark, darkenMask);\n" +
+            "    return half4(outRgb * c.a, c.a);\n" +
             "}\n";
 
     // Unmult shader: strips black background cleanly (alpha = max RGB), keeping 100% stock orange/yellow rim
@@ -119,7 +137,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static RuntimeShader sShader;
     private static RenderEffect sUnmultEffect;
-    private static RenderEffect sLightBgVibrancyEffect;
+    private static RenderEffect sOnSurfaceDarkEffect;
     private static Field sShadowPaintField;
     private static Field sStrokePaintField;
     private static Field sExpandedContentField;
@@ -127,12 +145,12 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
     private static Field sSmallEffectLightField;
     private static Field sExpandedRadiusField;
 
-    private static volatile float sDarkBgFactor = 0.0f;
+    private static volatile float sDarkBgFactor = 1.0f;
     private static volatile float sCurrentCapsuleRadius = -1f;
 
     private static final Set<View> sUnmultApplied =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Map<View, Boolean> sVibrancyState =
+    private static final Map<View, Boolean> sOnSurfaceState =
             Collections.synchronizedMap(new WeakHashMap<>());
 
     private static int sLastStrippedChildHash = 0;
@@ -167,42 +185,36 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         return sUnmultEffect;
     }
 
-    private static RenderEffect getLightBgVibrancyEffect() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null;
-        if (sLightBgVibrancyEffect == null) {
-            ColorMatrix sat = new ColorMatrix();
-            sat.setSaturation(1.28f);
-            float c = 1.12f;
-            float t = (-0.5f * c + 0.5f) * 255f;
-            ColorMatrix contrast = new ColorMatrix(new float[]{
-                    c, 0, 0, 0, t,
-                    0, c, 0, 0, t,
-                    0, 0, c, 0, t,
-                    0, 0, 0, 1, 0
-            });
-            sat.postConcat(contrast);
-            sLightBgVibrancyEffect = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(sat));
+    private static RenderEffect getOnSurfaceDarkEffect() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null;
+        if (sOnSurfaceDarkEffect == null) {
+            try {
+                RuntimeShader os = new RuntimeShader(AGSL_LIGHT_BG_ON_SURFACE);
+                sOnSurfaceDarkEffect = RenderEffect.createRuntimeShaderEffect(os, "uContent");
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + ": OnSurface AGSL err: " + t);
+            }
         }
-        return sLightBgVibrancyEffect;
+        return sOnSurfaceDarkEffect;
     }
 
-    private static void updateContentVibrancy(Object animator) {
-        if (animator == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
-        boolean needBoost = (sDarkBgFactor < 0.5f);
-        applyVibrancyToField(animator, sExpandedContentField, needBoost);
-        applyVibrancyToField(animator, sCollapsedContentField, needBoost);
+    private static void updateContentOnSurface(Object animator) {
+        if (animator == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        boolean needDarkText = (sDarkBgFactor < 0.5f);
+        applyOnSurfaceToField(animator, sExpandedContentField, needDarkText);
+        applyOnSurfaceToField(animator, sCollapsedContentField, needDarkText);
     }
 
-    private static void applyVibrancyToField(Object animator, Field field, boolean needBoost) {
+    private static void applyOnSurfaceToField(Object animator, Field field, boolean needDarkText) {
         if (field == null) return;
         try {
             Object obj = field.get(animator);
             if (!(obj instanceof View)) return;
             View v = (View) obj;
-            Boolean prev = sVibrancyState.get(v);
-            if (prev != null && prev == needBoost) return;
-            sVibrancyState.put(v, needBoost);
-            v.setRenderEffect(needBoost ? getLightBgVibrancyEffect() : null);
+            Boolean prev = sOnSurfaceState.get(v);
+            if (prev != null && prev == needDarkText) return;
+            sOnSurfaceState.put(v, needDarkText);
+            v.setRenderEffect(needDarkText ? getOnSurfaceDarkEffect() : null);
         } catch (Throwable ignored) {}
     }
 
@@ -462,11 +474,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": corner-fade rim + chromatic bevel & reflection in " + lpparam.processName);
+        XposedBridge.log(TAG + ": clear 3D raised bevel + corner-faded rim + light-bg onSurface in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
-        // 1. Balanced smooth backdrop blur (0.13f) with ZERO black mask
+        // 1. Clean backdrop blur (0.11f) with ZERO black/white mask
         try {
             XposedBridge.hookAllMethods(View.class, "setMaterialCustomized", new XC_MethodHook() {
                 @Override
@@ -474,7 +486,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     if (param.thisObject == null) return;
                     if (!param.thisObject.getClass().getName().contains("DynamicCapsuleContainer")) return;
                     if (param.args.length >= 4) {
-                        if (param.args[0] instanceof Float) param.args[0] = 0.13f;
+                        if (param.args[0] instanceof Float) param.args[0] = 0.11f;
                         if (param.args[3] instanceof Float) param.args[3] = 0.0f;
                     }
                     if (param.args.length >= 7 && param.args[6] instanceof Float) {
@@ -484,7 +496,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon: suppress uniform mStrokePaint, adaptive vibrancy on light bg
+        // 2. ContainerAnimatorCommon: suppress uniform mStrokePaint, dark onSurface text on light bg
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
@@ -500,7 +512,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     if (param.args.length > 0 && param.args[0] instanceof Boolean) {
                         boolean isDarkRegion = (Boolean) param.args[0];
                         sDarkBgFactor = isDarkRegion ? 1.0f : 0.0f;
-                        updateContentVibrancy(param.thisObject);
+                        updateContentOnSurface(param.thisObject);
                     }
                 }
             });
@@ -531,7 +543,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     updateCurrentRadius(param.thisObject);
                     applyUnmultOnce(param.thisObject);
                     maybeStripExpandedBg(param.thisObject);
-                    updateContentVibrancy(param.thisObject);
+                    updateContentOnSurface(param.thisObject);
 
                     if (sShadowPaintField != null && param.thisObject != null) {
                         try {
