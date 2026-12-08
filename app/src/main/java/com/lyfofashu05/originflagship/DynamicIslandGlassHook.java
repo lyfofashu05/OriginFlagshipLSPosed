@@ -2,6 +2,8 @@ package com.lyfofashu05.originflagship;
 
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
@@ -16,6 +18,7 @@ import android.widget.ImageView;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
+import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 
@@ -30,7 +33,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Liquid Glass with strong 3D curved bevel + notification-style directional corner rim + adaptive light/dark contrast
+    // Seamless Liquid Glass: zero dark band, ultra-faded optical refraction edge, minimal smoke on light bg
     private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -49,7 +52,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float2 p = fragCoord - center;\n" +
             "    float d = sdRoundBox(p, halfSize, r);\n" +
             "\n" +
-            "    // Analytical SDF gradient (outward normal along curved edge)\n" +
+            "    // Outward normal for smooth optical refraction along curved edges\n" +
             "    float eps = 1.0;\n" +
             "    float2 n = normalize(float2(\n" +
             "        sdRoundBox(p + float2(eps, 0.0), halfSize, r) - sdRoundBox(p - float2(eps, 0.0), halfSize, r),\n" +
@@ -59,36 +62,26 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float darkMode = clamp(uDarkBg, 0.0, 1.0);\n" +
             "    float2 lightDir = normalize(float2(-0.72, -0.69));\n" +
             "    float ndl = dot(n, lightDir);\n" +
-            "\n" +
-            "    // 1. Base adaptive glass body (readable on light bg, crystal clear on dark bg)\n" +
             "    float2 uv = clamp((fragCoord - uRect.xy) / size, 0.0, 1.0);\n" +
-            "    half3 bodyTint = mix(half3(0.07, 0.08, 0.10), half3(1.0, 1.0, 1.0), half(darkMode));\n" +
-            "    float bodyAlpha = mix(0.24 - uv.y * 0.03, 0.05 - uv.y * 0.015, darkMode);\n" +
             "\n" +
-            "    // 2. Strong 3D curved bevel (raised liquid glass lip ~22px inward)\n" +
-            "    float bevelW = min(22.0, r * 0.65);\n" +
-            "    float bevelZone = smoothstep(-bevelW, 0.0, d) * smoothstep(0.5, -0.5, d);\n" +
-            "    float bevelCurve = pow(bevelZone, 1.65);\n" +
+            "    // 1. Smoothly mixed glass body (minimal smoke tint on light bg, balanced clear on dark bg)\n" +
+            "    half3 bodyTint = mix(half3(0.10, 0.11, 0.13), half3(1.0, 1.0, 1.0), half(darkMode));\n" +
+            "    float bodyAlpha = mix(0.085 - uv.y * 0.015, 0.075 - uv.y * 0.015, darkMode);\n" +
             "\n" +
-            "    // Raised bright specular curve on top-left & softer bounce on bottom-right\n" +
-            "    float bevelBright = clamp(ndl, 0.0, 1.0) * 0.85 + clamp(-ndl, 0.0, 1.0) * 0.35;\n" +
-            "    // Subtle inner curved shadow just inside the bevel to give real 3D thickness\n" +
-            "    float innerDip = smoothstep(-bevelW * 1.4, -bevelW * 0.55, d) * smoothstep(0.0, -bevelW * 0.55, d);\n" +
-            "    float dipDark = innerDip * mix(0.14, 0.10, darkMode);\n" +
+            "    // 2. Smooth optical refraction curve (NO dark band, NO harsh white stripe)\n" +
+            "    float refractW = min(20.0, r * 0.60);\n" +
+            "    float refractZone = smoothstep(-refractW, 0.0, d) * smoothstep(0.5, -0.5, d);\n" +
+            "    float refractCurve = pow(refractZone, 2.2);\n" +
+            "    float dirWeight = 0.25 + 0.75 * (clamp(ndl, 0.0, 1.0) * 0.85 + clamp(-ndl, 0.0, 1.0) * 0.40);\n" +
+            "    float refractAlpha = refractCurve * dirWeight * mix(0.14, 0.18, darkMode);\n" +
             "\n" +
-            "    // 3. Notification-style directional corner rim (crisp at TL & BR corners, fades along middle)\n" +
-            "    float rimLine = smoothstep(-2.4, -0.35, d) * smoothstep(0.5, -0.35, d);\n" +
-            "    float cornerFocus = pow(abs(ndl), 2.8);\n" +
-            "    float tlBoost = smoothstep(0.1, 0.9, ndl) * 0.25;\n" +
-            "    float rimAlpha = rimLine * (0.04 + (cornerFocus + tlBoost) * mix(0.58, 0.68, darkMode));\n" +
+            "    // 3. Very faded corner-only refraction shimmer at outer edge\n" +
+            "    float rimLine = smoothstep(-2.0, -0.3, d) * smoothstep(0.5, -0.3, d);\n" +
+            "    float cornerFocus = pow(abs(ndl), 3.0);\n" +
+            "    float rimAlpha = rimLine * (0.015 + cornerFocus * mix(0.20, 0.26, darkMode));\n" +
             "\n" +
-            "    // Combine body + 3D bevel + corner rim\n" +
-            "    float bevelAlpha = bevelCurve * bevelBright * mix(0.26, 0.34, darkMode);\n" +
-            "    half3 bevelRgb = half3(1.0, 1.0, 1.0) * half(bevelAlpha + rimAlpha);\n" +
-            "    half3 darkRgb = bodyTint * half(bodyAlpha) + half3(0.0, 0.0, 0.0) * half(dipDark);\n" +
-            "\n" +
-            "    float totalAlpha = clamp(bodyAlpha + dipDark + bevelAlpha + rimAlpha, 0.0, 0.78);\n" +
-            "    half3 finalRgb = clamp(darkRgb + bevelRgb, half3(0.0), half3(1.0));\n" +
+            "    float totalAlpha = clamp(bodyAlpha + refractAlpha + rimAlpha, 0.0, 0.42);\n" +
+            "    half3 finalRgb = clamp(bodyTint * half(bodyAlpha) + half3(1.0, 1.0, 1.0) * half(refractAlpha + rimAlpha), half3(0.0), half3(1.0));\n" +
             "    return half4(finalRgb, half(totalAlpha));\n" +
             "}\n";
 
@@ -107,9 +100,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static RuntimeShader sShader;
     private static RenderEffect sUnmultEffect;
+    private static RenderEffect sLightBgVibrancyEffect;
     private static Field sShadowPaintField;
     private static Field sStrokePaintField;
     private static Field sExpandedContentField;
+    private static Field sCollapsedContentField;
     private static Field sSmallEffectLightField;
     private static Field sExpandedRadiusField;
 
@@ -118,6 +113,9 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final Set<View> sUnmultApplied =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Map<View, Boolean> sVibrancyState =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
     private static int sLastStrippedChildHash = 0;
     private static long sLastStripTimeMs = 0L;
 
@@ -148,6 +146,45 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             }
         }
         return sUnmultEffect;
+    }
+
+    private static RenderEffect getLightBgVibrancyEffect() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null;
+        if (sLightBgVibrancyEffect == null) {
+            ColorMatrix sat = new ColorMatrix();
+            sat.setSaturation(1.28f);
+            float c = 1.12f;
+            float t = (-0.5f * c + 0.5f) * 255f;
+            ColorMatrix contrast = new ColorMatrix(new float[]{
+                    c, 0, 0, 0, t,
+                    0, c, 0, 0, t,
+                    0, 0, c, 0, t,
+                    0, 0, 0, 1, 0
+            });
+            sat.postConcat(contrast);
+            sLightBgVibrancyEffect = RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(sat));
+        }
+        return sLightBgVibrancyEffect;
+    }
+
+    private static void updateContentVibrancy(Object animator) {
+        if (animator == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        boolean needBoost = (sDarkBgFactor < 0.5f);
+        applyVibrancyToField(animator, sExpandedContentField, needBoost);
+        applyVibrancyToField(animator, sCollapsedContentField, needBoost);
+    }
+
+    private static void applyVibrancyToField(Object animator, Field field, boolean needBoost) {
+        if (field == null) return;
+        try {
+            Object obj = field.get(animator);
+            if (!(obj instanceof View)) return;
+            View v = (View) obj;
+            Boolean prev = sVibrancyState.get(v);
+            if (prev != null && prev == needBoost) return;
+            sVibrancyState.put(v, needBoost);
+            v.setRenderEffect(needBoost ? getLightBgVibrancyEffect() : null);
+        } catch (Throwable ignored) {}
     }
 
     private static void applyUnmultOnce(Object animator) {
@@ -406,11 +443,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": 3D curved bevel + notification corner rim in " + lpparam.processName);
+        XposedBridge.log(TAG + ": seamless refraction + light-bg vibrancy in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
-        // 1. Crystal-clear backdrop blur (0.09f) with ZERO black mask
+        // 1. Balanced smooth backdrop blur (0.13f) with ZERO black mask
         try {
             XposedBridge.hookAllMethods(View.class, "setMaterialCustomized", new XC_MethodHook() {
                 @Override
@@ -418,7 +455,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     if (param.thisObject == null) return;
                     if (!param.thisObject.getClass().getName().contains("DynamicCapsuleContainer")) return;
                     if (param.args.length >= 4) {
-                        if (param.args[0] instanceof Float) param.args[0] = 0.09f;
+                        if (param.args[0] instanceof Float) param.args[0] = 0.13f;
                         if (param.args[3] instanceof Float) param.args[3] = 0.0f;
                     }
                     if (param.args.length >= 7 && param.args[6] instanceof Float) {
@@ -428,12 +465,13 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon: suppress uniform mStrokePaint, feed exact radius + light/dark vibrancy
+        // 2. ContainerAnimatorCommon: suppress uniform mStrokePaint, adaptive vibrancy on light bg
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
             sStrokePaintField = findFieldUp(animCls, "mStrokePaint");
             sExpandedContentField = findFieldUp(animCls, "mCapContentExpanded");
+            sCollapsedContentField = findFieldUp(animCls, "mCapContentCollapsed");
             sSmallEffectLightField = findFieldUp(animCls, "smallEffectLightView");
             sExpandedRadiusField = findFieldUp(animCls, "mExpandedRadius");
 
@@ -443,6 +481,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     if (param.args.length > 0 && param.args[0] instanceof Boolean) {
                         boolean isDarkRegion = (Boolean) param.args[0];
                         sDarkBgFactor = isDarkRegion ? 1.0f : 0.0f;
+                        updateContentVibrancy(param.thisObject);
                     }
                 }
             });
@@ -473,6 +512,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     updateCurrentRadius(param.thisObject);
                     applyUnmultOnce(param.thisObject);
                     maybeStripExpandedBg(param.thisObject);
+                    updateContentVibrancy(param.thisObject);
 
                     if (sShadowPaintField != null && param.thisObject != null) {
                         try {
@@ -480,7 +520,6 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                             if (sp instanceof Paint) sCurrentShadowPaint.set((Paint) sp);
                         } catch (Throwable ignored) {}
                     }
-                    // Suppress uniform stock rim so only our notification-style corner rim shows
                     if (sStrokePaintField != null && param.thisObject != null) {
                         try {
                             Object st = sStrokePaintField.get(param.thisObject);
