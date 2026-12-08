@@ -9,3 +9,13 @@
 # Protect DynamicIslandGlassHook from R8/ProGuard shrinking & obfuscation
 -keep class com.lyfofashu05.originflagship.DynamicIslandGlassHook { *; }
 -keepclassmembers class com.lyfofashu05.originflagship.DynamicIslandGlassHook { *; }
+
+# Keep Xposed entry points from R8 shrinking/obfuscation
+-keep class com.lyfofashu05.originflagship.LockscreenShortcutCircleHook {
+    public <init>();
+    public void handleLoadPackage(de.robv.android.xposed.callbacks.XC_LoadPackage$LoadPackageParam);
+}
+-keepclassmembers class * implements de.robv.android.xposed.IXposedHookLoadPackage {
+    public <init>();
+    public void handleLoadPackage(de.robv.android.xposed.callbacks.XC_LoadPackage$LoadPackageParam);
+}
