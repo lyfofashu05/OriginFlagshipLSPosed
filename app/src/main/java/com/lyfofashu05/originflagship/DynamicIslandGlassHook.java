@@ -31,7 +31,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Same clean look + boosted grazing-angle lens caustic & chromatic prism at the curved edge (zero shading)
+    // Pure neutral crystal lens caustic (zero pink/red color tint) + 2-diagonal-corner shimmer
     private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -62,14 +62,14 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float darkMode = clamp(uDarkBg, 0.0, 1.0);\n" +
             "    float lightMode = 1.0 - darkMode;\n" +
             "\n" +
-            "    // Minimal noticeable smoke ONLY on light bg (unchanged)\n" +
+            "    // Minimal noticeable smoke ONLY on light bg\n" +
             "    float smokeAlpha = lightMode * 0.05 * inside;\n" +
             "    half3 smokeRgb = half3(0.08, 0.09, 0.11) * half(smokeAlpha);\n" +
             "\n" +
             "    // Smooth diagonal-only mask (TL & BR corners -> fades cleanly to 0.0 along straight edges)\n" +
             "    float diagCorner = pow(clamp(max(n2.x * n2.y, 0.0) * 2.0, 0.0, 1.0), 2.4);\n" +
             "\n" +
-            "    // 1. Directional curved bevel + boosted optical lens caustic near the outer lip (ZERO shading)\n" +
+            "    // 1. Directional curved bevel + pure neutral crystal lens caustic (ZERO pink/red tint)\n" +
             "    float bevelW = min(26.0, r * 0.78);\n" +
             "    float edgeT = clamp(1.0 + d / bevelW, 0.0, 1.0);\n" +
             "    float smoothBevel = pow(edgeT, 2.5) * inside;\n" +
@@ -80,12 +80,10 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float dirFade = pow(max(clamp(ndl, 0.0, 1.0), clamp(-ndl, 0.0, 1.0) * 0.72), 2.1);\n" +
             "    float bevelAlpha = (smoothBevel * 0.85 + lensCaustic * 0.65) * dirFade * mix(0.20, 0.27, darkMode);\n" +
             "\n" +
-            "    // Boosted chromatic prism dispersion along the curved lens lip\n" +
-            "    float prism = (smoothBevel * 0.55 + lensCaustic * 0.95) * dirFade * mix(0.75, 0.90, darkMode);\n" +
-            "    float shift = clamp(n2.x * 0.80 + n2.y * 0.50, -1.0, 1.0);\n" +
-            "    // Pure neutral crystal lens caustic (zero red/pink color tint)\n" +\n            "    half3 refractRgb = half3(1.0, 1.0, 1.0);\n" +
+            "    // Pure neutral crystal lens caustic\n" +
+            "    half3 refractRgb = half3(1.0, 1.0, 1.0);\n" +
             "\n" +
-            "    // 2. Softly feathered 2-corner shimmer (unchanged)\n" +
+            "    // 2. Softly feathered 2-corner shimmer\n" +
             "    float softRim = pow(smoothstep(-4.5, -0.2, d), 1.8) * inside;\n" +
             "    float rimAlpha = softRim * diagCorner * mix(0.24, 0.30, darkMode);\n" +
             "\n" +
@@ -439,7 +437,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": boosted edge lens caustic & prism (no shade) in " + lpparam.processName);
+        XposedBridge.log(TAG + ": pure crystal lens caustic (zero pink tint) in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
