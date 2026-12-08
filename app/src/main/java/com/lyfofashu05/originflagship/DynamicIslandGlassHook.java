@@ -46,17 +46,28 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     // Luma-key AGSL shader for smallEffectLightView: strips opaque black center, keeps yellow/colored rim
     private static final String AGSL_KEY_OUT_BLACK =
-            "uniform shader uContent;\n" +
-            "\n" +
-            "half4 main(float2 fragCoord) {\n" +
-            "    half4 c = uContent.eval(fragCoord);\n" +
-            "    half lum = max(c.r, max(c.g, c.b));\n" +
-            "    // 1:1 mask where the edge glow sits, replacing muddy dark pixels with clean faded yellow\n" +
-            "    half glowMask = smoothstep(half(0.05), half(0.32), lum) * c.a;\n" +
-            "    half outAlpha = clamp(glowMask * half(0.52), half(0.0), half(0.52));\n" +
-            "    half3 yellow = half3(1.0, 0.72, 0.14);\n" +
-            "    return half4(yellow * outAlpha, outAlpha);\n" +
-            "}\n";
+            "uniform shader uContent;
+" +
+            "
+" +
+            "half4 main(float2 fragCoord) {
+" +
+            "    half4 c = uContent.eval(fragCoord);
+" +
+            "    half lum = max(c.r, max(c.g, c.b));
+" +
+            "    // Strip inner bleed completely; keep only a very subtle faded yellow on the dynamic rim
+" +
+            "    half rimMask = smoothstep(half(0.18), half(0.55), lum) * c.a;
+" +
+            "    half outAlpha = clamp(rimMask * half(0.24), half(0.0), half(0.24));
+" +
+            "    half3 yellow = half3(1.0, 0.78, 0.22);
+" +
+            "    return half4(yellow * outAlpha, outAlpha);
+" +
+            "}
+";
 
     private static RuntimeShader sShader;
     private static RenderEffect sKeyOutBlackEffect;
