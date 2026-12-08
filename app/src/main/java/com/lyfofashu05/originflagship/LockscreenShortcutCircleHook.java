@@ -1,6 +1,8 @@
 package com.lyfofashu05.originflagship;
 
+import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.drawable.ColorDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -33,6 +35,8 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Set<View> FRAME_VIEWS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Map<View, View> FRAME_TO_SHORTCUT =
+            Collections.synchronizedMap(new WeakHashMap<>());
 
     private static final class CapturedCall {
         final Object receiver;
@@ -59,17 +63,13 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         return Math.round(dp * v.getResources().getDisplayMetrics().density);
     }
 
-    private static final ViewOutlineProvider CIRCLE_42DP_OUTLINE = new ViewOutlineProvider() {
+    private static final ViewOutlineProvider FULL_OVAL_OUTLINE = new ViewOutlineProvider() {
         @Override
         public void getOutline(View view, Outline outline) {
             int w = view.getWidth();
             int h = view.getHeight();
             if (w <= 0 || h <= 0) return;
-            int targetPx = dpToPx(view, CIRCLE_DP);
-            int size = Math.min(Math.min(w, h), targetPx);
-            int left = (w - size) / 2;
-            int top = (h - size) / 2;
-            outline.setOval(left, top, left + size, top + size);
+            outline.setOval(0, 0, w, h);
         }
     };
 
@@ -86,23 +86,38 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private static void applyNativeCornerRadius(View v) {
-        if (v == null || sDelegatorCls == null) return;
-        float radiusPx = dpToPx(v, CIRCLE_DP) * 0.5f;
-        try {
-            for (Method m : sDelegatorCls.getDeclaredMethods()) {
-                if (!"setMaterialCornerRadius".equals(m.getName())) continue;
-                Class<?>[] pts = m.getParameterTypes();
-                if (pts.length == 2 && View.class.isAssignableFrom(pts[0]) && pts[1] == float.class) {
-                    m.setAccessible(true);
-                    m.invoke(sDelegatorInstance, v, radiusPx);
-                    return;
+    private static void enableNativeClipAndRadius(View v) {
+        if (v == null) return;
+        float radiusPx = Math.min(v.getWidth(), v.getHeight()) * 0.5f;
+        if (radiusPx <= 0f) radiusPx = dpToPx(v, CIRCLE_DP) * 0.5f;
+
+        // 1. VivoMaterialBlurDelegator.setMaterialCornerRadius
+        if (sDelegatorCls != null) {
+            try {
+                for (Method m : sDelegatorCls.getDeclaredMethods()) {
+                    if (!"setMaterialCornerRadius".equals(m.getName())) continue;
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length == 2 && View.class.isAssignableFrom(pts[0]) && pts[1] == float.class) {
+                        m.setAccessible(true);
+                        m.invoke(sDelegatorInstance, v, radiusPx);
+                        break;
+                    }
                 }
-            }
+            } catch (Throwable ignored) {}
+        }
+
+        // 2. Enable mWindowBlurClipToOutline on View so VivoBlurRender clips blur to the 42dp oval!
+        try {
+            Method m = View.class.getMethod("setWindowBlurAutoClipToOutline", boolean.class);
+            m.invoke(v, true);
+        } catch (Throwable ignored) {}
+        try {
+            Method m = View.class.getMethod("setBlurCornerRadius", float.class);
+            m.invoke(v, radiusPx);
         } catch (Throwable ignored) {}
     }
 
-    private static void prepareFrameView(View frame, View shortcut) {
+    private static void alignAndPrepareFrame(View frame, View shortcut) {
         if (frame == null) return;
 
         int targetVis = (shortcut != null) ? shortcut.getVisibility() : View.VISIBLE;
@@ -110,21 +125,40 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             frame.setVisibility(targetVis);
         }
 
-        // Ensure frame is at least 42dp x 42dp if XML collapsed it to 0x0
-        int minPx = dpToPx(frame, CIRCLE_DP);
+        // Force View into RenderNode draw list! Empty android.view.View with null background skips draw!
+        frame.setWillNotDraw(false);
+        if (!(frame.getBackground() instanceof ColorDrawable)) {
+            frame.setBackground(new ColorDrawable(Color.TRANSPARENT));
+        }
+
+        // Exact 42dp x 42dp dimensions
+        int targetPx = dpToPx(frame, CIRCLE_DP);
         ViewGroup.LayoutParams lp = frame.getLayoutParams();
-        if (lp != null && (lp.width == 0 || lp.height == 0 || (lp.width > 0 && lp.width < minPx) || (lp.height > 0 && lp.height < minPx))) {
-            lp.width = minPx;
-            lp.height = minPx;
+        if (lp != null && (lp.width != targetPx || lp.height != targetPx)) {
+            lp.width = targetPx;
+            lp.height = targetPx;
             frame.setLayoutParams(lp);
         }
 
-        // Clear any transparent/black stock drawable on frame so native material blur renders cleanly
-        if (frame.getBackground() != null) {
-            frame.setBackground(null);
+        // Align center of frameLeft/frameRight directly onto center of leftShortcut/rightShortcut
+        if (shortcut != null && shortcut.getWidth() > 0 && shortcut.getHeight() > 0
+                && frame.getWidth() > 0 && frame.getHeight() > 0) {
+            float scCenterX = shortcut.getLeft() + shortcut.getWidth() * 0.5f;
+            float scCenterY = shortcut.getTop() + shortcut.getHeight() * 0.5f;
+            float frCenterX = frame.getLeft() + frame.getWidth() * 0.5f;
+            float frCenterY = frame.getTop() + frame.getHeight() * 0.5f;
+
+            frame.setTranslationX(scCenterX - frCenterX);
+            frame.setTranslationY(scCenterY - frCenterY);
+
+            // Keep blur frame strictly behind the shortcut icon
+            if (frame.getZ() >= shortcut.getZ()) {
+                frame.setZ(shortcut.getZ() - 1f);
+            }
+            frame.setAlpha(shortcut.getAlpha());
         }
 
-        frame.setOutlineProvider(CIRCLE_42DP_OUTLINE);
+        frame.setOutlineProvider(FULL_OVAL_OUTLINE);
         frame.setClipToOutline(true);
         if (frame.getWidth() > 0 && frame.getHeight() > 0) {
             frame.invalidateOutline();
@@ -142,7 +176,8 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             cloned[call.viewArgIdx] = frame;
             call.method.setAccessible(true);
             call.method.invoke(call.receiver, cloned);
-            applyNativeCornerRadius(frame);
+            enableNativeClipAndRadius(frame);
+            frame.invalidate();
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": replay " + call.method.getName() + " err: " + t);
         } finally {
@@ -150,40 +185,47 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void replayAllOnFrame(View frame, String trigger) {
+    private static void replayAllOnFrame(View frame) {
         if (frame == null) return;
+        if (frame.getVisibility() != View.VISIBLE || frame.getWidth() <= 0 || frame.getHeight() <= 0) return;
         List<CapturedCall> calls;
         synchronized (LATEST_WIDGET_CALLS) {
             calls = new ArrayList<>(LATEST_WIDGET_CALLS.values());
         }
-        XposedBridge.log(TAG + ": replayAll(" + trigger + ") frame=" + frame.getWidth() + "x" + frame.getHeight()
-                + " vis=" + frame.getVisibility() + " alpha=" + frame.getAlpha() + " calls=" + calls.size());
-        if (frame.getVisibility() != View.VISIBLE || frame.getWidth() <= 0 || frame.getHeight() <= 0) return;
         for (CapturedCall c : calls) {
             replayCallOnFrame(c, frame);
         }
+        enableNativeClipAndRadius(frame);
+        frame.invalidate();
     }
 
-    private static void registerAndSyncFrame(final View frame, View shortcut, final String label) {
+    private static void registerAndSyncFrame(final View frame, final View shortcut, final String label) {
         if (frame == null) return;
+        if (shortcut != null) {
+            FRAME_TO_SHORTCUT.put(frame, shortcut);
+        }
         boolean added = FRAME_VIEWS.add(frame);
         if (added) {
-            frame.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            View.OnLayoutChangeListener listener = new View.OnLayoutChangeListener() {
                 @Override
                 public void onLayoutChange(View v, int l, int t, int r, int b,
                                            int ol, int ot, int or, int ob) {
-                    if ((r - l) > 0 && (b - t) > 0 && v.getVisibility() == View.VISIBLE) {
-                        v.setOutlineProvider(CIRCLE_42DP_OUTLINE);
-                        v.setClipToOutline(true);
-                        v.invalidateOutline();
-                        replayAllOnFrame(v, label + ".onLayoutChange");
+                    View sc = FRAME_TO_SHORTCUT.get(frame);
+                    alignAndPrepareFrame(frame, sc);
+                    if (frame.getWidth() > 0 && frame.getHeight() > 0 && frame.getVisibility() == View.VISIBLE) {
+                        replayAllOnFrame(frame);
                     }
                 }
-            });
+            };
+            frame.addOnLayoutChangeListener(listener);
+            if (shortcut != null) {
+                shortcut.addOnLayoutChangeListener(listener);
+            }
+            XposedBridge.log(TAG + ": hooked & enabled draw on " + label);
         }
-        prepareFrameView(frame, shortcut);
+        alignAndPrepareFrame(frame, shortcut);
         if (added) {
-            replayAllOnFrame(frame, label + ".init");
+            replayAllOnFrame(frame);
         }
     }
 
@@ -261,20 +303,16 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
                             key = mName + "_" + param.args[1] + "_" + param.args[2];
                         }
 
-                        boolean firstCapture = !LATEST_WIDGET_CALLS.containsKey(key);
                         CapturedCall call = new CapturedCall(
                                 param.thisObject, (Method) mem, param.args.clone(), viewIdx);
                         LATEST_WIDGET_CALLS.put(key, call);
-                        if (firstCapture) {
-                            XposedBridge.log(TAG + ": captured widget delegator call " + key
-                                    + " from " + srcView.getClass().getSimpleName());
-                        }
 
                         List<View> targets;
                         synchronized (FRAME_VIEWS) {
                             targets = new ArrayList<>(FRAME_VIEWS);
                         }
                         for (View frame : targets) {
+                            alignAndPrepareFrame(frame, FRAME_TO_SHORTCUT.get(frame));
                             replayCallOnFrame(call, frame);
                         }
                     }
