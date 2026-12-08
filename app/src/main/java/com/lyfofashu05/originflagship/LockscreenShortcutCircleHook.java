@@ -47,7 +47,7 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         }
     }
 
-    // Preserves exact call order: setMaterial -> updateWidgetBlurCustomized -> setLiquidGlassEffect -> rimLight
+    // Preserves both setMaterial calls + updateWidgetBlurCustomized + rim light in order
     private static final Map<String, CapturedCall> LATEST_WIDGET_CALLS =
             Collections.synchronizedMap(new LinkedHashMap<>());
 
@@ -59,7 +59,6 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         return Math.round(dp * v.getResources().getDisplayMetrics().density);
     }
 
-    // Exact 42dp centered circular outline without touching LayoutParams or alignment
     private static final ViewOutlineProvider CIRCLE_42DP_OUTLINE = new ViewOutlineProvider() {
         @Override
         public void getOutline(View view, Outline outline) {
@@ -103,19 +102,35 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {}
     }
 
-    private static void prepareFrameView(View v) {
-        if (v == null) return;
-        if (v.getBackground() != null) {
-            v.setBackground(null);
+    private static void prepareFrameView(View frame, View shortcut) {
+        if (frame == null) return;
+
+        // Global/Overseas ROMs force frameLeft/frameRight to View.GONE; keep VISIBLE when shortcut is visible
+        int targetVis = (shortcut != null) ? shortcut.getVisibility() : View.VISIBLE;
+        if (frame.getVisibility() != targetVis) {
+            frame.setVisibility(targetVis);
         }
-        v.setOutlineProvider(CIRCLE_42DP_OUTLINE);
-        v.setClipToOutline(true);
-        v.invalidateOutline();
+        if (shortcut != null && frame.getAlpha() != shortcut.getAlpha()) {
+            frame.setAlpha(shortcut.getAlpha());
+        }
+
+        // Remove stock opaque/tint drawable so pure native blur + vibrancy renders
+        if (frame.getBackground() != null) {
+            frame.setBackground(null);
+        }
+
+        frame.setOutlineProvider(CIRCLE_42DP_OUTLINE);
+        frame.setClipToOutline(true);
+        if (frame.getWidth() > 0 && frame.getHeight() > 0) {
+            frame.invalidateOutline();
+        }
     }
 
     private static void replayCallOnFrame(CapturedCall call, View frame) {
         if (call == null || frame == null) return;
+        if (frame.getVisibility() != View.VISIBLE || frame.getWidth() <= 0 || frame.getHeight() <= 0) return;
         if (Boolean.TRUE.equals(sReplaying.get())) return;
+
         sReplaying.set(true);
         try {
             Object[] cloned = call.args.clone();
@@ -132,7 +147,7 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
 
     private static void replayAllOnFrame(View frame) {
         if (frame == null) return;
-        prepareFrameView(frame);
+        if (frame.getVisibility() != View.VISIBLE || frame.getWidth() <= 0 || frame.getHeight() <= 0) return;
         List<CapturedCall> calls;
         synchronized (LATEST_WIDGET_CALLS) {
             calls = new ArrayList<>(LATEST_WIDGET_CALLS.values());
@@ -142,25 +157,51 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void captureFramesFromQuickToolView(Object qtv) {
-        if (qtv == null) return;
-        String[] fields = {"frameLeft", "frameRight"};
-        for (String fn : fields) {
-            try {
-                Field f = findFieldUp(qtv.getClass(), fn);
-                if (f != null) {
-                    Object obj = f.get(qtv);
-                    if (obj instanceof View) {
-                        View frame = (View) obj;
-                        boolean added = FRAME_VIEWS.add(frame);
-                        if (added) {
-                            XposedBridge.log(TAG + ": hooked native " + fn + " (" + frame.getClass().getSimpleName() + ")");
-                        }
-                        replayAllOnFrame(frame);
+    private static void registerAndSyncFrame(final View frame, View shortcut, String label) {
+        if (frame == null) return;
+        boolean added = FRAME_VIEWS.add(frame);
+        if (added) {
+            frame.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override
+                public void onLayoutChange(View v, int l, int t, int r, int b,
+                                           int ol, int ot, int or, int ob) {
+                    if ((r - l) > 0 && (b - t) > 0 && v.getVisibility() == View.VISIBLE) {
+                        v.setOutlineProvider(CIRCLE_42DP_OUTLINE);
+                        v.setClipToOutline(true);
+                        v.invalidateOutline();
+                        replayAllOnFrame(v);
                     }
                 }
-            } catch (Throwable ignored) {}
+            });
+            XposedBridge.log(TAG + ": hooked " + label + " (initial vis=" + frame.getVisibility() + ")");
         }
+        prepareFrameView(frame, shortcut);
+        replayAllOnFrame(frame);
+    }
+
+    private static void syncQuickToolFrames(Object qtv) {
+        if (qtv == null) return;
+        Class<?> cls = qtv.getClass();
+        View frameLeft = null, frameRight = null, leftShortcut = null, rightShortcut = null;
+        try {
+            Field f = findFieldUp(cls, "frameLeft");
+            if (f != null && f.get(qtv) instanceof View) frameLeft = (View) f.get(qtv);
+        } catch (Throwable ignored) {}
+        try {
+            Field f = findFieldUp(cls, "frameRight");
+            if (f != null && f.get(qtv) instanceof View) frameRight = (View) f.get(qtv);
+        } catch (Throwable ignored) {}
+        try {
+            Field f = findFieldUp(cls, "leftShortcut");
+            if (f != null && f.get(qtv) instanceof View) leftShortcut = (View) f.get(qtv);
+        } catch (Throwable ignored) {}
+        try {
+            Field f = findFieldUp(cls, "rightShortcut");
+            if (f != null && f.get(qtv) instanceof View) rightShortcut = (View) f.get(qtv);
+        } catch (Throwable ignored) {}
+
+        registerAndSyncFrame(frameLeft, leftShortcut, "frameLeft");
+        registerAndSyncFrame(frameRight, rightShortcut, "frameRight");
     }
 
     private static void hookDelegator(ClassLoader cl, String tag) {
@@ -207,16 +248,21 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
                         Member mem = param.method;
                         if (!(mem instanceof Method)) return;
 
+                        // Keep both setMaterial(v, a, b) invocations distinct
+                        String key = mName;
+                        if ("setMaterial".equals(mName) && param.args.length >= 3) {
+                            key = mName + "_" + param.args[1] + "_" + param.args[2];
+                        }
+
                         CapturedCall call = new CapturedCall(
                                 param.thisObject, (Method) mem, param.args.clone(), viewIdx);
-                        LATEST_WIDGET_CALLS.put(mName, call);
+                        LATEST_WIDGET_CALLS.put(key, call);
 
                         List<View> targets;
                         synchronized (FRAME_VIEWS) {
                             targets = new ArrayList<>(FRAME_VIEWS);
                         }
                         for (View frame : targets) {
-                            prepareFrameView(frame);
                             replayCallOnFrame(call, frame);
                         }
                     }
@@ -238,6 +284,8 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
                     "updateShortcutBackground",
                     "updateLeftToolView",
                     "updateRightToolView",
+                    "updateLeftQuickToolVisible",
+                    "updateQuickToolViewAnim",
                     "onVisibilityAggregated"
             };
             for (final String m : methods) {
@@ -245,7 +293,7 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
                     XposedBridge.hookAllMethods(qtvCls, m, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            captureFramesFromQuickToolView(param.thisObject);
+                            syncQuickToolFrames(param.thisObject);
                         }
                     });
                 } catch (Throwable ignored) {}
