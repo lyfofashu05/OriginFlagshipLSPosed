@@ -19,6 +19,8 @@ import java.util.Collections;
 import java.util.Set;
 import java.util.WeakHashMap;
 
+import dalvik.system.DexClassLoader;
+import dalvik.system.PathClassLoader;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -42,7 +44,7 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             "\n" +
             "    float2 n = p / max(dist, 0.001);\n" +
             "\n" +
-            "    // Subtle dark-glass fill so icon pops on both light and dark wallpapers\n" +
+            "    // Subtle dark-glass fill so icon pops cleanly\n" +
             "    float fillAlpha = 0.24 * inside;\n" +
             "    half3 fillRgb = half3(0.06, 0.07, 0.10) * half(fillAlpha);\n" +
             "\n" +
@@ -64,7 +66,9 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             "    return half4(finalRgb, half(totalAlpha));\n" +
             "}\n";
 
-    private static final Set<View> sStyledViews =
+    private static final Set<ClassLoader> PATCHED_CLS =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Set<View> STYLED_VIEWS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     private static final ViewOutlineProvider CIRCLE_OUTLINE = new ViewOutlineProvider() {
@@ -168,7 +172,7 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             v.setBackground(new CircleGlassDrawable());
             v.setWillNotDraw(false);
         }
-        if (sStyledViews.add(v)) {
+        if (STYLED_VIEWS.add(v)) {
             v.setOutlineProvider(CIRCLE_OUTLINE);
             v.setClipToOutline(true);
             applyNativeBlurSafe(v);
@@ -207,17 +211,13 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         }
     }
 
-    @Override
-    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
+    private static void patchPluginClassLoader(ClassLoader cl, String tag) {
+        if (cl == null || !PATCHED_CLS.add(cl)) return;
 
-        ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": loaded in " + lpparam.processName);
-
-        try {
-            Class<?> qtvCls = XposedHelpers.findClass(
-                    "com.vivo.systemuiplugin.keyguard.tools.QuickToolView", cl);
-
+        Class<?> qtvCls = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.keyguard.tools.QuickToolView", cl);
+        if (qtvCls != null) {
+            XposedBridge.log(TAG + ": found QuickToolView in " + tag);
             String[] methods = {
                     "onFinishInflate",
                     "onLayout",
@@ -237,23 +237,52 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
                     });
                 } catch (Throwable ignored) {}
             }
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": QuickToolView hook err: " + t);
         }
 
-        try {
-            Class<?> iconCls = XposedHelpers.findClass(
-                    "com.vivo.systemuiplugin.keyguard.util.ShortcutIcon", cl);
-            XposedBridge.hookAllMethods(iconCls, "onLayout", new XC_MethodHook() {
+        Class<?> iconCls = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.keyguard.util.ShortcutIcon", cl);
+        if (iconCls != null) {
+            XposedBridge.log(TAG + ": found ShortcutIcon in " + tag);
+            try {
+                XposedBridge.hookAllMethods(iconCls, "onLayout", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof View) {
+                            applyCircleBg((View) param.thisObject, "ShortcutIcon.onLayout");
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    @Override
+    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+        if (lpparam == null) return;
+        String pkg = lpparam.packageName;
+        if (!"com.android.systemui".equals(pkg) && !"com.vivo.systemuiplugin".equals(pkg)) return;
+
+        XposedBridge.log(TAG + ": init in " + pkg + " (" + lpparam.processName + ")");
+
+        // Try current ClassLoader immediately
+        patchPluginClassLoader(lpparam.classLoader, pkg);
+
+        // In com.android.systemui, SystemUIPlugin.apk is loaded dynamically via PathClassLoader/DexClassLoader
+        if ("com.android.systemui".equals(pkg)) {
+            XC_MethodHook clHook = new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.thisObject instanceof View) {
-                        applyCircleBg((View) param.thisObject, "ShortcutIcon.onLayout");
+                    if (param.thisObject instanceof ClassLoader) {
+                        patchPluginClassLoader((ClassLoader) param.thisObject, "dynamicCL");
                     }
                 }
-            });
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": ShortcutIcon hook err: " + t);
+            };
+            try {
+                XposedBridge.hookAllConstructors(PathClassLoader.class, clHook);
+            } catch (Throwable ignored) {}
+            try {
+                XposedBridge.hookAllConstructors(DexClassLoader.class, clHook);
+            } catch (Throwable ignored) {}
         }
     }
 }
