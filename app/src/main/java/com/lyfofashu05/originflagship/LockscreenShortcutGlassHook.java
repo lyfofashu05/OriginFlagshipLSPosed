@@ -3,6 +3,7 @@ package com.lyfofashu05.originflagship;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
@@ -34,30 +35,48 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginLsShortcutGlass";
-    private static final float CIRCLE_DP = 42f;
-    private static final float BLUR_RADIUS_PX = 28f;
+    private static final float CIRCLE_DP = 48f;
+    private static final float BLUR_RADIUS_PX = 42f;
 
-    // AGSL refraction + frosted glass + soft rim (non-thick)
-    private static final String AGSL_GLASS_SHADER =
+    // Max bevel + lens refraction + magnification illusion, zero milky wash,
+    // rim concentrated on top-left (faded shimmer) and bottom-right, subtle bg-matched tint
+    private static final String AGSL_LIQUID_GLASS_MAX =
             "uniform vec2 uSize;\n" +
-            "uniform vec4 uGlassTint;\n" +
-            "uniform vec4 uRimColor;\n" +
+            "uniform vec4 uBgTint;\n" +
+            "uniform vec4 uTopLeftRim;\n" +
+            "uniform vec4 uBotRightRim;\n" +
             "half4 main(vec2 fragCoord) {\n" +
             "    vec2 center = uSize * 0.5;\n" +
             "    float radius = min(uSize.x, uSize.y) * 0.5;\n" +
             "    vec2 p = (fragCoord - center) / max(radius, 1.0);\n" +
             "    float dist = length(p);\n" +
-            "    float aa = 1.0 - smoothstep(0.96, 1.0, dist);\n" +
+            "    float aa = 1.0 - smoothstep(0.965, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    float rimBand = exp(-pow((dist - 0.94) / 0.032, 2.0));\n" +
-            "    float topLight = clamp(dot(dir, normalize(vec2(-0.4, -0.91))), 0.0, 1.0);\n" +
-            "    float lensLift = (1.0 - smoothstep(0.0, 0.95, dist)) * 0.08;\n" +
-            "    vec4 col = uGlassTint + vec4(vec3(lensLift), lensLift * 0.5);\n" +
-            "    float rim = rimBand * (0.20 + 0.55 * pow(topLight, 2.0));\n" +
-            "    vec4 outCol = mix(col, uRimColor, clamp(rim, 0.0, 0.75));\n" +
-            "    outCol.a *= aa;\n" +
-            "    return half4(outCol.rgb * outCol.a, outCol.a);\n" +
+            "    // Convex lens & bevel curvature profile\n" +
+            "    float bevel = smoothstep(0.55, 0.99, dist);\n" +
+            "    float lensDome = pow(max(0.0, 1.0 - dist * dist), 1.6);\n" +
+            "    float refraction = clamp(pow(dist, 2.4) * 0.35 + bevel * 0.28, 0.0, 0.65);\n" +
+            "    // Subtle background-matched tint (no milky white fog)\n" +
+            "    vec3 refractedTint = uBgTint.rgb * (0.85 + 0.35 * lensDome) + vec3(refraction * 0.22);\n" +
+            "    float baseAlpha = clamp(uBgTint.a + bevel * 0.08, 0.0, 0.32);\n" +
+            "    vec4 col = vec4(refractedTint, baseAlpha);\n" +
+            "    // Rim only at top-left (soft faded shimmer) and bottom-right (island-like highlight)\n" +
+            "    float rimBand = exp(-pow((dist - 0.945) / 0.030, 2.0));\n" +
+            "    vec2 tlDir = normalize(vec2(-0.72, -0.69));\n" +
+            "    vec2 brDir = normalize(vec2(0.72, 0.69));\n" +
+            "    float tlMask = pow(max(0.0, dot(dir, tlDir)), 3.2);\n" +
+            "    float brMask = pow(max(0.0, dot(dir, brDir)), 2.6);\n" +
+            "    float shimmerWave = 0.72 + 0.28 * sin(atan(p.y, p.x) * 6.0 + dist * 9.0);\n" +
+            "    float tlWeight = rimBand * tlMask * shimmerWave * 0.58;\n" +
+            "    float brWeight = rimBand * brMask * 0.88;\n" +
+            "    col = mix(col, uTopLeftRim, clamp(tlWeight, 0.0, 0.72));\n" +
+            "    col = mix(col, uBotRightRim, clamp(brWeight, 0.0, 0.95));\n" +
+            "    // Inner bevel catchlight along top-left & bottom-right\n" +
+            "    float innerCatch = exp(-pow((dist - 0.84) / 0.055, 2.0)) * (tlMask * 0.14 + brMask * 0.22);\n" +
+            "    col.rgb += vec3(innerCatch);\n" +
+            "    col.a = clamp(col.a + innerCatch * 0.5, 0.0, 1.0) * aa;\n" +
+            "    return half4(col.rgb * col.a, col.a);\n" +
             "}\n";
 
     private static final Set<ClassLoader> PATCHED_CLS =
@@ -78,17 +97,17 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
     };
 
-    private static final class GlassSurfaceDrawable extends Drawable {
+    private static final class LiquidGlassDrawable extends Drawable {
         private final Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint frostPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fallbackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private RuntimeShader shader;
 
-        GlassSurfaceDrawable() {
-            frostPaint.setStyle(Paint.Style.FILL);
-            frostPaint.setColor(0x38DCE8F8);
+        LiquidGlassDrawable() {
+            fallbackPaint.setStyle(Paint.Style.FILL);
+            fallbackPaint.setColor(0x22164E78);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 try {
-                    shader = new RuntimeShader(AGSL_GLASS_SHADER);
+                    shader = new RuntimeShader(AGSL_LIQUID_GLASS_MAX);
                 } catch (Throwable t) {
                     XposedBridge.log(TAG + ": RuntimeShader init failed: " + t);
                     shader = null;
@@ -103,28 +122,31 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             float w = b.width();
             float h = b.height();
 
-            // Base frosted glass wash over the blurred backdrop
-            canvas.drawOval(0f, 0f, w, h, frostPaint);
-
             if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 shader.setFloatUniform("uSize", w, h);
-                shader.setFloatUniform("uGlassTint", 0.75f, 0.85f, 0.96f, 0.16f);
-                shader.setFloatUniform("uRimColor", 1.0f, 1.0f, 1.0f, 0.65f);
+                // Subtle cool-cyan/azure wallpaper-matched tint (low alpha, non-milky)
+                shader.setFloatUniform("uBgTint", 0.12f, 0.36f, 0.56f, 0.14f);
+                // Soft faded shimmer rim on top-left
+                shader.setFloatUniform("uTopLeftRim", 0.88f, 0.95f, 1.0f, 0.65f);
+                // Stronger island-like rim on bottom-right
+                shader.setFloatUniform("uBotRightRim", 0.92f, 0.97f, 1.0f, 0.92f);
                 shaderPaint.setShader(shader);
                 canvas.drawRect(0f, 0f, w, h, shaderPaint);
+            } else {
+                canvas.drawOval(0f, 0f, w, h, fallbackPaint);
             }
         }
 
         @Override
         public void setAlpha(int alpha) {
-            frostPaint.setAlpha(Math.max(0, Math.min(255, alpha)));
+            fallbackPaint.setAlpha(Math.max(0, Math.min(255, alpha)));
             invalidateSelf();
         }
 
         @Override
         public void setColorFilter(ColorFilter colorFilter) {
-            frostPaint.setColorFilter(colorFilter);
             shaderPaint.setColorFilter(colorFilter);
+            fallbackPaint.setColorFilter(colorFilter);
             invalidateSelf();
         }
 
@@ -153,7 +175,38 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private static void applyBlurAndGlassEffect(View backdrop) {
+    private static void centerIconInsideCircle(View shortcut, int diameter, float circleCenterX, float circleCenterY) {
+        if (!(shortcut instanceof ImageView)) return;
+        ImageView iv = (ImageView) shortcut;
+        Drawable d = iv.getDrawable();
+        if (d == null) return;
+
+        int dw = d.getIntrinsicWidth();
+        int dh = d.getIntrinsicHeight();
+        if (dw <= 0 || dh <= 0) {
+            dw = diameter / 2;
+            dh = diameter / 2;
+        }
+
+        // Fit icon cleanly inside the 48dp circle and center on (circleCenterX, circleCenterY)
+        float maxGlyph = diameter * 0.46f;
+        float scale = Math.min(maxGlyph / dw, maxGlyph / dh);
+        float scaledW = dw * scale;
+        float scaledH = dh * scale;
+
+        float localCenterX = circleCenterX - shortcut.getLeft();
+        float localCenterY = circleCenterY - shortcut.getTop();
+
+        iv.setScaleType(ImageView.ScaleType.MATRIX);
+        Matrix m = new Matrix();
+        m.setScale(scale, scale);
+        m.postTranslate(localCenterX - scaledW * 0.5f, localCenterY - scaledH * 0.5f);
+        iv.setImageMatrix(m);
+        iv.setPadding(0, 0, 0, 0);
+        iv.setCropToPadding(false);
+    }
+
+    private static void applyStrongBlur(View backdrop) {
         if (backdrop == null) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
@@ -177,7 +230,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
         if (backdrop == null || backdrop.getParent() != parent) {
             backdrop = new View(ctx) {
-                private final GlassSurfaceDrawable glassDrawable = new GlassSurfaceDrawable();
+                private final LiquidGlassDrawable glassDrawable = new LiquidGlassDrawable();
 
                 @Override
                 protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -200,7 +253,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             SHORTCUT_BACKDROPS.put(shortcut, backdrop);
         }
 
-        // Hide Vivo's stock frameLeft/frameRight views
+        // Keep stock frameLeft/frameRight hidden
         for (int i = 0; i < parent.getChildCount(); i++) {
             View c = parent.getChildAt(i);
             if (c != null && c != shortcut && c != backdrop && c.getId() != View.NO_ID && c.getResources() != null) {
@@ -233,24 +286,23 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             );
             backdrop.setTranslationX(0f);
             backdrop.setTranslationY(0f);
+
+            centerIconInsideCircle(shortcut, diameter, scCenterX, scCenterY);
         }
 
         backdrop.setVisibility(shortcut.getVisibility());
         backdrop.setAlpha(shortcut.getAlpha());
 
-        // Keep backdrop strictly behind shortcut icon
         float baseZ = shortcut.getElevation();
         backdrop.setTranslationZ(Math.max(0f, baseZ - 1f));
         shortcut.setTranslationZ(Math.max(2f, baseZ + 2f));
         shortcut.setClipToOutline(false);
         shortcut.setOutlineProvider(null);
-        if (shortcut instanceof ImageView) {
-            ((ImageView) shortcut).setCropToPadding(false);
-        }
 
-        applyBlurAndGlassEffect(backdrop);
+        applyStrongBlur(backdrop);
         backdrop.invalidateOutline();
         backdrop.invalidate();
+        shortcut.invalidate();
     }
 
     private static void registerShortcut(final View shortcut, String label) {
@@ -264,7 +316,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 }
             };
             shortcut.addOnLayoutChangeListener(l);
-            XposedBridge.log(TAG + ": registered real blur + AGSL glass on " + label);
+            XposedBridge.log(TAG + ": registered 48dp liquid glass on " + label);
         }
         syncBackdropToShortcut(shortcut);
     }
