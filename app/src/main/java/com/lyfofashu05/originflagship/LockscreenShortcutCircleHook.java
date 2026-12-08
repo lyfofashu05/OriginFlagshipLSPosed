@@ -3,6 +3,7 @@ package com.lyfofashu05.originflagship;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
@@ -10,8 +11,12 @@ import android.graphics.RuntimeShader;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 
-import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -23,7 +28,7 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginLsShortcutCircle";
 
-    // Circular liquid glass shader: subtle dark-glass body + soft 2-diagonal-corner (TL/BR) shimmer
+    // Crystal circular liquid glass rim on top of native backdrop blur
     private static final String AGSL_CIRCLE_GLASS =
             "uniform float2 uCenter;\n" +
             "uniform float uRadius;\n" +
@@ -37,8 +42,8 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             "\n" +
             "    float2 n = p / max(dist, 0.001);\n" +
             "\n" +
-            "    // Subtle translucent glass fill\n" +
-            "    float fillAlpha = 0.22 * inside;\n" +
+            "    // Minimal clear tint so native backdrop blur shines through\n" +
+            "    float fillAlpha = 0.06 * inside;\n" +
             "    half3 fillRgb = half3(0.08, 0.09, 0.12) * half(fillAlpha);\n" +
             "\n" +
             "    // Smooth directional bevel near outer edge\n" +
@@ -47,17 +52,33 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             "    float2 diagDir = normalize(float2(-0.72, -0.69));\n" +
             "    float ndl = dot(n, diagDir);\n" +
             "    float dirFade = pow(max(clamp(ndl, 0.0, 1.0), clamp(-ndl, 0.0, 1.0) * 0.72), 2.0);\n" +
-            "    float bevelAlpha = bevel * dirFade * 0.28;\n" +
+            "    float bevelAlpha = bevel * dirFade * 0.26;\n" +
             "\n" +
             "    // Softly feathered 2-diagonal-corner rim (TL & BR)\n" +
             "    float diagCorner = pow(clamp(max(n.x * n.y, 0.0) * 2.0, 0.0, 1.0), 2.2);\n" +
             "    float softRim = pow(smoothstep(-3.8, -0.2, d), 1.8) * inside;\n" +
-            "    float rimAlpha = softRim * (0.08 + diagCorner * 0.34);\n" +
+            "    float rimAlpha = softRim * (0.06 + diagCorner * 0.34);\n" +
             "\n" +
-            "    float totalAlpha = clamp(fillAlpha + bevelAlpha + rimAlpha, 0.0, 0.62);\n" +
+            "    float totalAlpha = clamp(fillAlpha + bevelAlpha + rimAlpha, 0.0, 0.56);\n" +
             "    half3 finalRgb = clamp(fillRgb + half3(1.0, 1.0, 1.0) * half(bevelAlpha + rimAlpha), half3(0.0), half3(1.0));\n" +
             "    return half4(finalRgb, half(totalAlpha));\n" +
             "}\n";
+
+    private static final Set<View> sBlurApplied =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+
+    private static final ViewOutlineProvider CIRCLE_OUTLINE = new ViewOutlineProvider() {
+        @Override
+        public void getOutline(View view, Outline outline) {
+            int w = view.getWidth();
+            int h = view.getHeight();
+            int size = Math.min(w, h);
+            if (size <= 0) return;
+            int left = (w - size) / 2;
+            int top = (h - size) / 2;
+            outline.setOval(left, top, left + size, top + size);
+        }
+    };
 
     private static final class CircleGlassDrawable extends Drawable {
         private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -73,7 +94,7 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             }
             if (mShader == null) {
                 mPaint.setStyle(Paint.Style.FILL);
-                mPaint.setColor(Color.argb(64, 20, 22, 28));
+                mPaint.setColor(Color.argb(32, 20, 22, 28));
                 mFallbackRim.setStyle(Paint.Style.STROKE);
                 mFallbackRim.setStrokeWidth(2.2f);
                 mFallbackRim.setColor(Color.argb(120, 255, 255, 255));
@@ -118,12 +139,63 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static void applyNativeBackdropBlur(View v) {
+        if (v == null || !sBlurApplied.add(v)) return;
+
+        // Clip view to exact circle so Vivo native blur is circular
+        v.setOutlineProvider(CIRCLE_OUTLINE);
+        v.setClipToOutline(true);
+
+        // Try Vivo native setBackdropBlur / setBlurRadius / setMaterialCustomized
+        try {
+            Method m = View.class.getMethod("setBackdropBlurRadius", int.class);
+            m.invoke(v, 45);
+            return;
+        } catch (Throwable ignored) {}
+
+        try {
+            Method m = View.class.getMethod("setBlurMode", int.class);
+            m.invoke(v, 2); // Vivo background blur mode
+        } catch (Throwable ignored) {}
+
+        try {
+            Method m = View.class.getMethod("setBlurRadius", float.class);
+            m.invoke(v, 45f);
+        } catch (Throwable ignored) {}
+
+        try {
+            Method m = View.class.getMethod("setBlurCornerRadius", float.class);
+            m.invoke(v, 999f);
+        } catch (Throwable ignored) {}
+
+        // Also try setMaterialCustomized if available on this OriginOS build
+        try {
+            for (Method m : View.class.getMethods()) {
+                if ("setMaterialCustomized".equals(m.getName())) {
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length >= 4 && pts[0] == float.class) {
+                        Object[] args = new Object[pts.length];
+                        for (int i = 0; i < pts.length; i++) {
+                            if (pts[i] == float.class) args[i] = (i == 0) ? 0.14f : 0.0f;
+                            else if (pts[i] == int.class) args[i] = 0;
+                            else if (pts[i] == boolean.class) args[i] = false;
+                            else args[i] = null;
+                        }
+                        m.invoke(v, args);
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private static void applyCircleBg(View v) {
         if (v == null) return;
         Drawable cur = v.getBackground();
         if (!(cur instanceof CircleGlassDrawable)) {
             v.setBackground(new CircleGlassDrawable());
         }
+        applyNativeBackdropBlur(v);
     }
 
     private static void applyToQuickToolView(Object qtv) {
@@ -143,9 +215,8 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": loaded in " + lpparam.processName);
+        XposedBridge.log(TAG + ": circular native blur + glass rim loaded in " + lpparam.processName);
 
-        // 1. Hook QuickToolView background & icon updates
         try {
             Class<?> qtvCls = XposedHelpers.findClass(
                     "com.vivo.systemuiplugin.keyguard.tools.QuickToolView", cl);
@@ -171,7 +242,6 @@ public class LockscreenShortcutCircleHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": QuickToolView hook err: " + t);
         }
 
-        // 2. Direct backup on ShortcutIcon.onLayout so circle bg is always attached
         try {
             Class<?> iconCls = XposedHelpers.findClass(
                     "com.vivo.systemuiplugin.keyguard.util.ShortcutIcon", cl);
