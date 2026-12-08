@@ -44,21 +44,31 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    return half4(rgb, half(alpha));\n" +
             "}\n";
 
-    // Strip inner bleed completely; keep only a very subtle faded yellow on the dynamic rim
-    private static final String AGSL_KEY_OUT_BLACK =
+    // SDF subtle faded yellow rim on smallEffectLightView (transparent center, clean yellow edge)
+    private static final String AGSL_YELLOW_RIM =
             "uniform shader uContent;\n" +
+            "uniform float2 uSize;\n" +
             "\n" +
             "half4 main(float2 fragCoord) {\n" +
             "    half4 c = uContent.eval(fragCoord);\n" +
-            "    half lum = max(c.r, max(c.g, c.b));\n" +
-            "    half rimMask = smoothstep(half(0.18), half(0.55), lum) * c.a;\n" +
-            "    half outAlpha = clamp(rimMask * half(0.24), half(0.0), half(0.24));\n" +
-            "    half3 yellow = half3(1.0, 0.78, 0.22);\n" +
-            "    return half4(yellow * outAlpha, outAlpha);\n" +
+            "    if (c.a <= half(0.01)) return half4(0.0);\n" +
+            "\n" +
+            "    float2 halfSize = max(uSize * 0.5, float2(1.0));\n" +
+            "    float r = min(halfSize.x, halfSize.y);\n" +
+            "    float2 p = abs(fragCoord - halfSize) - (halfSize - float2(r));\n" +
+            "    float d = length(max(p, 0.0)) + min(max(p.x, p.y), 0.0) - r;\n" +
+            "\n" +
+            "    float inside = smoothstep(0.5, -0.5, d);\n" +
+            "    float rim = smoothstep(-7.5, -1.0, d) * inside;\n" +
+            "    half alpha = half(clamp(rim * 0.42, 0.0, 0.42));\n" +
+            "    half3 yellow = half3(1.0, 0.78, 0.18);\n" +
+            "    return half4(yellow * alpha, alpha);\n" +
             "}\n";
 
     private static RuntimeShader sShader;
-    private static RenderEffect sKeyOutBlackEffect;
+    private static RuntimeShader sRimShader;
+    private static float sLastRimW = -1f;
+    private static float sLastRimH = -1f;
     private static Field sShadowPaintField;
     private static Field sBlurVisibleField;
     private static Field sExpandedContentField;
@@ -80,29 +90,25 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         return sShader;
     }
 
-    private static RenderEffect getKeyOutBlackEffect() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null;
-        if (sKeyOutBlackEffect == null) {
-            try {
-                RuntimeShader keyShader = new RuntimeShader(AGSL_KEY_OUT_BLACK);
-                sKeyOutBlackEffect = RenderEffect.createRuntimeShaderEffect(keyShader, "uContent");
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + ": KeyOutBlack AGSL err: " + t);
-            }
-        }
-        return sKeyOutBlackEffect;
-    }
-
-    private static void keyOutSmallEffectLightBlack(Object animator) {
+    private static void applyYellowRimToSmallEffectLight(Object animator) {
         if (animator == null || sSmallEffectLightField == null) return;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
         try {
-            Object v = sSmallEffectLightField.get(animator);
-            if (v instanceof View) {
-                RenderEffect eff = getKeyOutBlackEffect();
-                if (eff != null) {
-                    ((View) v).setRenderEffect(eff);
-                }
+            Object obj = sSmallEffectLightField.get(animator);
+            if (!(obj instanceof View)) return;
+            View v = (View) obj;
+            float w = v.getWidth();
+            float h = v.getHeight();
+            if (w <= 0f || h <= 0f) return;
+
+            if (sRimShader == null) {
+                sRimShader = new RuntimeShader(AGSL_YELLOW_RIM);
+            }
+            if (w != sLastRimW || h != sLastRimH || v.getRenderEffect() == null) {
+                sLastRimW = w;
+                sLastRimH = h;
+                sRimShader.setFloatUniform("uSize", w, h);
+                v.setRenderEffect(RenderEffect.createRuntimeShaderEffect(sRimShader, "uContent"));
             }
         } catch (Throwable ignored) {}
     }
@@ -291,7 +297,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
-        XposedBridge.log(TAG + ": unified AGSL + subtle rim fade in " + lpparam.processName);
+        XposedBridge.log(TAG + ": unified AGSL + SDF yellow rim in " + lpparam.processName);
 
         forceEnableIslandBlurFlags(cl);
 
@@ -313,7 +319,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. ContainerAnimatorCommon: promote blur + subtle yellow rim on smallEffectLightView + strip expanded music bg
+        // 2. ContainerAnimatorCommon: promote blur + SDF yellow rim on smallEffectLightView + strip expanded music bg
         try {
             Class<?> animCls = XposedHelpers.findClass("com.vivo.island.animation.ContainerAnimatorCommon", cl);
             sShadowPaintField = findFieldUp(animCls, "mShadowPaint");
@@ -339,7 +345,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             XposedBridge.hookAllMethods(animCls, "updateEffectLight", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    keyOutSmallEffectLightBlack(param.thisObject);
+                    applyYellowRimToSmallEffectLight(param.thisObject);
                 }
             });
 
@@ -347,7 +353,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     sDrawDepth.set(sDrawDepth.get() + 1);
-                    keyOutSmallEffectLightBlack(param.thisObject);
+                    applyYellowRimToSmallEffectLight(param.thisObject);
 
                     if (sShadowPaintField != null && param.thisObject != null) {
                         try {
