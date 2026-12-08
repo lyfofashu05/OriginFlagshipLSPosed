@@ -51,8 +51,11 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "half4 main(float2 fragCoord) {\n" +
             "    half4 c = uContent.eval(fragCoord);\n" +
             "    half lum = max(c.r, max(c.g, c.b));\n" +
-            "    half mask = smoothstep(half(0.06), half(0.22), lum);\n" +
-            "    return half4(c.rgb * mask, c.a * mask);\n" +
+            "    // 1:1 mask where the edge glow sits, replacing muddy dark pixels with clean faded yellow\n" +
+            "    half glowMask = smoothstep(half(0.05), half(0.32), lum) * c.a;\n" +
+            "    half outAlpha = clamp(glowMask * half(0.52), half(0.0), half(0.52));\n" +
+            "    half3 yellow = half3(1.0, 0.72, 0.14);\n" +
+            "    return half4(yellow * outAlpha, outAlpha);\n" +
             "}\n";
 
     private static RuntimeShader sShader;
