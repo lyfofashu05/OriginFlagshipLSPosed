@@ -48,7 +48,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float BOTTOM_MARGIN_DP = 18f;
     private static final float BLUR_SIGMA = 26f;
 
-    // Clock-style lens refraction + subtle glass tint + smooth bevel + soft rim
+    // Max convex glass bevel + refraction, zero stroke, ultra-faded TL/BR rim
     private static final String AGSL_CLOCK_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
@@ -58,30 +58,28 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float radius = min(uSize.x, uSize.y) * 0.5;\n" +
             "    vec2 p = (fragCoord - center) / max(radius, 1.0);\n" +
             "    float dist = length(p);\n" +
-            "    float aa = 1.0 - smoothstep(0.96, 1.0, dist);\n" +
+            "    float aa = 1.0 - smoothstep(0.975, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Convex glass lens refraction: bends outer rays inward more than center\n" +
-            "    float lensBend = pow(clamp(dist, 0.0, 1.0), 1.85) * 0.34;\n" +
+            "    // Max glass bevel & lens refraction across disc\n" +
+            "    float bevelCurve = pow(clamp(dist, 0.0, 1.0), 1.45);\n" +
+            "    float lensBend = bevelCurve * 0.58;\n" +
             "    vec2 refractedCoord = fragCoord - dir * (lensBend * radius);\n" +
             "    refractedCoord = clamp(refractedCoord, vec2(0.0), uSize - vec2(1.0));\n" +
             "    half4 bgSample = uBg.eval(refractedCoord);\n" +
-            "    // Slight chromatic edge separation like clock glass\n" +
-            "    float caShift = smoothstep(0.35, 0.98, dist) * 2.5;\n" +
-            "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), uSize - vec2(1.0))).r;\n" +
-            "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), uSize - vec2(1.0))).b;\n" +
-            "    half3 refractedRgb = half3(rCh, bgSample.g, bCh);\n" +
-            "    // Smooth bevel + inner refraction highlight\n" +
-            "    float bevel = smoothstep(0.55, 0.98, dist) * 0.14;\n" +
-            "    float rimBand = exp(-pow((dist - 0.945) / 0.048, 2.0));\n" +
-            "    vec2 tlDir = normalize(vec2(-0.70, -0.71));\n" +
-            "    vec2 brDir = normalize(vec2(0.70, 0.71));\n" +
-            "    float tlMask = pow(max(0.0, dot(dir, tlDir)), 2.0);\n" +
-            "    float brMask = pow(max(0.0, dot(dir, brDir)), 2.2);\n" +
-            "    float rimWeight = rimBand * (0.25 + tlMask * 0.55 + brMask * 0.42);\n" +
-            "    half3 glassTint = half3(0.92, 0.96, 1.0);\n" +
-            "    half3 outRgb = mix(refractedRgb, glassTint, half(bevel * 0.55));\n" +
-            "    outRgb = mix(outRgb, half3(uRimColor.rgb), half(clamp(rimWeight * uRimColor.a, 0.0, 0.85)));\n" +
+            "    // Max bevel depth shading (deep smooth dome bend toward outer edge, no hard stroke)\n" +
+            "    float maxBevel = smoothstep(0.22, 0.995, bevelCurve);\n" +
+            "    float domeLift = (1.0 - maxBevel) * 0.06 - maxBevel * 0.14;\n" +
+            "    half3 refractedRgb = clamp(bgSample.rgb + half3(domeLift), half3(0.0), half3(1.0));\n" +
+            "    // Very minimal, heavily faded rim only on top-left and bottom-right\n" +
+            "    float softEdgeZone = smoothstep(0.72, 0.97, dist) * (1.0 - smoothstep(0.96, 1.0, dist));\n" +
+            "    vec2 tlDir = normalize(vec2(-0.707, -0.707));\n" +
+            "    vec2 brDir = normalize(vec2(0.707, 0.707));\n" +
+            "    float tlFade = pow(max(0.0, dot(dir, tlDir)), 4.0);\n" +
+            "    float brFade = pow(max(0.0, dot(dir, brDir)), 4.0);\n" +
+            "    float fadedCornerMask = max(tlFade, brFade);\n" +
+            "    float rimAmt = softEdgeZone * fadedCornerMask * uRimColor.a * 0.14;\n" +
+            "    half3 outRgb = mix(refractedRgb, half3(uRimColor.rgb), half(clamp(rimAmt, 0.0, 0.18)));\n" +
             "    return half4(outRgb * aa, half(aa));\n" +
             "}\n";
 
@@ -388,7 +386,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 BitmapShader bgShader = new BitmapShader(blurredPatch, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
                 shader.setInputShader("uBg", bgShader);
                 shader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
-                shader.setFloatUniform("uRimColor", 0.96f, 0.98f, 1.0f, 0.85f);
+                shader.setFloatUniform("uRimColor", 0.96f, 0.98f, 1.0f, 0.22f);
                 GLASS_PAINT.setShader(shader);
                 canvas.drawRect(0f, 0f, (float) sizePx, (float) sizePx, GLASS_PAINT);
                 GLASS_PAINT.setShader(null);
