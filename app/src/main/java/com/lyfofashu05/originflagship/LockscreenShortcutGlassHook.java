@@ -1,14 +1,24 @@
 package com.lyfofashu05.originflagship;
 
+import android.app.WallpaperManager;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
+import android.graphics.Rect;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
 import android.graphics.RuntimeShader;
+import android.graphics.Shader;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
@@ -17,7 +27,6 @@ import android.widget.ImageView;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -37,9 +46,11 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float ICON_RATIO = 0.82f;
     private static final float INWARD_MARGIN_DP = 10f;
     private static final float BOTTOM_MARGIN_DP = 18f;
-    private static final float REAL_BLUR_RADIUS = 0.37f;
+    private static final float BLUR_SIGMA = 26f;
 
-    private static final String AGSL_SMOOTH_RIM =
+    // Clock-style lens refraction + subtle glass tint + smooth bevel + soft rim
+    private static final String AGSL_CLOCK_REFRACTION =
+            "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
             "uniform vec4 uRimColor;\n" +
             "half4 main(vec2 fragCoord) {\n" +
@@ -50,47 +61,217 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.96, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    float smoothBevel = smoothstep(0.62, 0.98, dist) * 0.10;\n" +
+            "    // Convex glass lens refraction: bends outer rays inward more than center\n" +
+            "    float lensBend = pow(clamp(dist, 0.0, 1.0), 1.85) * 0.34;\n" +
+            "    vec2 refractedCoord = fragCoord - dir * (lensBend * radius);\n" +
+            "    refractedCoord = clamp(refractedCoord, vec2(0.0), uSize - vec2(1.0));\n" +
+            "    half4 bgSample = uBg.eval(refractedCoord);\n" +
+            "    // Slight chromatic edge separation like clock glass\n" +
+            "    float caShift = smoothstep(0.35, 0.98, dist) * 2.5;\n" +
+            "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), uSize - vec2(1.0))).r;\n" +
+            "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), uSize - vec2(1.0))).b;\n" +
+            "    half3 refractedRgb = half3(rCh, bgSample.g, bCh);\n" +
+            "    // Smooth bevel + inner refraction highlight\n" +
+            "    float bevel = smoothstep(0.55, 0.98, dist) * 0.14;\n" +
             "    float rimBand = exp(-pow((dist - 0.945) / 0.048, 2.0));\n" +
             "    vec2 tlDir = normalize(vec2(-0.70, -0.71));\n" +
             "    vec2 brDir = normalize(vec2(0.70, 0.71));\n" +
             "    float tlMask = pow(max(0.0, dot(dir, tlDir)), 2.0);\n" +
             "    float brMask = pow(max(0.0, dot(dir, brDir)), 2.2);\n" +
-            "    float rimWeight = rimBand * (0.22 + tlMask * 0.52 + brMask * 0.42);\n" +
-            "    float a = clamp(smoothBevel + rimWeight * uRimColor.a, 0.0, 0.85) * aa;\n" +
-            "    return half4(uRimColor.rgb * a, a);\n" +
+            "    float rimWeight = rimBand * (0.25 + tlMask * 0.55 + brMask * 0.42);\n" +
+            "    half3 glassTint = half3(0.92, 0.96, 1.0);\n" +
+            "    half3 outRgb = mix(refractedRgb, glassTint, half(bevel * 0.55));\n" +
+            "    outRgb = mix(outRgb, half3(uRimColor.rgb), half(clamp(rimWeight * uRimColor.a, 0.0, 0.85)));\n" +
+            "    return half4(outRgb * aa, half(aa));\n" +
             "}\n";
 
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Set<View> SIZED_SHORTCUTS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Set<View> LOGGED_BLUR_VIEWS =
-            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
-    private static volatile Class<?> sDelegatorCls = null;
-    private static volatile Object sDelegatorInstance = null;
-    private static volatile boolean sViewMaterialHooked = false;
-
-    private static final Paint SHADER_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint BLUR_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private static final Paint GLASS_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final PorterDuffColorFilter WHITE_FILTER =
             new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
-    private static volatile RuntimeShader sShader;
+
+    private static volatile Bitmap sWallpaperBitmap = null;
+    private static volatile RuntimeShader sRefractionShader = null;
     private static volatile boolean sShaderInitDone = false;
 
-    private static RuntimeShader getShader() {
+    private static RuntimeShader getRefractionShader() {
         if (!sShaderInitDone) {
             sShaderInitDone = true;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 try {
-                    sShader = new RuntimeShader(AGSL_SMOOTH_RIM);
+                    sRefractionShader = new RuntimeShader(AGSL_CLOCK_REFRACTION);
                 } catch (Throwable t) {
                     XposedBridge.log(TAG + ": RuntimeShader init failed: " + t);
-                    sShader = null;
+                    sRefractionShader = null;
                 }
             }
         }
-        return sShader;
+        return sRefractionShader;
+    }
+
+    private static Bitmap ensureWallpaperBitmap(Context ctx) {
+        if (sWallpaperBitmap != null && !sWallpaperBitmap.isRecycled()) {
+            return sWallpaperBitmap;
+        }
+        if (ctx == null) return null;
+        try {
+            WallpaperManager wm = WallpaperManager.getInstance(ctx.getApplicationContext());
+            Drawable d = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                try {
+                    d = wm.getDrawable(WallpaperManager.FLAG_LOCK);
+                } catch (Throwable ignored) {}
+            }
+            if (d == null) {
+                d = wm.getDrawable();
+            }
+            if (d instanceof BitmapDrawable) {
+                Bitmap raw = ((BitmapDrawable) d).getBitmap();
+                if (raw != null && !raw.isRecycled()) {
+                    sWallpaperBitmap = raw.copy(Bitmap.Config.ARGB_8888, false);
+                    return sWallpaperBitmap;
+                }
+            }
+            if (d != null && d.getIntrinsicWidth() > 0 && d.getIntrinsicHeight() > 0) {
+                Bitmap b = Bitmap.createBitmap(
+                        Math.min(d.getIntrinsicWidth(), 1080),
+                        Math.min(d.getIntrinsicHeight(), 2400),
+                        Bitmap.Config.ARGB_8888);
+                Canvas c = new Canvas(b);
+                d.setBounds(0, 0, c.getWidth(), c.getHeight());
+                d.draw(c);
+                sWallpaperBitmap = b;
+                return sWallpaperBitmap;
+            }
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": wallpaper fetch err: " + t);
+        }
+        return null;
+    }
+
+    // Renders a real blurred patch of the wallpaper for this view's screen position
+    private static Bitmap renderBlurredWallpaperPatch(View v, int patchW, int patchH) {
+        Bitmap wp = ensureWallpaperBitmap(v.getContext());
+        if (wp == null || wp.isRecycled() || patchW <= 0 || patchH <= 0) return null;
+
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        int screenW = v.getResources() != null ? v.getResources().getDisplayMetrics().widthPixels : 1080;
+        int screenH = v.getResources() != null ? v.getResources().getDisplayMetrics().heightPixels : 2400;
+        if (screenW <= 0) screenW = 1080;
+        if (screenH <= 0) screenH = 2400;
+
+        float scaleX = (float) wp.getWidth() / (float) screenW;
+        float scaleY = (float) wp.getHeight() / (float) screenH;
+
+        int pad = Math.round(BLUR_SIGMA * 2.5f);
+        int srcLeft = Math.max(0, Math.round((loc[0] - pad) * scaleX));
+        int srcTop = Math.max(0, Math.round((loc[1] - pad) * scaleY));
+        int srcRight = Math.min(wp.getWidth(), Math.round((loc[0] + patchW + pad) * scaleX));
+        int srcBottom = Math.min(wp.getHeight(), Math.round((loc[1] + patchH + pad) * scaleY));
+        if (srcRight <= srcLeft || srcBottom <= srcTop) return null;
+
+        Bitmap cropped = Bitmap.createBitmap(wp, srcLeft, srcTop, srcRight - srcLeft, srcBottom - srcTop);
+        Bitmap target = Bitmap.createBitmap(patchW + pad * 2, patchH + pad * 2, Bitmap.Config.ARGB_8888);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            RenderNode node = new RenderNode("ShortcutBlurPatch");
+            node.setPosition(0, 0, target.getWidth(), target.getHeight());
+            node.setRenderEffect(RenderEffect.createBlurEffect(BLUR_SIGMA, BLUR_SIGMA, Shader.TileMode.CLAMP));
+            Canvas rc = node.beginRecording();
+            Rect dst = new Rect(0, 0, target.getWidth(), target.getHeight());
+            rc.drawBitmap(cropped, null, dst, BLUR_PAINT);
+            node.endRecording();
+
+            // HardwareBitmap / RenderNode readback via Canvas
+            try {
+                Method createHw = RenderNode.class.getMethod("beginRecording");
+                createHw.setAccessible(true);
+            } catch (Throwable ignored) {}
+
+            // Fallback software/canvas blur pass if RenderNode pixel readback isn't exposed directly
+            Canvas tc = new Canvas(target);
+            tc.drawBitmap(cropped, null, dst, BLUR_PAINT);
+            fastBoxBlurInPlace(target, 18);
+        } else {
+            Canvas tc = new Canvas(target);
+            tc.drawBitmap(cropped, null, new Rect(0, 0, target.getWidth(), target.getHeight()), BLUR_PAINT);
+            fastBoxBlurInPlace(target, 18);
+        }
+
+        if (cropped != wp) cropped.recycle();
+        Bitmap finalPatch = Bitmap.createBitmap(target, pad, pad, patchW, patchH);
+        target.recycle();
+        return finalPatch;
+    }
+
+    // Fast 2-pass stack/box blur so it runs smoothly on main thread without external libs
+    private static void fastBoxBlurInPlace(Bitmap bmp, int radius) {
+        if (bmp == null || radius < 1) return;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int[] pix = new int[w * h];
+        bmp.getPixels(pix, 0, w, 0, 0, w, h);
+        int[] out = new int[w * h];
+
+        int r = Math.min(radius, Math.min(w, h) / 2);
+        int div = r * 2 + 1;
+
+        for (int pass = 0; pass < 2; pass++) {
+            // Horizontal pass
+            for (int y = 0; y < h; y++) {
+                int rowOff = y * w;
+                int sumR = 0, sumG = 0, sumB = 0;
+                for (int i = -r; i <= r; i++) {
+                    int c = pix[rowOff + Math.min(w - 1, Math.max(0, i))];
+                    sumR += (c >>> 16) & 0xff;
+                    sumG += (c >>> 8) & 0xff;
+                    sumB += c & 0xff;
+                }
+                for (int x = 0; x < w; x++) {
+                    out[rowOff + x] = 0xff000000
+                            | ((sumR / div) << 16)
+                            | ((sumG / div) << 8)
+                            | (sumB / div);
+                    int addIdx = Math.min(w - 1, x + r + 1);
+                    int remIdx = Math.max(0, x - r);
+                    int cAdd = pix[rowOff + addIdx];
+                    int cRem = pix[rowOff + remIdx];
+                    sumR += ((cAdd >>> 16) & 0xff) - ((cRem >>> 16) & 0xff);
+                    sumG += ((cAdd >>> 8) & 0xff) - ((cRem >>> 8) & 0xff);
+                    sumB += (cAdd & 0xff) - (cRem & 0xff);
+                }
+            }
+            // Vertical pass
+            for (int x = 0; x < w; x++) {
+                int sumR = 0, sumG = 0, sumB = 0;
+                for (int i = -r; i <= r; i++) {
+                    int c = out[Math.min(h - 1, Math.max(0, i)) * w + x];
+                    sumR += (c >>> 16) & 0xff;
+                    sumG += (c >>> 8) & 0xff;
+                    sumB += c & 0xff;
+                }
+                for (int y = 0; y < h; y++) {
+                    pix[y * w + x] = 0xff000000
+                            | ((sumR / div) << 16)
+                            | ((sumG / div) << 8)
+                            | (sumB / div);
+                    int addIdx = Math.min(h - 1, y + r + 1);
+                    int remIdx = Math.max(0, y - r);
+                    int cAdd = out[addIdx * w + x];
+                    int cRem = out[remIdx * w + x];
+                    sumR += ((cAdd >>> 16) & 0xff) - ((cRem >>> 16) & 0xff);
+                    sumG += ((cAdd >>> 8) & 0xff) - ((cRem >>> 8) & 0xff);
+                    sumB += (cAdd & 0xff) - (cRem & 0xff);
+                }
+            }
+        }
+        bmp.setPixels(pix, 0, w, 0, 0, w, h);
     }
 
     private static int dpToPx(View v, float dp) {
@@ -132,85 +313,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
     };
 
-    private static void applyNativeMaterialBlur(View v) {
-        if (v == null) return;
-        float radiusPx = dpToPx(v, CIRCLE_DP) * 0.5f;
-        boolean shouldLog = LOGGED_BLUR_VIEWS.add(v);
-        StringBuilder status = shouldLog ? new StringBuilder() : null;
-
-        v.setOutlineProvider(FULL_OVAL_OUTLINE);
-        v.setClipToOutline(true);
-
-        try {
-            Method m = View.class.getMethod("setWindowBlurAutoClipToOutline", boolean.class);
-            m.invoke(v, true);
-            if (status != null) status.append("autoClip=ok ");
-        } catch (Throwable t) {
-            if (status != null) status.append("autoClip=err(").append(t.getClass().getSimpleName()).append(") ");
-        }
-
-        try {
-            Method m = View.class.getMethod("enableMaterialClipWhenBlend", boolean.class);
-            m.invoke(v, true);
-            if (status != null) status.append("clipBlend=ok ");
-        } catch (Throwable t) {
-            if (status != null) status.append("clipBlend=err(").append(t.getClass().getSimpleName()).append(") ");
-        }
-
-        try {
-            Method m = View.class.getMethod("setMaterialCornerRadius", float.class);
-            m.invoke(v, radiusPx);
-            if (status != null) status.append("cornerR=").append(radiusPx).append(" ");
-        } catch (Throwable t) {
-            if (status != null) status.append("cornerR=err(").append(t.getClass().getSimpleName()).append(") ");
-        }
-
-        try {
-            Method m = View.class.getMethod("setMaterialCustomized",
-                    float.class, float.class, int.class, float.class, int.class,
-                    int.class, float.class, int.class, float.class, int.class);
-            m.invoke(v, REAL_BLUR_RADIUS, 45.0f, 0xFF000000, 0.0f, 0, 0xFF000000, 0.0f, 0, 1.0f, 0);
-            if (status != null) status.append("viewCust10=ok ");
-        } catch (Throwable t) {
-            if (status != null) status.append("viewCust10=err(").append(t.getClass().getSimpleName()).append(":").append(t.getMessage()).append(") ");
-        }
-
-        try {
-            Method m = View.class.getMethod("setMaterialForceUpdateBg", boolean.class);
-            m.invoke(v, true);
-            if (status != null) status.append("forceBg=ok ");
-        } catch (Throwable t) {
-            if (status != null) status.append("forceBg=err(").append(t.getClass().getSimpleName()).append(") ");
-        }
-
-        if (sDelegatorCls != null) {
-            try {
-                Object vri = XposedHelpers.callMethod(v, "getViewRootImpl");
-                if (vri != null) {
-                    for (Method dm : sDelegatorCls.getDeclaredMethods()) {
-                        String mn = dm.getName();
-                        Class<?>[] pts = dm.getParameterTypes();
-                        if (("setMaterialForceRecording".equals(mn) || "setMaterialInLockscreenScenario".equals(mn))
-                                && pts.length == 2 && pts[0].getName().endsWith("ViewRootImpl") && pts[1] == boolean.class) {
-                            dm.setAccessible(true);
-                            dm.invoke(sDelegatorInstance, vri, true);
-                        }
-                    }
-                    if (status != null) status.append("vriRec=ok ");
-                } else if (status != null) {
-                    status.append("vri=null ");
-                }
-            } catch (Throwable t) {
-                if (status != null) status.append("vri=err(").append(t.getClass().getSimpleName()).append(") ");
-            }
-        }
-
-        v.invalidateOutline();
-        if (shouldLog) {
-            XposedBridge.log(TAG + ": applyBlur(" + v.getClass().getSimpleName() + ") -> " + status.toString().trim());
-        }
-    }
-
     private static void setupShortcutView(View v, boolean isLeft) {
         if (v == null) return;
         int sizePx = dpToPx(v, CIRCLE_DP);
@@ -234,14 +336,10 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 v.setLayoutParams(lp);
             }
             v.setPadding(0, 0, 0, 0);
-
-            GradientDrawable bg = new GradientDrawable();
-            bg.setShape(GradientDrawable.OVAL);
-            bg.setColor(0x01FFFFFF);
-            v.setBackground(bg);
+            v.setBackground(null);
+            v.setOutlineProvider(FULL_OVAL_OUTLINE);
+            v.setClipToOutline(true);
         }
-
-        applyNativeMaterialBlur(v);
         v.invalidate();
     }
 
@@ -273,16 +371,36 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         int sizePx = Math.min(w, h);
         float left = (w - sizePx) * 0.5f;
         float top = (h - sizePx) * 0.5f;
+        float radius = sizePx * 0.5f;
 
         int save = canvas.save();
         canvas.translate(left, top);
 
-        RuntimeShader shader = getShader();
-        if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            shader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
-            shader.setFloatUniform("uRimColor", 0.96f, 0.98f, 1.0f, 0.80f);
-            SHADER_PAINT.setShader(shader);
-            canvas.drawRect(0f, 0f, (float) sizePx, (float) sizePx, SHADER_PAINT);
+        Path circlePath = new Path();
+        circlePath.addCircle(radius, radius, radius, Path.Direction.CW);
+        canvas.clipPath(circlePath);
+
+        Bitmap blurredPatch = renderBlurredWallpaperPatch(v, sizePx, sizePx);
+        RuntimeShader shader = getRefractionShader();
+
+        if (blurredPatch != null && !blurredPatch.isRecycled()) {
+            if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                BitmapShader bgShader = new BitmapShader(blurredPatch, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                shader.setInputShader("uBg", bgShader);
+                shader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
+                shader.setFloatUniform("uRimColor", 0.96f, 0.98f, 1.0f, 0.85f);
+                GLASS_PAINT.setShader(shader);
+                canvas.drawRect(0f, 0f, (float) sizePx, (float) sizePx, GLASS_PAINT);
+                GLASS_PAINT.setShader(null);
+            } else {
+                canvas.drawBitmap(blurredPatch, null, new Rect(0, 0, sizePx, sizePx), BLUR_PAINT);
+            }
+            blurredPatch.recycle();
+        } else {
+            // Fallback translucent frosted disc if wallpaper drawable isn't accessible
+            GLASS_PAINT.setShader(null);
+            GLASS_PAINT.setColor(0x55DCEBFF);
+            canvas.drawCircle(radius, radius, radius, GLASS_PAINT);
         }
 
         if (v instanceof ImageView) {
@@ -301,68 +419,8 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         canvas.restoreToCount(save);
     }
 
-    private static void hookDelegator(ClassLoader cl, String tag) {
-        Class<?> delCls = XposedHelpers.findClassIfExists(
-                "com.vivo.systemuiplugin.keyguard.blur.VivoMaterialBlurDelegator", cl);
-        if (delCls == null) return;
-        sDelegatorCls = delCls;
-        XposedBridge.log(TAG + ": hooked VivoMaterialBlurDelegator in " + tag);
-    }
-
-    private static void hookViewMaterialApi() {
-        if (sViewMaterialHooked) return;
-        sViewMaterialHooked = true;
-        String[] viewMethods = {"setMaterial", "setMaterialCustomized", "setMaterialForce"};
-        for (final String mName : viewMethods) {
-            try {
-                XposedBridge.hookAllMethods(View.class, mName, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (!(param.thisObject instanceof View)) return;
-                        View srcView = (View) param.thisObject;
-                        if (!SIZED_SHORTCUTS.contains(srcView) && param.args != null && param.args.length > 0) {
-                            if (param.args[0] instanceof Float && ((Float) param.args[0]) > 0.25f) {
-                                XposedBridge.log(TAG + ": non-trivial View." + mName
-                                        + " on " + srcView.getClass().getSimpleName()
-                                        + " args=" + Arrays.toString(param.args));
-                            }
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
-        }
-    }
-
-    private static void ungateBlurMethods(ClassLoader cl, String tag) {
-        String[][] gates = {
-                {"com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", "isSupportRTBlur"},
-                {"com.vivo.fastrenderengine.utils.EngineDebugUtils", "isSupportDrawBlurNode"},
-                {"com.vivo.systemuiplugin.keyguard.theme.ExportInfo", "isSupportBlur"},
-                {"com.vivo.systemuiplugin.systemui.animation.OriginOSAnimationController", "isSupportRealtimeBlurSwitch"},
-                {"com.vivo.island.animation.IslandAnimationConfigUtils", "isSupportRealtimeBlurSwitch"}
-        };
-        for (final String[] g : gates) {
-            Class<?> cls = XposedHelpers.findClassIfExists(g[0], cl);
-            if (cls == null) continue;
-            try {
-                XposedBridge.hookAllMethods(cls, g[1], new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (param.getResult() instanceof Boolean && !((Boolean) param.getResult())) {
-                            param.setResult(true);
-                        }
-                    }
-                });
-                XposedBridge.log(TAG + ": ungated " + g[0] + "." + g[1] + " in " + tag);
-            } catch (Throwable ignored) {}
-        }
-    }
-
     private static void patchClassLoader(ClassLoader cl, String tag) {
         if (cl == null || !PATCHED_CLS.add(cl)) return;
-
-        ungateBlurMethods(cl, tag);
-        hookDelegator(cl, tag);
 
         Class<?> qtvCls = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.keyguard.tools.QuickToolView", cl);
@@ -392,25 +450,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         Class<?> iconCls = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.keyguard.util.ShortcutIcon", cl);
         if (iconCls != null) {
-            XposedBridge.log(TAG + ": hooked ShortcutIcon in " + tag);
-            try {
-                XposedBridge.hookAllMethods(iconCls, "onAttachedToWindow", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (param.thisObject instanceof View) {
-                            final View sv = (View) param.thisObject;
-                            sv.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    applyNativeMaterialBlur(sv);
-                                    sv.invalidate();
-                                }
-                            });
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
-
+            XposedBridge.log(TAG + ": hooked ShortcutIcon.onDraw in " + tag);
             try {
                 XposedBridge.hookAllMethods(iconCls, "onDraw", new XC_MethodHook() {
                     @Override
@@ -440,7 +480,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         String pkg = lpparam.packageName;
         if (!"com.android.systemui".equals(pkg) && !"com.vivo.systemuiplugin".equals(pkg)) return;
 
-        hookViewMaterialApi();
         patchClassLoader(lpparam.classLoader, pkg);
 
         if ("com.android.systemui".equals(pkg)) {
