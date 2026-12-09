@@ -294,11 +294,11 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
         View frameLeft = getFieldView(qtv, "frameLeft");
         View frameRight = getFieldView(qtv, "frameRight");
-        if (frameLeft != null && frameLeft.getVisibility() != View.GONE) {
-            frameLeft.setVisibility(View.GONE);
+        if (frameLeft != null && frameLeft.getVisibility() != View.VISIBLE) {
+            frameLeft.setVisibility(View.VISIBLE);
         }
-        if (frameRight != null && frameRight.getVisibility() != View.GONE) {
-            frameRight.setVisibility(View.GONE);
+        if (frameRight != null && frameRight.getVisibility() != View.VISIBLE) {
+            frameRight.setVisibility(View.VISIBLE);
         }
 
         View leftShortcut = getFieldView(qtv, "leftShortcut");
@@ -448,9 +448,35 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static void ungateBlurMethods(ClassLoader cl, String tag) {
+        String[][] gates = {
+                {"com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", "isSupportRTBlur"},
+                {"com.vivo.fastrenderengine.utils.EngineDebugUtils", "isSupportDrawBlurNode"},
+                {"com.vivo.systemuiplugin.keyguard.theme.ExportInfo", "isSupportBlur"},
+                {"com.vivo.systemuiplugin.systemui.animation.OriginOSAnimationController", "isSupportRealtimeBlurSwitch"},
+                {"com.vivo.island.animation.IslandAnimationConfigUtils", "isSupportRealtimeBlurSwitch"}
+        };
+        for (final String[] g : gates) {
+            Class<?> cls = XposedHelpers.findClassIfExists(g[0], cl);
+            if (cls == null) continue;
+            try {
+                XposedBridge.hookAllMethods(cls, g[1], new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.getResult() instanceof Boolean && !((Boolean) param.getResult())) {
+                            param.setResult(true);
+                        }
+                    }
+                });
+                XposedBridge.log(TAG + ": ungated " + g[0] + "." + g[1] + " in " + tag);
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private static void patchClassLoader(ClassLoader cl, String tag) {
         if (cl == null || !PATCHED_CLS.add(cl)) return;
 
+        ungateBlurMethods(cl, tag);
         hookDelegator(cl, tag);
 
         Class<?> qtvCls = XposedHelpers.findClassIfExists(
