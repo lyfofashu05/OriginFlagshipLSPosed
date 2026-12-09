@@ -37,7 +37,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float ICON_RATIO = 0.82f;
     private static final float INWARD_MARGIN_DP = 10f;
     private static final float BOTTOM_MARGIN_DP = 18f;
-    private static final float REAL_BLUR_RADIUS = 120f;
+    private static final float REAL_BLUR_RADIUS = 0.37f;
 
     private static final String AGSL_SMOOTH_RIM =
             "uniform vec2 uSize;\n" +
@@ -169,7 +169,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             Method m = View.class.getMethod("setMaterialCustomized",
                     float.class, float.class, int.class, float.class, int.class,
                     int.class, float.class, int.class, float.class, int.class);
-            m.invoke(v, REAL_BLUR_RADIUS, 1.2f, 0xFFFFFFFF, 0.14f, 0, 0, 0.0f, 0, 1.0f, 0);
+            m.invoke(v, REAL_BLUR_RADIUS, 45.0f, 0xFF000000, 0.0f, 0, 0xFF000000, 0.0f, 0, 1.0f, 0);
             if (status != null) status.append("viewCust10=ok ");
         } catch (Throwable t) {
             if (status != null) status.append("viewCust10=err(").append(t.getClass().getSimpleName()).append(":").append(t.getMessage()).append(") ");
