@@ -9,6 +9,7 @@ import android.graphics.PorterDuffColorFilter;
 import android.graphics.RuntimeShader;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
@@ -33,7 +34,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginLsShortcutGlass";
     private static final float CIRCLE_DP = 48f;
-    private static final float ICON_RATIO = 0.58f;
+    private static final float ICON_RATIO = 0.72f;
+    private static final float MARGIN_H_DP = 22f;
+    private static final float MARGIN_B_DP = 22f;
 
     // Smooth Frosted Liquid Glass: soft frosted body + smooth bevel + smooth rim highlight
     private static final String AGSL_FROSTED_GLASS =
@@ -51,15 +54,12 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.955, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Subtle frosted micro-grain + soft dome diffusion\n" +
             "    float grain = (hash(floor(fragCoord * 0.85)) - 0.5) * 0.035;\n" +
             "    float dome = pow(max(0.0, 1.0 - dist * dist), 1.35);\n" +
-            "    // Smooth, gradual bevel near the edge\n" +
             "    float smoothBevel = smoothstep(0.58, 0.98, dist);\n" +
             "    vec3 bodyRgb = uFrostBase.rgb + vec3(dome * 0.09 + smoothBevel * 0.10 + grain);\n" +
             "    float bodyAlpha = clamp(uFrostBase.a + smoothBevel * 0.08, 0.0, 0.48);\n" +
             "    vec4 col = vec4(bodyRgb, bodyAlpha);\n" +
-            "    // Smooth soft rim (wider gaussian falloff, no harsh ring)\n" +
             "    float rimBand = exp(-pow((dist - 0.935) / 0.055, 2.0));\n" +
             "    vec2 tlDir = normalize(vec2(-0.70, -0.71));\n" +
             "    vec2 brDir = normalize(vec2(0.70, 0.71));\n" +
@@ -67,7 +67,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float brMask = pow(max(0.0, dot(dir, brDir)), 2.2);\n" +
             "    float rimWeight = rimBand * (0.22 + tlMask * 0.48 + brMask * 0.38);\n" +
             "    col = mix(col, uRimColor, clamp(rimWeight, 0.0, 0.72));\n" +
-            "    // Soft inner bevel glow\n" +
             "    float innerGlow = exp(-pow((dist - 0.80) / 0.09, 2.0)) * (tlMask * 0.10 + brMask * 0.08);\n" +
             "    col.rgb += vec3(innerGlow);\n" +
             "    col.a = clamp(col.a + innerGlow * 0.35, 0.0, 1.0) * aa;\n" +
@@ -85,8 +84,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         final FrameLayout container;
         final CustomAgslButton leftBtn;
         final CustomAgslButton rightBtn;
-        final int[] oemLoc = new int[2];
-        final int[] ovLoc = new int[2];
         View leftOem;
         View rightOem;
         boolean preDrawAttached = false;
@@ -156,7 +153,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 int top = (h - iconSize) / 2;
                 iconDrawable.setBounds(left, top, left + iconSize, top + iconSize);
                 iconDrawable.setColorFilter(new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN));
-                iconDrawable.setAlpha(250);
+                iconDrawable.setAlpha(255);
                 iconDrawable.draw(canvas);
             }
         }
@@ -191,27 +188,18 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    // Exact window-space alignment to OEM shortcut center (keeps shortcuts at bottom & follows swipe 1:1)
-    private static void followOemShortcut(OverlayHolder holder, View oem, CustomAgslButton btn) {
-        if (holder == null || oem == null || btn == null) return;
+    // Mirror only OEM gesture/animation deltas so bottom Gravity anchor stays rock solid
+    private static void mirrorOemMotion(View oem, CustomAgslButton btn) {
+        if (oem == null || btn == null) return;
 
         int vis = oem.getVisibility();
         if (btn.getVisibility() != vis) {
             btn.setVisibility(vis);
         }
-        if (vis != View.VISIBLE || oem.getWidth() <= 0 || oem.getHeight() <= 0) return;
+        if (vis != View.VISIBLE) return;
 
-        oem.getLocationInWindow(holder.oemLoc);
-        holder.container.getLocationInWindow(holder.ovLoc);
-
-        float cx = (holder.oemLoc[0] - holder.ovLoc[0]) + (oem.getWidth() * oem.getScaleX()) * 0.5f;
-        float cy = (holder.oemLoc[1] - holder.ovLoc[1]) + (oem.getHeight() * oem.getScaleY()) * 0.5f;
-
-        int bw = btn.getWidth() > 0 ? btn.getWidth() : dpToPx(holder.container, CIRCLE_DP);
-        int bh = btn.getHeight() > 0 ? btn.getHeight() : dpToPx(holder.container, CIRCLE_DP);
-
-        btn.setX(cx - bw * 0.5f);
-        btn.setY(cy - bh * 0.5f);
+        btn.setTranslationX(oem.getTranslationX());
+        btn.setTranslationY(oem.getTranslationY());
         btn.setScaleX(oem.getScaleX());
         btn.setScaleY(oem.getScaleY());
         btn.setRotation(oem.getRotation());
@@ -237,6 +225,8 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         if (holder == null || holder.container.getParent() != qtv) {
             Context ctx = qtv.getContext();
             int sizePx = dpToPx(qtv, CIRCLE_DP);
+            int marginH = dpToPx(qtv, MARGIN_H_DP);
+            int marginB = dpToPx(qtv, MARGIN_B_DP);
 
             FrameLayout overlay = new FrameLayout(ctx);
             overlay.setClickable(false);
@@ -245,10 +235,18 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             overlay.setClipToPadding(false);
 
             CustomAgslButton leftBtn = new CustomAgslButton(ctx);
-            overlay.addView(leftBtn, new FrameLayout.LayoutParams(sizePx, sizePx));
+            FrameLayout.LayoutParams lpLeft = new FrameLayout.LayoutParams(
+                    sizePx, sizePx, Gravity.BOTTOM | Gravity.START);
+            lpLeft.leftMargin = marginH;
+            lpLeft.bottomMargin = marginB;
+            overlay.addView(leftBtn, lpLeft);
 
             CustomAgslButton rightBtn = new CustomAgslButton(ctx);
-            overlay.addView(rightBtn, new FrameLayout.LayoutParams(sizePx, sizePx));
+            FrameLayout.LayoutParams lpRight = new FrameLayout.LayoutParams(
+                    sizePx, sizePx, Gravity.BOTTOM | Gravity.END);
+            lpRight.rightMargin = marginH;
+            lpRight.bottomMargin = marginB;
+            overlay.addView(rightBtn, lpRight);
 
             ViewGroup.LayoutParams ovLp = new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -260,7 +258,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
             holder = new OverlayHolder(overlay, leftBtn, rightBtn);
             OVERLAYS.put(qtv, holder);
-            XposedBridge.log(TAG + ": attached frosted 48dp AGSL overlay");
+            XposedBridge.log(TAG + ": attached bottom-anchored 48dp frosted AGSL overlay");
         }
 
         holder.leftOem = leftShortcut;
@@ -274,15 +272,15 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             qtv.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
                 @Override
                 public boolean onPreDraw() {
-                    followOemShortcut(hRef, hRef.leftOem, hRef.leftBtn);
-                    followOemShortcut(hRef, hRef.rightOem, hRef.rightBtn);
+                    mirrorOemMotion(hRef.leftOem, hRef.leftBtn);
+                    mirrorOemMotion(hRef.rightOem, hRef.rightBtn);
                     return true;
                 }
             });
         }
 
-        followOemShortcut(holder, leftShortcut, holder.leftBtn);
-        followOemShortcut(holder, rightShortcut, holder.rightBtn);
+        mirrorOemMotion(leftShortcut, holder.leftBtn);
+        mirrorOemMotion(rightShortcut, holder.rightBtn);
         holder.container.bringToFront();
         holder.container.invalidate();
     }
