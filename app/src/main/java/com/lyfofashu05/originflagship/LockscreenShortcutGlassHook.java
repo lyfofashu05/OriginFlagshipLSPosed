@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewTreeObserver;
 import android.widget.ImageView;
 
 import java.lang.reflect.Field;
@@ -33,11 +34,12 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float ICON_RATIO = 0.82f;
     private static final float INWARD_MARGIN_DP = 10f;
     private static final float BOTTOM_MARGIN_DP = 18f;
-    private static final float LIQUID_GLASS_INTENSITY = 1.45f;
 
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Set<View> SIZED_SHORTCUTS =
+    private static final Set<View> CONFIGURED_VIEWS =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Set<View> BOUND_LISTENERS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     private static final PorterDuffColorFilter WHITE_FILTER =
@@ -82,78 +84,66 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
     };
 
-    private static void applyRealtimeLiquidGlass(View v) {
-        if (v == null) return;
-        float radiusPx = dpToPx(v, CIRCLE_DP) * 0.5f;
+    private static void applyRealtimeBlurToFrame(View frame) {
+        if (frame == null) return;
+        float radiusPx = dpToPx(frame, CIRCLE_DP) * 0.5f;
 
-        v.setOutlineProvider(FULL_OVAL_OUTLINE);
-        v.setClipToOutline(true);
+        frame.setVisibility(View.VISIBLE);
+        frame.setOutlineProvider(FULL_OVAL_OUTLINE);
+        frame.setClipToOutline(true);
 
-        // Transparent oval background so Vivo's SpaceSystem v2 RenderNode binds to the oval bounds
-        if (!(v.getBackground() instanceof GradientDrawable)) {
-            GradientDrawable ovalBg = new GradientDrawable();
-            ovalBg.setShape(GradientDrawable.OVAL);
-            ovalBg.setColor(0x01FFFFFF);
-            v.setBackground(ovalBg);
+        // Subtle translucent base drawable so SpaceSystem v2 layer compositor attaches cleanly
+        if (!(frame.getBackground() instanceof GradientDrawable)) {
+            GradientDrawable disc = new GradientDrawable();
+            disc.setShape(GradientDrawable.OVAL);
+            disc.setColor(0x18FFFFFF);
+            frame.setBackground(disc);
         }
 
         try {
             Method m = View.class.getMethod("setWindowBlurAutoClipToOutline", boolean.class);
-            m.invoke(v, true);
+            m.invoke(frame, true);
         } catch (Throwable ignored) {}
 
         try {
             Method m = View.class.getMethod("enableMaterialClipWhenBlend", boolean.class);
-            m.invoke(v, true);
+            m.invoke(frame, true);
         } catch (Throwable ignored) {}
 
         try {
             Method m = View.class.getMethod("setMaterialCornerRadius", float.class);
-            m.invoke(v, radiusPx);
+            m.invoke(frame, radiusPx);
         } catch (Throwable ignored) {}
 
-        // Trigger the exact same GPU Liquid Glass shader pipeline used by the Lockscreen Clock
+        // Native Vivo material preset + custom widget-grade realtime blur on the background frame View
         try {
-            Method m = View.class.getMethod("setLiquidGlassEffect", float.class);
-            m.invoke(v, LIQUID_GLASS_INTENSITY);
-        } catch (Throwable t) {
-            XposedBridge.log(TAG + ": View.setLiquidGlassEffect err: " + t);
-        }
-
-        // Explicitly keep rim light OFF (0) so there is zero white/black stroke or ring
-        try {
-            Method m = View.class.getMethod("setLiquidGlassRimLight", int.class, Float.class);
-            m.invoke(v, 0, 0.0f);
+            Method m = View.class.getMethod("setMaterial", int.class, int.class);
+            m.invoke(frame, 1, 1);
         } catch (Throwable ignored) {}
 
-        v.invalidateOutline();
-        v.invalidate();
+        try {
+            Method m = View.class.getMethod("setMaterialCustomized",
+                    float.class, float.class, int.class, float.class, int.class,
+                    int.class, float.class, int.class, float.class, int.class);
+            m.invoke(frame, 0.42f, 45.0f, 0xFFFFFFFF, 0.08f, 0, 0xFF000000, 0.0f, 0, 1.0f, 0);
+        } catch (Throwable ignored) {}
+
+        try {
+            Method m = View.class.getMethod("setMaterialForceUpdateBg", boolean.class);
+            m.invoke(frame, true);
+        } catch (Throwable ignored) {}
+
+        frame.invalidateOutline();
+        frame.invalidate();
     }
 
-    private static void scheduleRealtimeGlassBurst(final View v) {
-        if (v == null) return;
-        applyRealtimeLiquidGlass(v);
-        v.post(new Runnable() {
-            @Override
-            public void run() {
-                applyRealtimeLiquidGlass(v);
-            }
-        });
-        v.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                applyRealtimeLiquidGlass(v);
-            }
-        }, 300L);
-    }
-
-    private static void setupShortcutView(View v, boolean isLeft) {
+    private static void configureDiscLayout(View v, boolean isLeft) {
         if (v == null) return;
         int sizePx = dpToPx(v, CIRCLE_DP);
         int inwardPx = dpToPx(v, INWARD_MARGIN_DP);
         int bottomPx = dpToPx(v, BOTTOM_MARGIN_DP);
 
-        if (SIZED_SHORTCUTS.add(v)) {
+        if (CONFIGURED_VIEWS.add(v)) {
             ViewGroup.LayoutParams lp = v.getLayoutParams();
             if (lp != null) {
                 lp.width = sizePx;
@@ -171,7 +161,32 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             }
             v.setPadding(0, 0, 0, 0);
         }
-        scheduleRealtimeGlassBurst(v);
+    }
+
+    private static void syncFrameWithIcon(final View frame, final View icon) {
+        if (frame == null || icon == null) return;
+        frame.setTranslationX(icon.getTranslationX());
+        frame.setTranslationY(icon.getTranslationY());
+        frame.setScaleX(icon.getScaleX());
+        frame.setScaleY(icon.getScaleY());
+        frame.setAlpha(icon.getAlpha());
+
+        if (BOUND_LISTENERS.add(icon)) {
+            icon.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                @Override
+                public boolean onPreDraw() {
+                    if (frame.getVisibility() != View.VISIBLE) {
+                        frame.setVisibility(View.VISIBLE);
+                    }
+                    frame.setTranslationX(icon.getTranslationX());
+                    frame.setTranslationY(icon.getTranslationY());
+                    frame.setScaleX(icon.getScaleX());
+                    frame.setScaleY(icon.getScaleY());
+                    frame.setAlpha(icon.getAlpha());
+                    return true;
+                }
+            });
+        }
     }
 
     private static void setupQuickToolView(Object qtvObj) {
@@ -180,17 +195,40 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         qtv.setClipChildren(false);
         qtv.setClipToPadding(false);
 
-        View frameLeft = getFieldView(qtv, "frameLeft");
-        View frameRight = getFieldView(qtv, "frameRight");
-        if (frameLeft != null && frameLeft.getVisibility() != View.GONE) {
-            frameLeft.setVisibility(View.GONE);
+        final View frameLeft = getFieldView(qtv, "frameLeft");
+        final View frameRight = getFieldView(qtv, "frameRight");
+        final View leftIcon = getFieldView(qtv, "leftShortcut");
+        final View rightIcon = getFieldView(qtv, "rightShortcut");
+
+        if (frameLeft != null) {
+            configureDiscLayout(frameLeft, true);
+            applyRealtimeBlurToFrame(frameLeft);
         }
-        if (frameRight != null && frameRight.getVisibility() != View.GONE) {
-            frameRight.setVisibility(View.GONE);
+        if (frameRight != null) {
+            configureDiscLayout(frameRight, false);
+            applyRealtimeBlurToFrame(frameRight);
         }
 
-        setupShortcutView(getFieldView(qtv, "leftShortcut"), true);
-        setupShortcutView(getFieldView(qtv, "rightShortcut"), false);
+        if (leftIcon != null) {
+            configureDiscLayout(leftIcon, true);
+            leftIcon.setBackground(null);
+            syncFrameWithIcon(frameLeft, leftIcon);
+            leftIcon.invalidate();
+        }
+        if (rightIcon != null) {
+            configureDiscLayout(rightIcon, false);
+            rightIcon.setBackground(null);
+            syncFrameWithIcon(frameRight, rightIcon);
+            rightIcon.invalidate();
+        }
+
+        qtv.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                applyRealtimeBlurToFrame(frameLeft);
+                applyRealtimeBlurToFrame(frameRight);
+            }
+        }, 250L);
     }
 
     private static void drawShortcutIconOnly(View v, Canvas canvas) {
@@ -256,26 +294,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 "com.vivo.systemuiplugin.keyguard.util.ShortcutIcon", cl);
         if (iconCls != null) {
             XposedBridge.log(TAG + ": hooked ShortcutIcon in " + tag);
-            String[] lifecycleMethods = {
-                    "onAttachedToWindow",
-                    "onVisibilityChanged",
-                    "onWindowFocusChanged",
-                    "setImageAlpha",
-                    "updateIconColor"
-            };
-            for (final String lm : lifecycleMethods) {
-                try {
-                    XposedBridge.hookAllMethods(iconCls, lm, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            if (param.thisObject instanceof View) {
-                                scheduleRealtimeGlassBurst((View) param.thisObject);
-                            }
-                        }
-                    });
-                } catch (Throwable ignored) {}
-            }
-
             try {
                 XposedBridge.hookAllMethods(iconCls, "onDraw", new XC_MethodHook() {
                     @Override
