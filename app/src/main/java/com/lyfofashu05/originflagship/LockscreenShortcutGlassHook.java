@@ -198,18 +198,18 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void setForceRecording(View v, boolean force) {
+    private static void enableLockscreenRecording(View v) {
         if (v == null || sDelegatorCls == null) return;
         try {
             Object vri = XposedHelpers.callMethod(v, "getViewRootImpl");
             if (vri == null) return;
             for (Method m : sDelegatorCls.getDeclaredMethods()) {
-                if (!"setMaterialForceRecording".equals(m.getName())) continue;
+                String mn = m.getName();
+                if (!"setMaterialForceRecording".equals(mn) && !"setMaterialInLockscreenScenario".equals(mn)) continue;
                 Class<?>[] pts = m.getParameterTypes();
                 if (pts.length == 2 && pts[0].getName().endsWith("ViewRootImpl") && pts[1] == boolean.class) {
                     m.setAccessible(true);
-                    m.invoke(sDelegatorInstance, vri, force);
-                    return;
+                    m.invoke(sDelegatorInstance, vri, true);
                 }
             }
         } catch (Throwable ignored) {}
@@ -238,12 +238,33 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             synchronized (CAPTURED_VIEW_BLUR) {
                 vCalls = new ArrayList<>(CAPTURED_VIEW_BLUR.values());
             }
-            for (CapturedBlurCall vc : vCalls) {
+            enableLockscreenRecording(v);
+            if (vCalls.isEmpty()) {
+                // Direct fallback using captured Vivo lockscreen FrameLayout material params
                 try {
-                    vc.method.setAccessible(true);
-                    vc.method.invoke(v, vc.args.clone());
+                    Method m = View.class.getMethod("setMaterialCustomized",
+                            float.class, float.class, int.class, float.class, int.class,
+                            int.class, float.class, int.class, int.class, float.class,
+                            int.class, float.class, int.class, int.class);
+                    m.invoke(v, 0.12f, 0.0f, -1, 0.12f, 10, -2829100, 0.2f, 4, -16777216, 0.0f, 0, 1.0f, 0, 0);
                 } catch (Throwable ignored) {}
+            } else {
+                for (CapturedBlurCall vc : vCalls) {
+                    try {
+                        vc.method.setAccessible(true);
+                        vc.method.invoke(v, vc.args.clone());
+                    } catch (Throwable ignored) {}
+                }
             }
+            // Boost blur radius after setMaterialCustomized so blur is strong & visible
+            try {
+                Method m = View.class.getMethod("setMaterialBlurRadius", float.class);
+                m.invoke(v, 150f);
+            } catch (Throwable ignored) {}
+            try {
+                Method m = View.class.getMethod("setMaterialForceUpdateBg", boolean.class);
+                m.invoke(v, true);
+            } catch (Throwable ignored) {}
             try {
                 Method m = View.class.getMethod("setMaterialCornerRadius", float.class);
                 m.invoke(v, radiusPx);
@@ -258,7 +279,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
 
             if (sDelegatorCls != null) {
-                setForceRecording(v, true);
+                enableLockscreenRecording(v);
                 List<CapturedBlurCall> calls;
                 synchronized (CAPTURED_BLUR_CALLS) {
                     calls = new ArrayList<>(CAPTURED_BLUR_CALLS.values());
@@ -280,7 +301,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                         }
                     }
                 }
-                setForceRecording(v, false);
+                // keep lockscreen layer recording enabled
             }
 
             v.invalidateOutline();
@@ -513,6 +534,23 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 "com.vivo.systemuiplugin.keyguard.util.ShortcutIcon", cl);
         if (iconCls != null) {
             XposedBridge.log(TAG + ": hooked ShortcutIcon.onDraw in " + tag);
+            try {
+                XposedBridge.hookAllMethods(iconCls, "onAttachedToWindow", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof View) {
+                            final View sv = (View) param.thisObject;
+                            sv.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    applyWidgetGradeBlur(sv);
+                                    sv.invalidate();
+                                }
+                            });
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
             try {
                 XposedBridge.hookAllMethods(iconCls, "onDraw", new XC_MethodHook() {
                     @Override
