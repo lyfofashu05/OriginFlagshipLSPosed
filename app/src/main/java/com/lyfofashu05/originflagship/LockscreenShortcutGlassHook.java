@@ -93,6 +93,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Set<View> SIZED_SHORTCUTS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Map<String, CapturedBlurCall> CAPTURED_VIEW_BLUR =
+            Collections.synchronizedMap(new LinkedHashMap<>());
+    private static volatile boolean sViewMaterialHooked = false;
     private static final Map<String, CapturedBlurCall> CAPTURED_BLUR_CALLS =
             Collections.synchronizedMap(new LinkedHashMap<>());
 
@@ -231,14 +234,16 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 Method m = View.class.getMethod("enableMaterialClipWhenBlend", boolean.class);
                 m.invoke(v, true);
             } catch (Throwable ignored) {}
-            try {
-                Method m = View.class.getMethod("setMaterialForce", int.class, int.class);
-                m.invoke(v, 1, 0);
-            } catch (Throwable ignored) {}
-            try {
-                Method m = View.class.getMethod("setMaterialBlurRadius", float.class);
-                m.invoke(v, 150f);
-            } catch (Throwable ignored) {}
+            List<CapturedBlurCall> vCalls;
+            synchronized (CAPTURED_VIEW_BLUR) {
+                vCalls = new ArrayList<>(CAPTURED_VIEW_BLUR.values());
+            }
+            for (CapturedBlurCall vc : vCalls) {
+                try {
+                    vc.method.setAccessible(true);
+                    vc.method.invoke(v, vc.args.clone());
+                } catch (Throwable ignored) {}
+            }
             try {
                 Method m = View.class.getMethod("setMaterialCornerRadius", float.class);
                 m.invoke(v, radiusPx);
@@ -531,12 +536,61 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static void hookViewMaterialApi() {
+        if (sViewMaterialHooked) return;
+        sViewMaterialHooked = true;
+        String[] viewMethods = {"setMaterial", "setMaterialCustomized", "setMaterialForce"};
+        for (final String mName : viewMethods) {
+            try {
+                XposedBridge.hookAllMethods(View.class, mName, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(sApplyingBlur.get())) return;
+                        if (!(param.thisObject instanceof View)) return;
+                        View srcView = (View) param.thisObject;
+                        if (ALL_SHORTCUTS.contains(srcView)) return;
+                        if (param.args == null || param.args.length == 0) return;
+
+                        // Skip clear/disable calls like setMaterial(0, ...)
+                        if (param.args[0] instanceof Integer && ((Integer) param.args[0]) <= 0) return;
+                        if (param.args[0] instanceof Float && ((Float) param.args[0]) <= 0f) return;
+
+                        Member mem = param.method;
+                        if (!(mem instanceof Method)) return;
+
+                        String key = mName + "_" + param.args.length;
+                        boolean isNew = !CAPTURED_VIEW_BLUR.containsKey(key);
+                        CAPTURED_VIEW_BLUR.put(key,
+                                new CapturedBlurCall(null, (Method) mem, param.args.clone(), -1));
+
+                        if (isNew) {
+                            XposedBridge.log(TAG + ": captured View." + mName
+                                    + " from " + srcView.getClass().getSimpleName()
+                                    + " args=" + Arrays.toString(param.args));
+                        }
+
+                        List<View> targets;
+                        synchronized (ALL_SHORTCUTS) {
+                            targets = new ArrayList<>(ALL_SHORTCUTS);
+                        }
+                        for (View sv : targets) {
+                            applyWidgetGradeBlur(sv);
+                            sv.invalidate();
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+        XposedBridge.log(TAG + ": hooked android.view.View material blur APIs");
+    }
+
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (lpparam == null) return;
         String pkg = lpparam.packageName;
         if (!"com.android.systemui".equals(pkg) && !"com.vivo.systemuiplugin".equals(pkg)) return;
 
+        hookViewMaterialApi();
         patchClassLoader(lpparam.classLoader, pkg);
 
         if ("com.android.systemui".equals(pkg)) {
