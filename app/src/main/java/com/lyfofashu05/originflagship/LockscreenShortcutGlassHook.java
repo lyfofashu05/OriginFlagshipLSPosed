@@ -41,6 +41,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float CIRCLE_DP = 48f;
     private static final float ICON_RATIO = 0.82f;
     private static final float INWARD_MARGIN_DP = 10f;
+    private static final float BOTTOM_MARGIN_DP = 18f;
 
     // Ultra-clear AGSL rim + smooth bevel overlay (almost zero milky tint so 100% real widget blur shows)
     private static final String AGSL_WIDGET_GLASS_RIM =
@@ -171,6 +172,8 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 lp.height = sizePx;
                 if (lp instanceof ViewGroup.MarginLayoutParams) {
                     ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
+                    int bottomPx = dpToPx(v, BOTTOM_MARGIN_DP);
+                    mlp.bottomMargin += bottomPx;
                     if (isLeft) {
                         mlp.setMarginStart(mlp.getMarginStart() + inwardPx);
                     } else {
@@ -336,6 +339,35 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
         sDelegatorCls = delCls;
         XposedBridge.log(TAG + ": hooked VivoMaterialBlurDelegator in " + tag);
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (Method dm : delCls.getDeclaredMethods()) {
+                sb.append(dm.getName()).append("(");
+                Class<?>[] pts = dm.getParameterTypes();
+                for (int i = 0; i < pts.length; i++) {
+                    if (i > 0) sb.append(",");
+                    sb.append(pts[i].getSimpleName());
+                }
+                sb.append(") | ");
+            }
+            XposedBridge.log(TAG + ": DelegatorMethods -> " + sb.toString());
+        } catch (Throwable ignored) {}
+        try {
+            StringBuilder vsb = new StringBuilder();
+            for (Method vm : View.class.getDeclaredMethods()) {
+                String n = vm.getName().toLowerCase();
+                if (n.contains("blur") || n.contains("material")) {
+                    vsb.append(vm.getName()).append("(");
+                    Class<?>[] pts = vm.getParameterTypes();
+                    for (int i = 0; i < pts.length; i++) {
+                        if (i > 0) vsb.append(",");
+                        vsb.append(pts[i].getSimpleName());
+                    }
+                    vsb.append(") | ");
+                }
+            }
+            XposedBridge.log(TAG + ": ViewBlurMethods -> " + vsb.toString());
+        } catch (Throwable ignored) {}
 
         String[] methodsToCapture = {
                 "setMaterial",
