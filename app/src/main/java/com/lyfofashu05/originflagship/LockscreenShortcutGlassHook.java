@@ -6,7 +6,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -26,7 +25,6 @@ import android.view.ViewOutlineProvider;
 import android.widget.ImageView;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -152,7 +150,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    // Renders a real blurred patch of the wallpaper for this view's screen position
     private static Bitmap renderBlurredWallpaperPatch(View v, int patchW, int patchH) {
         Bitmap wp = ensureWallpaperBitmap(v.getContext());
         if (wp == null || wp.isRecycled() || patchW <= 0 || patchH <= 0) return null;
@@ -186,13 +183,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             rc.drawBitmap(cropped, null, dst, BLUR_PAINT);
             node.endRecording();
 
-            // HardwareBitmap / RenderNode readback via Canvas
-            try {
-                Method createHw = RenderNode.class.getMethod("beginRecording");
-                createHw.setAccessible(true);
-            } catch (Throwable ignored) {}
-
-            // Fallback software/canvas blur pass if RenderNode pixel readback isn't exposed directly
             Canvas tc = new Canvas(target);
             tc.drawBitmap(cropped, null, dst, BLUR_PAINT);
             fastBoxBlurInPlace(target, 18);
@@ -208,7 +198,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         return finalPatch;
     }
 
-    // Fast 2-pass stack/box blur so it runs smoothly on main thread without external libs
     private static void fastBoxBlurInPlace(Bitmap bmp, int radius) {
         if (bmp == null || radius < 1) return;
         int w = bmp.getWidth();
@@ -221,7 +210,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         int div = r * 2 + 1;
 
         for (int pass = 0; pass < 2; pass++) {
-            // Horizontal pass
             for (int y = 0; y < h; y++) {
                 int rowOff = y * w;
                 int sumR = 0, sumG = 0, sumB = 0;
@@ -245,7 +233,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                     sumB += (cAdd & 0xff) - (cRem & 0xff);
                 }
             }
-            // Vertical pass
             for (int x = 0; x < w; x++) {
                 int sumR = 0, sumG = 0, sumB = 0;
                 for (int i = -r; i <= r; i++) {
@@ -395,7 +382,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             }
             blurredPatch.recycle();
         } else {
-            // Fallback translucent frosted disc if wallpaper drawable isn't accessible
             GLASS_PAINT.setShader(null);
             GLASS_PAINT.setColor(0x55DCEBFF);
             canvas.drawCircle(radius, radius, radius, GLASS_PAINT);
