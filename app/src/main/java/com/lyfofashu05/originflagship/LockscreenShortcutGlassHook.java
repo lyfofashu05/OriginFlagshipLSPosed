@@ -39,7 +39,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float CIRCLE_DP = 48f;
     private static final float ICON_RATIO = 0.82f;
     private static final float INWARD_OFFSET_DP = 10f;
-    private static final int BACKDROP_BLUR_RADIUS = 120;
+    private static final int BACKDROP_BLUR_RADIUS = 180;
 
     // Smooth Frosted Liquid Glass overlay (low alpha so real backdrop blur shines through)
     private static final String AGSL_FROSTED_GLASS =
@@ -253,10 +253,45 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                     try {
                         Object[] cloned = c.args.clone();
                         cloned[c.viewArgIdx] = v;
+                        if ("updateWidgetBlurCustomized".equals(c.method.getName())) {
+                            Class<?>[] pts = c.method.getParameterTypes();
+                            for (int i = 0; i < cloned.length; i++) {
+                                if (i == c.viewArgIdx || cloned[i] == null) continue;
+                                if (pts[i] == float.class || cloned[i] instanceof Float) {
+                                    float fv = ((Float) cloned[i]).floatValue();
+                                    if (fv > 1.0f && fv < (float) BACKDROP_BLUR_RADIUS) {
+                                        cloned[i] = (float) BACKDROP_BLUR_RADIUS;
+                                    }
+                                } else if (pts[i] == int.class || cloned[i] instanceof Integer) {
+                                    int iv = ((Integer) cloned[i]).intValue();
+                                    if (iv > 1 && iv < BACKDROP_BLUR_RADIUS) {
+                                        cloned[i] = BACKDROP_BLUR_RADIUS;
+                                    }
+                                }
+                            }
+                        }
                         c.method.setAccessible(true);
                         c.method.invoke(c.receiver, cloned);
                         if (hits != null) hits.append("delegator.").append(c.method.getName()).append(" ");
                     } catch (Throwable ignored) {}
+                }
+                for (Method m : sDelegatorCls.getDeclaredMethods()) {
+                    String mn = m.getName();
+                    if (mn.contains("BlurRadius") || mn.equals("setMaterialBlurRadius") || mn.equals("setBlurRadius")) {
+                        Class<?>[] pts = m.getParameterTypes();
+                        if (pts.length == 2 && View.class.isAssignableFrom(pts[0])) {
+                            try {
+                                m.setAccessible(true);
+                                if (pts[1] == float.class) {
+                                    m.invoke(sDelegatorInstance, v, (float) BACKDROP_BLUR_RADIUS);
+                                    if (hits != null) hits.append("delegator.").append(mn).append("(f) ");
+                                } else if (pts[1] == int.class) {
+                                    m.invoke(sDelegatorInstance, v, BACKDROP_BLUR_RADIUS);
+                                    if (hits != null) hits.append("delegator.").append(mn).append("(i) ");
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                    }
                 }
                 for (Method m : sDelegatorCls.getDeclaredMethods()) {
                     if ("setMaterialCornerRadius".equals(m.getName())) {
