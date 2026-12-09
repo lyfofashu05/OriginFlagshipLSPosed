@@ -1,6 +1,5 @@
 package com.lyfofashu05.originflagship;
 
-import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -9,16 +8,12 @@ import android.graphics.PorterDuffColorFilter;
 import android.graphics.RuntimeShader;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewTreeObserver;
-import android.widget.FrameLayout;
 import android.widget.ImageView;
 
 import java.lang.reflect.Field;
 import java.util.Collections;
-import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 
@@ -35,8 +30,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final String TAG = "OriginLsShortcutGlass";
     private static final float CIRCLE_DP = 48f;
     private static final float ICON_RATIO = 0.72f;
-    private static final float MARGIN_H_DP = 22f;
-    private static final float MARGIN_B_DP = 22f;
 
     // Smooth Frosted Liquid Glass: soft frosted body + smooth bevel + smooth rim highlight
     private static final String AGSL_FROSTED_GLASS =
@@ -75,88 +68,32 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Map<ViewGroup, OverlayHolder> OVERLAYS =
-            Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Set<View> SUPPRESSED_OEM_ICONS =
-            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
-    private static final class OverlayHolder {
-        final FrameLayout container;
-        final CustomAgslButton leftBtn;
-        final CustomAgslButton rightBtn;
-        View leftOem;
-        View rightOem;
-        boolean preDrawAttached = false;
+    private static final Paint SHADER_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint FALLBACK_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final PorterDuffColorFilter WHITE_FILTER =
+            new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
+    private static volatile RuntimeShader sShader;
+    private static volatile boolean sShaderInitDone = false;
 
-        OverlayHolder(FrameLayout container, CustomAgslButton leftBtn, CustomAgslButton rightBtn) {
-            this.container = container;
-            this.leftBtn = leftBtn;
-            this.rightBtn = rightBtn;
-        }
+    static {
+        FALLBACK_PAINT.setStyle(Paint.Style.FILL);
+        FALLBACK_PAINT.setColor(0x45DCE8F5);
     }
 
-    private static final class CustomAgslButton extends View {
-        private final Paint shaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint fallbackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private RuntimeShader shader;
-        private Drawable iconDrawable;
-
-        CustomAgslButton(Context context) {
-            super(context);
-            setWillNotDraw(false);
-            setClickable(false);
-            setFocusable(false);
-            fallbackPaint.setStyle(Paint.Style.FILL);
-            fallbackPaint.setColor(0x45DCE8F5);
+    private static RuntimeShader getShader() {
+        if (!sShaderInitDone) {
+            sShaderInitDone = true;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 try {
-                    shader = new RuntimeShader(AGSL_FROSTED_GLASS);
+                    sShader = new RuntimeShader(AGSL_FROSTED_GLASS);
                 } catch (Throwable t) {
                     XposedBridge.log(TAG + ": RuntimeShader init failed: " + t);
-                    shader = null;
+                    sShader = null;
                 }
             }
         }
-
-        void setIconFromOem(View oemShortcut) {
-            if (oemShortcut instanceof ImageView) {
-                Drawable d = ((ImageView) oemShortcut).getDrawable();
-                if (d != null && d.getConstantState() != null) {
-                    iconDrawable = d.getConstantState().newDrawable(getResources()).mutate();
-                } else {
-                    iconDrawable = d;
-                }
-            }
-            invalidate();
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            int w = getWidth();
-            int h = getHeight();
-            if (w <= 0 || h <= 0) return;
-
-            if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                shader.setFloatUniform("uSize", (float) w, (float) h);
-                shader.setFloatUniform("uFrostBase", 0.78f, 0.87f, 0.96f, 0.28f);
-                shader.setFloatUniform("uRimColor", 0.96f, 0.98f, 1.0f, 0.80f);
-                shaderPaint.setShader(shader);
-                canvas.drawRect(0f, 0f, (float) w, (float) h, shaderPaint);
-            } else {
-                canvas.drawCircle(w * 0.5f, h * 0.5f, Math.min(w, h) * 0.5f, fallbackPaint);
-            }
-
-            if (iconDrawable != null) {
-                int iconSize = Math.round(Math.min(w, h) * ICON_RATIO);
-                int left = (w - iconSize) / 2;
-                int top = (h - iconSize) / 2;
-                iconDrawable.setBounds(left, top, left + iconSize, top + iconSize);
-                iconDrawable.setColorFilter(new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN));
-                iconDrawable.setAlpha(255);
-                iconDrawable.draw(canvas);
-            }
-        }
+        return sShader;
     }
 
     private static int dpToPx(View v, float dp) {
@@ -188,101 +125,60 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    // Mirror only OEM gesture/animation deltas so bottom Gravity anchor stays rock solid
-    private static void mirrorOemMotion(View oem, CustomAgslButton btn) {
-        if (oem == null || btn == null) return;
-
-        int vis = oem.getVisibility();
-        if (btn.getVisibility() != vis) {
-            btn.setVisibility(vis);
-        }
-        if (vis != View.VISIBLE) return;
-
-        btn.setTranslationX(oem.getTranslationX());
-        btn.setTranslationY(oem.getTranslationY());
-        btn.setScaleX(oem.getScaleX());
-        btn.setScaleY(oem.getScaleY());
-        btn.setRotation(oem.getRotation());
-        btn.setAlpha(oem.getAlpha());
-    }
-
-    private static void syncQuickToolView(Object qtvObj) {
+    private static void hideStockFrames(Object qtvObj) {
         if (!(qtvObj instanceof ViewGroup)) return;
-        final ViewGroup qtv = (ViewGroup) qtvObj;
+        ViewGroup qtv = (ViewGroup) qtvObj;
+        qtv.setClipChildren(false);
+        qtv.setClipToPadding(false);
 
-        View leftShortcut = getFieldView(qtv, "leftShortcut");
-        View rightShortcut = getFieldView(qtv, "rightShortcut");
         View frameLeft = getFieldView(qtv, "frameLeft");
         View frameRight = getFieldView(qtv, "frameRight");
+        if (frameLeft != null && frameLeft.getVisibility() != View.GONE) {
+            frameLeft.setVisibility(View.GONE);
+        }
+        if (frameRight != null && frameRight.getVisibility() != View.GONE) {
+            frameRight.setVisibility(View.GONE);
+        }
+    }
 
-        if (frameLeft != null) frameLeft.setVisibility(View.GONE);
-        if (frameRight != null) frameRight.setVisibility(View.GONE);
+    private static void drawFrostedShortcut(View v, Canvas canvas) {
+        if (v == null || canvas == null) return;
+        int w = v.getWidth();
+        int h = v.getHeight();
+        if (w <= 0 || h <= 0) return;
 
-        if (leftShortcut != null) SUPPRESSED_OEM_ICONS.add(leftShortcut);
-        if (rightShortcut != null) SUPPRESSED_OEM_ICONS.add(rightShortcut);
+        int sizePx = dpToPx(v, CIRCLE_DP);
+        float left = (w - sizePx) * 0.5f;
+        float top = (h - sizePx) * 0.5f;
 
-        OverlayHolder holder = OVERLAYS.get(qtv);
-        if (holder == null || holder.container.getParent() != qtv) {
-            Context ctx = qtv.getContext();
-            int sizePx = dpToPx(qtv, CIRCLE_DP);
-            int marginH = dpToPx(qtv, MARGIN_H_DP);
-            int marginB = dpToPx(qtv, MARGIN_B_DP);
+        int save = canvas.save();
+        canvas.translate(left, top);
 
-            FrameLayout overlay = new FrameLayout(ctx);
-            overlay.setClickable(false);
-            overlay.setFocusable(false);
-            overlay.setClipChildren(false);
-            overlay.setClipToPadding(false);
-
-            CustomAgslButton leftBtn = new CustomAgslButton(ctx);
-            FrameLayout.LayoutParams lpLeft = new FrameLayout.LayoutParams(
-                    sizePx, sizePx, Gravity.BOTTOM | Gravity.START);
-            lpLeft.leftMargin = marginH;
-            lpLeft.bottomMargin = marginB;
-            overlay.addView(leftBtn, lpLeft);
-
-            CustomAgslButton rightBtn = new CustomAgslButton(ctx);
-            FrameLayout.LayoutParams lpRight = new FrameLayout.LayoutParams(
-                    sizePx, sizePx, Gravity.BOTTOM | Gravity.END);
-            lpRight.rightMargin = marginH;
-            lpRight.bottomMargin = marginB;
-            overlay.addView(rightBtn, lpRight);
-
-            ViewGroup.LayoutParams ovLp = new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT);
-            qtv.setClipChildren(false);
-            qtv.setClipToPadding(false);
-            qtv.addView(overlay, ovLp);
-            overlay.setTranslationZ(10f);
-
-            holder = new OverlayHolder(overlay, leftBtn, rightBtn);
-            OVERLAYS.put(qtv, holder);
-            XposedBridge.log(TAG + ": attached bottom-anchored 48dp frosted AGSL overlay");
+        RuntimeShader shader = getShader();
+        if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            shader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
+            shader.setFloatUniform("uFrostBase", 0.78f, 0.87f, 0.96f, 0.28f);
+            shader.setFloatUniform("uRimColor", 0.96f, 0.98f, 1.0f, 0.80f);
+            SHADER_PAINT.setShader(shader);
+            canvas.drawRect(0f, 0f, (float) sizePx, (float) sizePx, SHADER_PAINT);
+        } else {
+            canvas.drawCircle(sizePx * 0.5f, sizePx * 0.5f, sizePx * 0.5f, FALLBACK_PAINT);
         }
 
-        holder.leftOem = leftShortcut;
-        holder.rightOem = rightShortcut;
-        holder.leftBtn.setIconFromOem(leftShortcut);
-        holder.rightBtn.setIconFromOem(rightShortcut);
-
-        if (!holder.preDrawAttached) {
-            holder.preDrawAttached = true;
-            final OverlayHolder hRef = holder;
-            qtv.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
-                @Override
-                public boolean onPreDraw() {
-                    mirrorOemMotion(hRef.leftOem, hRef.leftBtn);
-                    mirrorOemMotion(hRef.rightOem, hRef.rightBtn);
-                    return true;
-                }
-            });
+        if (v instanceof ImageView) {
+            Drawable d = ((ImageView) v).getDrawable();
+            if (d != null) {
+                int iconSize = Math.round(sizePx * ICON_RATIO);
+                int il = (sizePx - iconSize) / 2;
+                int it = (sizePx - iconSize) / 2;
+                d.setBounds(il, it, il + iconSize, it + iconSize);
+                d.setColorFilter(WHITE_FILTER);
+                d.setAlpha(255);
+                d.draw(canvas);
+            }
         }
 
-        mirrorOemMotion(leftShortcut, holder.leftBtn);
-        mirrorOemMotion(rightShortcut, holder.rightBtn);
-        holder.container.bringToFront();
-        holder.container.invalidate();
+        canvas.restoreToCount(save);
     }
 
     private static void patchClassLoader(ClassLoader cl, String tag) {
@@ -294,22 +190,16 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + ": hooked QuickToolView in " + tag);
             String[] methods = {
                     "onFinishInflate",
-                    "updateIconByInfo",
-                    "updateLeftToolView",
-                    "updateRightToolView",
-                    "updateLeftQuickToolVisible",
                     "updateShortcutBackground",
                     "updateEditState",
-                    "initToThemeEdit",
-                    "updateQuickToolViewAnim",
-                    "onVisibilityAggregated"
+                    "initToThemeEdit"
             };
             for (final String m : methods) {
                 try {
                     XposedBridge.hookAllMethods(qtvCls, m, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            syncQuickToolView(param.thisObject);
+                            hideStockFrames(param.thisObject);
                         }
                     });
                 } catch (Throwable ignored) {}
@@ -319,11 +209,22 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         Class<?> iconCls = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.keyguard.util.ShortcutIcon", cl);
         if (iconCls != null) {
+            XposedBridge.log(TAG + ": hooked ShortcutIcon.onDraw in " + tag);
             try {
                 XposedBridge.hookAllMethods(iconCls, "onDraw", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.thisObject instanceof View && SUPPRESSED_OEM_ICONS.contains(param.thisObject)) {
+                        if (param.thisObject instanceof View
+                                && param.args != null
+                                && param.args.length > 0
+                                && param.args[0] instanceof Canvas) {
+                            View v = (View) param.thisObject;
+                            if (v.getParent() instanceof ViewGroup) {
+                                ViewGroup p = (ViewGroup) v.getParent();
+                                p.setClipChildren(false);
+                                p.setClipToPadding(false);
+                            }
+                            drawFrostedShortcut(v, (Canvas) param.args[0]);
                             param.setResult(null);
                         }
                     }
