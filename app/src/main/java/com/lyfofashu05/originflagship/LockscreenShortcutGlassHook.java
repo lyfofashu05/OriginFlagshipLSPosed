@@ -15,8 +15,13 @@ import android.view.ViewOutlineProvider;
 import android.widget.ImageView;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Member;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 
@@ -36,7 +41,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float INWARD_OFFSET_DP = 10f;
     private static final int BACKDROP_BLUR_RADIUS = 120;
 
-    // Smooth Frosted Liquid Glass: translucent enough for heavy behind-view blur to shine through
+    // Smooth Frosted Liquid Glass overlay (low alpha so real backdrop blur shines through)
     private static final String AGSL_FROSTED_GLASS =
             "uniform vec2 uSize;\n" +
             "uniform vec4 uFrostBase;\n" +
@@ -52,24 +57,38 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.955, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    float grain = (hash(floor(fragCoord * 0.85)) - 0.5) * 0.03;\n" +
+            "    float grain = (hash(floor(fragCoord * 0.85)) - 0.5) * 0.028;\n" +
             "    float dome = pow(max(0.0, 1.0 - dist * dist), 1.35);\n" +
             "    float smoothBevel = smoothstep(0.58, 0.98, dist);\n" +
-            "    vec3 bodyRgb = uFrostBase.rgb + vec3(dome * 0.08 + smoothBevel * 0.10 + grain);\n" +
-            "    float bodyAlpha = clamp(uFrostBase.a + smoothBevel * 0.08, 0.0, 0.36);\n" +
+            "    vec3 bodyRgb = uFrostBase.rgb + vec3(dome * 0.07 + smoothBevel * 0.09 + grain);\n" +
+            "    float bodyAlpha = clamp(uFrostBase.a + smoothBevel * 0.07, 0.0, 0.30);\n" +
             "    vec4 col = vec4(bodyRgb, bodyAlpha);\n" +
             "    float rimBand = exp(-pow((dist - 0.935) / 0.055, 2.0));\n" +
             "    vec2 tlDir = normalize(vec2(-0.70, -0.71));\n" +
             "    vec2 brDir = normalize(vec2(0.70, 0.71));\n" +
             "    float tlMask = pow(max(0.0, dot(dir, tlDir)), 2.0);\n" +
             "    float brMask = pow(max(0.0, dot(dir, brDir)), 2.2);\n" +
-            "    float rimWeight = rimBand * (0.20 + tlMask * 0.50 + brMask * 0.40);\n" +
+            "    float rimWeight = rimBand * (0.18 + tlMask * 0.52 + brMask * 0.42);\n" +
             "    col = mix(col, uRimColor, clamp(rimWeight, 0.0, 0.75));\n" +
-            "    float innerGlow = exp(-pow((dist - 0.80) / 0.09, 2.0)) * (tlMask * 0.10 + brMask * 0.08);\n" +
+            "    float innerGlow = exp(-pow((dist - 0.80) / 0.09, 2.0)) * (tlMask * 0.09 + brMask * 0.07);\n" +
             "    col.rgb += vec3(innerGlow);\n" +
             "    col.a = clamp(col.a + innerGlow * 0.35, 0.0, 1.0) * aa;\n" +
             "    return half4(col.rgb * col.a, col.a);\n" +
             "}\n";
+
+    private static final class CapturedBlurCall {
+        final Object receiver;
+        final Method method;
+        final Object[] args;
+        final int viewArgIdx;
+
+        CapturedBlurCall(Object receiver, Method method, Object[] args, int viewArgIdx) {
+            this.receiver = receiver;
+            this.method = method;
+            this.args = args;
+            this.viewArgIdx = viewArgIdx;
+        }
+    }
 
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
@@ -77,8 +96,16 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Set<View> RIGHT_SHORTCUTS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Set<View> BLUR_CONFIGURED =
+    private static final Set<View> ALL_SHORTCUTS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Set<View> BLUR_LOGGED =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Map<String, CapturedBlurCall> CAPTURED_BLUR_CALLS =
+            Collections.synchronizedMap(new LinkedHashMap<>());
+
+    private static volatile Class<?> sDelegatorCls = null;
+    private static volatile Object sDelegatorInstance = null;
+    private static final ThreadLocal<Boolean> sApplyingBlur = ThreadLocal.withInitial(() -> false);
 
     private static final Paint SHADER_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint FALLBACK_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -89,7 +116,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
     static {
         FALLBACK_PAINT.setStyle(Paint.Style.FILL);
-        FALLBACK_PAINT.setColor(0x36DCE8F5);
+        FALLBACK_PAINT.setColor(0x30DCE8F5);
     }
 
     private static RuntimeShader getShader() {
@@ -156,41 +183,104 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
     };
 
-    private static void applyNativeBehindBlur(View v) {
-        if (v == null || !BLUR_CONFIGURED.add(v)) return;
+    private static boolean invokeViewMethod(View v, String name, Class<?> paramType, Object arg, StringBuilder hitLog) {
         try {
+            Method m = View.class.getMethod(name, paramType);
+            m.setAccessible(true);
+            m.invoke(v, arg);
+            if (hitLog != null) hitLog.append(name).append("(").append(arg).append(") ");
+            return true;
+        } catch (Throwable ignored) {
+            try {
+                Method m = View.class.getDeclaredMethod(name, paramType);
+                m.setAccessible(true);
+                m.invoke(v, arg);
+                if (hitLog != null) hitLog.append(name).append("(").append(arg).append(") ");
+                return true;
+            } catch (Throwable ignored2) {
+                return false;
+            }
+        }
+    }
+
+    private static void setForceRecording(View v, boolean force) {
+        if (v == null || sDelegatorCls == null) return;
+        try {
+            Object vri = XposedHelpers.callMethod(v, "getViewRootImpl");
+            if (vri == null) return;
+            for (Method m : sDelegatorCls.getDeclaredMethods()) {
+                if (!"setMaterialForceRecording".equals(m.getName())) continue;
+                Class<?>[] pts = m.getParameterTypes();
+                if (pts.length == 2 && pts[0].getName().endsWith("ViewRootImpl") && pts[1] == boolean.class) {
+                    m.setAccessible(true);
+                    m.invoke(sDelegatorInstance, vri, force);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void forceNativeBehindBlur(View v) {
+        if (v == null || Boolean.TRUE.equals(sApplyingBlur.get())) return;
+        sApplyingBlur.set(true);
+        try {
+            int sizePx = dpToPx(v, CIRCLE_DP);
+            float radiusPx = sizePx * 0.5f;
+
             v.setOutlineProvider(OVAL_BLUR_OUTLINE);
             v.setClipToOutline(true);
-        } catch (Throwable ignored) {}
 
-        // Enable Vivo/Android native behind-view blur without distorting foreground icon
-        String[] boolMethods = {"setWindowBlurAutoClipToOutline", "setBlurEnabled"};
-        for (String mn : boolMethods) {
-            try {
-                Method m = View.class.getMethod(mn, boolean.class);
-                m.invoke(v, true);
-            } catch (Throwable ignored) {}
+            boolean shouldLog = BLUR_LOGGED.add(v);
+            StringBuilder hits = shouldLog ? new StringBuilder() : null;
+
+            // 1. Direct Vivo / Android hidden View backdrop blur APIs
+            invokeViewMethod(v, "setWindowBlurAutoClipToOutline", boolean.class, true, hits);
+            invokeViewMethod(v, "setBlurMode", int.class, 1, hits);
+            invokeViewMethod(v, "setBlurRadius", float.class, (float) BACKDROP_BLUR_RADIUS, hits);
+            invokeViewMethod(v, "setBlurRadius", int.class, BACKDROP_BLUR_RADIUS, hits);
+            invokeViewMethod(v, "setBlurCornerRadius", float.class, radiusPx, hits);
+            invokeViewMethod(v, "setBackgroundBlurRadius", int.class, BACKDROP_BLUR_RADIUS, hits);
+            invokeViewMethod(v, "setBackdropBlur", boolean.class, true, hits);
+
+            // 2. Replay VivoMaterialBlurDelegator backdrop blur ONLY (NO setLiquidGlassEffect so icon stays crisp)
+            if (sDelegatorCls != null) {
+                setForceRecording(v, true);
+                List<CapturedBlurCall> calls;
+                synchronized (CAPTURED_BLUR_CALLS) {
+                    calls = new ArrayList<>(CAPTURED_BLUR_CALLS.values());
+                }
+                for (CapturedBlurCall c : calls) {
+                    try {
+                        Object[] cloned = c.args.clone();
+                        cloned[c.viewArgIdx] = v;
+                        c.method.setAccessible(true);
+                        c.method.invoke(c.receiver, cloned);
+                        if (hits != null) hits.append("delegator.").append(c.method.getName()).append(" ");
+                    } catch (Throwable ignored) {}
+                }
+                for (Method m : sDelegatorCls.getDeclaredMethods()) {
+                    if ("setMaterialCornerRadius".equals(m.getName())) {
+                        Class<?>[] pts = m.getParameterTypes();
+                        if (pts.length == 2 && View.class.isAssignableFrom(pts[0]) && pts[1] == float.class) {
+                            m.setAccessible(true);
+                            m.invoke(sDelegatorInstance, v, radiusPx);
+                            if (hits != null) hits.append("delegator.setMaterialCornerRadius ");
+                        }
+                    }
+                }
+                setForceRecording(v, false);
+            }
+
+            v.invalidateOutline();
+
+            if (shouldLog) {
+                XposedBridge.log(TAG + ": blur APIs applied -> [" + (hits.length() > 0 ? hits.toString().trim() : "NONE") + "]");
+            }
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": forceNativeBehindBlur err: " + t);
+        } finally {
+            sApplyingBlur.set(false);
         }
-
-        String[] intMethods = {
-                "setBackgroundBlurRadius",
-                "setWindowBlurRadius",
-                "setBlurRadius",
-                "setVivoBlurRadius"
-        };
-        for (String mn : intMethods) {
-            try {
-                Method m = View.class.getMethod(mn, int.class);
-                m.invoke(v, BACKDROP_BLUR_RADIUS);
-            } catch (Throwable ignored) {}
-        }
-
-        try {
-            Method m = View.class.getMethod("setBlurRadius", float.class);
-            m.invoke(v, (float) BACKDROP_BLUR_RADIUS);
-        } catch (Throwable ignored) {}
-
-        v.invalidateOutline();
     }
 
     private static void setupQuickToolView(Object qtvObj) {
@@ -212,14 +302,14 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         View rightShortcut = getFieldView(qtv, "rightShortcut");
         if (leftShortcut != null) {
             LEFT_SHORTCUTS.add(leftShortcut);
-            applyNativeBehindBlur(leftShortcut);
-            leftShortcut.invalidateOutline();
+            ALL_SHORTCUTS.add(leftShortcut);
+            forceNativeBehindBlur(leftShortcut);
             leftShortcut.invalidate();
         }
         if (rightShortcut != null) {
             RIGHT_SHORTCUTS.add(rightShortcut);
-            applyNativeBehindBlur(rightShortcut);
-            rightShortcut.invalidateOutline();
+            ALL_SHORTCUTS.add(rightShortcut);
+            forceNativeBehindBlur(rightShortcut);
             rightShortcut.invalidate();
         }
     }
@@ -230,7 +320,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         int h = v.getHeight();
         if (w <= 0 || h <= 0) return;
 
-        applyNativeBehindBlur(v);
+        if (ALL_SHORTCUTS.add(v)) {
+            forceNativeBehindBlur(v);
+        }
 
         int sizePx = dpToPx(v, CIRCLE_DP);
         float left = (w - sizePx) * 0.5f + getInwardOffsetPx(v);
@@ -242,7 +334,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         RuntimeShader shader = getShader();
         if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             shader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
-            shader.setFloatUniform("uFrostBase", 0.78f, 0.87f, 0.96f, 0.18f);
+            shader.setFloatUniform("uFrostBase", 0.78f, 0.87f, 0.96f, 0.14f);
             shader.setFloatUniform("uRimColor", 0.96f, 0.98f, 1.0f, 0.82f);
             SHADER_PAINT.setShader(shader);
             canvas.drawRect(0f, 0f, (float) sizePx, (float) sizePx, SHADER_PAINT);
@@ -266,8 +358,69 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         canvas.restoreToCount(save);
     }
 
+    private static void hookDelegator(ClassLoader cl, String tag) {
+        Class<?> delCls = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.keyguard.blur.VivoMaterialBlurDelegator", cl);
+        if (delCls == null) return;
+
+        sDelegatorCls = delCls;
+        XposedBridge.log(TAG + ": hooked VivoMaterialBlurDelegator in " + tag);
+
+        // Capture ONLY backdrop blur material calls (skip setLiquidGlassEffect so icons stay sharp)
+        String[] methodsToCapture = {
+                "setMaterial",
+                "updateWidgetBlurCustomized"
+        };
+
+        for (final String mName : methodsToCapture) {
+            try {
+                XposedBridge.hookAllMethods(delCls, mName, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(sApplyingBlur.get())) return;
+                        if (param.args == null || param.args.length == 0) return;
+
+                        int viewIdx = -1;
+                        for (int i = 0; i < param.args.length; i++) {
+                            if (param.args[i] instanceof View) {
+                                viewIdx = i;
+                                break;
+                            }
+                        }
+                        if (viewIdx < 0) return;
+
+                        View srcView = (View) param.args[viewIdx];
+                        if (ALL_SHORTCUTS.contains(srcView)) return;
+
+                        if (param.thisObject != null) {
+                            sDelegatorInstance = param.thisObject;
+                        }
+
+                        Member mem = param.method;
+                        if (!(mem instanceof Method)) return;
+
+                        CAPTURED_BLUR_CALLS.put(mName,
+                                new CapturedBlurCall(param.thisObject, (Method) mem, param.args.clone(), viewIdx));
+
+                        List<View> targets;
+                        synchronized (ALL_SHORTCUTS) {
+                            targets = new ArrayList<>(ALL_SHORTCUTS);
+                        }
+                        for (View sv : targets) {
+                            BLUR_LOGGED.remove(sv);
+                            forceNativeBehindBlur(sv);
+                            sv.invalidate();
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private static void patchClassLoader(ClassLoader cl, String tag) {
         if (cl == null || !PATCHED_CLS.add(cl)) return;
+
+        hookDelegator(cl, tag);
 
         Class<?> qtvCls = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.keyguard.tools.QuickToolView", cl);
