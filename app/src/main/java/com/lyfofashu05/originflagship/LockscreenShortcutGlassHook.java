@@ -9,9 +9,10 @@ import android.graphics.PorterDuffColorFilter;
 import android.graphics.RuntimeShader;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 
@@ -33,8 +34,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginLsShortcutGlass";
     private static final float CIRCLE_DP = 48f;
-    private static final float MARGIN_HORIZONTAL_DP = 26f;
-    private static final float MARGIN_BOTTOM_DP = 26f;
+    private static final float ICON_RATIO = 0.58f;
 
     // Full AGSL Liquid Glass: max bevel, convex lens dome refraction, no milky fog,
     // top-left faded shimmer rim + bottom-right island highlight, subtle bg-matched tint
@@ -51,15 +51,12 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.965, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Max bevel & convex lens dome curvature\n" +
             "    float bevel = smoothstep(0.52, 0.99, dist);\n" +
             "    float lensDome = pow(max(0.0, 1.0 - dist * dist), 1.45);\n" +
             "    float refraction = clamp(pow(dist, 2.3) * 0.44 + bevel * 0.36, 0.0, 0.78);\n" +
-            "    // Non-milky subtle background-matched tint + glass depth\n" +
             "    vec3 bodyRgb = uBgTint.rgb * (0.78 + 0.45 * lensDome) + vec3(refraction * 0.24);\n" +
             "    float bodyAlpha = clamp(uBgTint.a + bevel * 0.12, 0.0, 0.42);\n" +
             "    vec4 col = vec4(bodyRgb, bodyAlpha);\n" +
-            "    // Rim strictly on top-left (faded shimmer) and bottom-right (island highlight)\n" +
             "    float rimBand = exp(-pow((dist - 0.945) / 0.030, 2.0));\n" +
             "    vec2 tlDir = normalize(vec2(-0.72, -0.69));\n" +
             "    vec2 brDir = normalize(vec2(0.72, 0.69));\n" +
@@ -70,7 +67,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float brWeight = rimBand * brMask * 0.92;\n" +
             "    col = mix(col, uTopLeftRim, clamp(tlWeight, 0.0, 0.76));\n" +
             "    col = mix(col, uBotRightRim, clamp(brWeight, 0.0, 0.96));\n" +
-            "    // Inner bevel catchlight for liquid lens illusion\n" +
             "    float innerCatch = exp(-pow((dist - 0.83) / 0.055, 2.0)) * (tlMask * 0.16 + brMask * 0.26);\n" +
             "    col.rgb += vec3(innerCatch);\n" +
             "    col.a = clamp(col.a + innerCatch * 0.55, 0.0, 1.0) * aa;\n" +
@@ -81,11 +77,16 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Map<ViewGroup, OverlayHolder> OVERLAYS =
             Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Set<View> SUPPRESSED_OEM_ICONS =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     private static final class OverlayHolder {
         final FrameLayout container;
         final CustomAgslButton leftBtn;
         final CustomAgslButton rightBtn;
+        View leftOem;
+        View rightOem;
+        boolean preDrawAttached = false;
 
         OverlayHolder(FrameLayout container, CustomAgslButton leftBtn, CustomAgslButton rightBtn) {
             this.container = container;
@@ -126,9 +127,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                     iconDrawable = d;
                 }
             }
-            if (oemShortcut != null) {
-                setVisibility(oemShortcut.getVisibility());
-            }
             invalidate();
         }
 
@@ -139,7 +137,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             int h = getHeight();
             if (w <= 0 || h <= 0) return;
 
-            // 1. Draw AGSL Liquid Glass 48dp circle
             if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 shader.setFloatUniform("uSize", (float) w, (float) h);
                 shader.setFloatUniform("uBgTint", 0.14f, 0.38f, 0.58f, 0.18f);
@@ -151,14 +148,13 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 canvas.drawCircle(w * 0.5f, h * 0.5f, Math.min(w, h) * 0.5f, fallbackPaint);
             }
 
-            // 2. Draw OEM icon dead-center inside the 48dp circle
             if (iconDrawable != null) {
-                int iconSize = Math.round(Math.min(w, h) * 0.46f);
+                int iconSize = Math.round(Math.min(w, h) * ICON_RATIO);
                 int left = (w - iconSize) / 2;
                 int top = (h - iconSize) / 2;
                 iconDrawable.setBounds(left, top, left + iconSize, top + iconSize);
                 iconDrawable.setColorFilter(new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN));
-                iconDrawable.setAlpha(245);
+                iconDrawable.setAlpha(250);
                 iconDrawable.draw(canvas);
             }
         }
@@ -193,27 +189,65 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         return null;
     }
 
+    // Follow OEM shortcut's live position, swipe translation, scale, and alpha 1:1
+    private static void followOemShortcut(ViewGroup root, View oem, CustomAgslButton btn) {
+        if (root == null || oem == null || btn == null) return;
+
+        int vis = oem.getVisibility();
+        if (btn.getVisibility() != vis) {
+            btn.setVisibility(vis);
+        }
+        if (vis != View.VISIBLE || oem.getWidth() <= 0 || oem.getHeight() <= 0) return;
+
+        int padL = oem.getPaddingLeft();
+        int padR = oem.getPaddingRight();
+        int padT = oem.getPaddingTop();
+        int padB = oem.getPaddingBottom();
+        int contentW = oem.getWidth() - padL - padR;
+        int contentH = oem.getHeight() - padT - padB;
+
+        float cx = (contentW > 0) ? (padL + contentW * 0.5f) : (oem.getWidth() * 0.5f);
+        float cy = (contentH > 0) ? (padT + contentH * 0.5f) : (oem.getHeight() * 0.5f);
+
+        View cur = oem;
+        while (cur != null && cur != root) {
+            cx += cur.getLeft() + cur.getTranslationX();
+            cy += cur.getTop() + cur.getTranslationY();
+            ViewParent p = cur.getParent();
+            cur = (p instanceof View) ? (View) p : null;
+        }
+
+        int bw = btn.getWidth() > 0 ? btn.getWidth() : dpToPx(root, CIRCLE_DP);
+        int bh = btn.getHeight() > 0 ? btn.getHeight() : dpToPx(root, CIRCLE_DP);
+
+        btn.setX(cx - bw * 0.5f);
+        btn.setY(cy - bh * 0.5f);
+        btn.setScaleX(oem.getScaleX());
+        btn.setScaleY(oem.getScaleY());
+        btn.setRotation(oem.getRotation());
+        btn.setAlpha(oem.getAlpha());
+    }
+
     private static void syncQuickToolView(Object qtvObj) {
         if (!(qtvObj instanceof ViewGroup)) return;
-        ViewGroup qtv = (ViewGroup) qtvObj;
+        final ViewGroup qtv = (ViewGroup) qtvObj;
 
         View leftShortcut = getFieldView(qtv, "leftShortcut");
         View rightShortcut = getFieldView(qtv, "rightShortcut");
         View frameLeft = getFieldView(qtv, "frameLeft");
         View frameRight = getFieldView(qtv, "frameRight");
 
-        // Hide OEM frames & make OEM shortcuts invisible while keeping touch/swipe active
         if (frameLeft != null) frameLeft.setVisibility(View.GONE);
         if (frameRight != null) frameRight.setVisibility(View.GONE);
-        if (leftShortcut != null) leftShortcut.setAlpha(0f);
-        if (rightShortcut != null) rightShortcut.setAlpha(0f);
+
+        // Suppress OEM drawing via onDraw hook (keeps native alpha/touch/swipe untouched)
+        if (leftShortcut != null) SUPPRESSED_OEM_ICONS.add(leftShortcut);
+        if (rightShortcut != null) SUPPRESSED_OEM_ICONS.add(rightShortcut);
 
         OverlayHolder holder = OVERLAYS.get(qtv);
         if (holder == null || holder.container.getParent() != qtv) {
             Context ctx = qtv.getContext();
             int sizePx = dpToPx(qtv, CIRCLE_DP);
-            int marginH = dpToPx(qtv, MARGIN_HORIZONTAL_DP);
-            int marginB = dpToPx(qtv, MARGIN_BOTTOM_DP);
 
             FrameLayout overlay = new FrameLayout(ctx);
             overlay.setClickable(false);
@@ -222,32 +256,44 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             overlay.setClipToPadding(false);
 
             CustomAgslButton leftBtn = new CustomAgslButton(ctx);
-            FrameLayout.LayoutParams lpLeft = new FrameLayout.LayoutParams(
-                    sizePx, sizePx, Gravity.BOTTOM | Gravity.START);
-            lpLeft.leftMargin = marginH;
-            lpLeft.bottomMargin = marginB;
-            overlay.addView(leftBtn, lpLeft);
+            overlay.addView(leftBtn, new FrameLayout.LayoutParams(sizePx, sizePx));
 
             CustomAgslButton rightBtn = new CustomAgslButton(ctx);
-            FrameLayout.LayoutParams lpRight = new FrameLayout.LayoutParams(
-                    sizePx, sizePx, Gravity.BOTTOM | Gravity.END);
-            lpRight.rightMargin = marginH;
-            lpRight.bottomMargin = marginB;
-            overlay.addView(rightBtn, lpRight);
+            overlay.addView(rightBtn, new FrameLayout.LayoutParams(sizePx, sizePx));
 
             ViewGroup.LayoutParams ovLp = new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT);
+            qtv.setClipChildren(false);
+            qtv.setClipToPadding(false);
             qtv.addView(overlay, ovLp);
             overlay.setTranslationZ(10f);
 
             holder = new OverlayHolder(overlay, leftBtn, rightBtn);
             OVERLAYS.put(qtv, holder);
-            XposedBridge.log(TAG + ": attached custom 48dp AGSL shortcut overlay to QuickToolView");
+            XposedBridge.log(TAG + ": attached finger-following 48dp AGSL overlay");
         }
 
+        holder.leftOem = leftShortcut;
+        holder.rightOem = rightShortcut;
         holder.leftBtn.setIconFromOem(leftShortcut);
         holder.rightBtn.setIconFromOem(rightShortcut);
+
+        if (!holder.preDrawAttached) {
+            holder.preDrawAttached = true;
+            final OverlayHolder hRef = holder;
+            qtv.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                @Override
+                public boolean onPreDraw() {
+                    followOemShortcut(qtv, hRef.leftOem, hRef.leftBtn);
+                    followOemShortcut(qtv, hRef.rightOem, hRef.rightBtn);
+                    return true;
+                }
+            });
+        }
+
+        followOemShortcut(qtv, leftShortcut, holder.leftBtn);
+        followOemShortcut(qtv, rightShortcut, holder.rightBtn);
         holder.container.bringToFront();
         holder.container.invalidate();
     }
@@ -281,6 +327,21 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                     });
                 } catch (Throwable ignored) {}
             }
+        }
+
+        Class<?> iconCls = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.keyguard.util.ShortcutIcon", cl);
+        if (iconCls != null) {
+            try {
+                XposedBridge.hookAllMethods(iconCls, "onDraw", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof View && SUPPRESSED_OEM_ICONS.contains(param.thisObject)) {
+                            param.setResult(null);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
         }
     }
 
