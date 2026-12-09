@@ -222,8 +222,33 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             v.setOutlineProvider(FULL_OVAL_OUTLINE);
             v.setClipToOutline(true);
 
+            // Direct Vivo View native backdrop blur APIs (works even without widgets)
             try {
                 Method m = View.class.getMethod("setWindowBlurAutoClipToOutline", boolean.class);
+                m.invoke(v, true);
+            } catch (Throwable ignored) {}
+            try {
+                Method m = View.class.getMethod("enableMaterialClipWhenBlend", boolean.class);
+                m.invoke(v, true);
+            } catch (Throwable ignored) {}
+            try {
+                Method m = View.class.getMethod("setMaterialForce", int.class, int.class);
+                m.invoke(v, 1, 0);
+            } catch (Throwable ignored) {}
+            try {
+                Method m = View.class.getMethod("setMaterialBlurRadius", float.class);
+                m.invoke(v, 150f);
+            } catch (Throwable ignored) {}
+            try {
+                Method m = View.class.getMethod("setMaterialCornerRadius", float.class);
+                m.invoke(v, radiusPx);
+            } catch (Throwable ignored) {}
+            try {
+                Method m = View.class.getMethod("setMaterialAlpha", float.class);
+                m.invoke(v, 1.0f);
+            } catch (Throwable ignored) {}
+            try {
+                Method m = View.class.getMethod("setMaterialForceUpdateBg", boolean.class);
                 m.invoke(v, true);
             } catch (Throwable ignored) {}
 
