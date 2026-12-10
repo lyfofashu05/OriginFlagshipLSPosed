@@ -46,13 +46,11 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float ICON_RATIO = 0.82f;
     private static final float INWARD_MARGIN_DP = 10f;
     private static final float BOTTOM_MARGIN_DP = 18f;
-    // Reduced base blur; optical diffusion blur happens inside AGSL shader
     private static final float BLUR_SIGMA = 10f;
-    // Shorter swipe-up threshold multiplier (1.85x sensitivity = ~46% less drag needed)
     private static final float SWIPE_GAIN = 4.20f;
     private static final float TOUCH_TAP_DAMP_DP = 12f;
 
-    // Clean smooth glass dome shader (no diffusion jitter, 10px blur sigma, thick TL/BR rim at 0.6 sat, max bevel refraction)
+    // Plain smooth frosted glass interior + gentle convex refraction + thick TL/BR rim (0.6 sat)
     private static final String AGSL_PLAIN_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
@@ -65,19 +63,19 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.985, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Max optical bevel & convex lens refraction\n" +
-            "    float domeCurve = pow(clamp(dist, 0.0, 1.0), 1.05);\n" +
-            "    float edgeWall = smoothstep(0.54, 1.0, dist);\n" +
-            "    float bendAmount = domeCurve * 0.82 + pow(edgeWall, 1.15) * 0.52;\n" +
+            "    // Gentle convex refraction so dark peripheral pixels aren't pulled into the disc\n" +
+            "    float domeCurve = pow(clamp(dist, 0.0, 1.0), 1.35);\n" +
+            "    float bendAmount = domeCurve * 0.34;\n" +
             "    vec2 refractedCoord = clamp(fragCoord - dir * (bendAmount * radius), vec2(0.0), maxCoord);\n" +
-            "    float caShift = smoothstep(0.28, 0.98, dist) * 5.8;\n" +
+            "    float caShift = smoothstep(0.45, 0.98, dist) * 2.4;\n" +
             "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), maxCoord)).r;\n" +
             "    half gCh = uBg.eval(refractedCoord).g;\n" +
             "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), maxCoord)).b;\n" +
             "    half3 baseRgb = half3(rCh, gCh, bCh);\n" +
-            "    // Interior blur: exact 1.22 saturation with 100% stock brightness\n" +
+            "    // Plain smooth frost interior: clean luminance balance + subtle milky frost veil\n" +
             "    half luma = dot(baseRgb, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    half3 interiorRgb = clamp(mix(half3(luma), baseRgb, half(1.22)), half3(0.0), half3(1.0));\n" +
+            "    half3 cleanRgb = clamp(mix(half3(luma), baseRgb, half(1.06)), half3(0.0), half3(1.0));\n" +
+            "    half3 interiorRgb = mix(cleanRgb, half3(0.95, 0.975, 1.0), half(0.15));\n" +
             "    // Adaptive blur-colored rim tint at 0.6 saturation + boosted brightness\n" +
             "    half3 vividRimTint = clamp(mix(half3(luma), baseRgb, half(0.6)) * half(1.48) + half3(0.14), half3(0.0), half3(1.0));\n" +
             "    // Thick (~4.8px outer + ~13px inward) rim strictly on top-left & bottom-right\n" +
@@ -109,7 +107,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "        return uIcon.eval(clamp(fragCoord, vec2(0.0), maxCoord));\n" +
             "    }\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Gentle convex warp near the disc edge on touch\n" +
             "    float edgePull = smoothstep(0.32, 0.98, dist) * (0.24 * uTouchBend);\n" +
             "    vec2 warped = fragCoord - dir * (edgePull * radius);\n" +
             "    return uIcon.eval(clamp(warped, vec2(0.0), maxCoord));\n" +
@@ -595,14 +592,12 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         if (!ts.tracking) return null;
 
         if (action == MotionEvent.ACTION_MOVE) {
-            float rawDy = ev.getRawY() - ts.downRawY; // negative when swiping up
+            float rawDy = ev.getRawY() - ts.downRawY;
             float absDy = Math.abs(rawDy);
             float mappedDy;
             if (absDy <= dampPx) {
-                // Dampen initial tap/micro-jitter so a simple tap barely slides up
                 mappedDy = rawDy * 0.10f;
             } else {
-                // Amplify upward swipe past tap zone so much shorter drag triggers shortcut
                 float extra = (absDy - dampPx) * SWIPE_GAIN;
                 mappedDy = Math.copySign(dampPx * 0.10f + extra, rawDy);
             }
@@ -659,7 +654,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
 
-            // Shorter swipe-up threshold & reduced initial tap slide-up on QuickToolView
             for (final String touchMethod : new String[]{"dispatchTouchEvent", "onTouchEvent"}) {
                 try {
                     XposedBridge.hookAllMethods(qtvCls, touchMethod, new XC_MethodHook() {
@@ -695,7 +689,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         if (iconCls != null) {
             XposedBridge.log(TAG + ": hooked ShortcutIcon in " + tag);
 
-            // Damp native touch-down upward bounce on ShortcutIcon so touch lift stays minimal
             try {
                 XposedBridge.hookAllMethods(iconCls, "setTranslationY", new XC_MethodHook() {
                     @Override
@@ -707,7 +700,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                             View sv = (View) param.thisObject;
                             float ty = (Float) param.args[0];
                             float maxTapLift = dpToPx(sv, 4f);
-                            // Native tap-down bounce lifts icon ~12-20dp upward; clamp that to 2.5dp while keeping full swipe translation
                             if (ty < 0f && Math.abs(ty) < dpToPx(sv, 24f)) {
                                 param.args[0] = Math.max(-maxTapLift * 0.6f, ty * 0.18f);
                             }
@@ -716,7 +708,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 });
             } catch (Throwable ignored) {}
 
-            // Trigger subtle edge-bend animation on icon when disc is touched/released
             try {
                 XposedBridge.hookAllMethods(iconCls, "dispatchTouchEvent", new XC_MethodHook() {
                     @Override
