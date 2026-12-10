@@ -45,7 +45,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float BOTTOM_MARGIN_DP = 18f;
     private static final float BLUR_SIGMA = 16f;
 
-    // Max optical bevel refraction (zero hard stroke) + inward-faded semi-sharp/soft rim + 1.22 saturation
+    // Exact OriginOS notification/pill thick rim: crisp outer edge + thick inward-faded bevel glow, bright TL/BR & faded TR/BL
     private static final String AGSL_PLAIN_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
@@ -57,32 +57,32 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.985, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Max optical bevel & convex lens refraction (zero white/black stroke)\n" +
+            "    // Max optical bevel & convex lens refraction (preserved)\n" +
             "    float domeCurve = pow(clamp(dist, 0.0, 1.0), 1.05);\n" +
             "    float edgeWall = smoothstep(0.54, 1.0, dist);\n" +
             "    float bendAmount = domeCurve * 0.82 + pow(edgeWall, 1.15) * 0.52;\n" +
             "    vec2 refractedCoord = fragCoord - dir * (bendAmount * radius);\n" +
             "    refractedCoord = clamp(refractedCoord, vec2(0.0), uSize - vec2(1.0));\n" +
-            "    // Strong optical prism dispersion across the deep curved bevel\n" +
             "    float caShift = smoothstep(0.28, 0.98, dist) * 5.8;\n" +
             "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), uSize - vec2(1.0))).r;\n" +
             "    half gCh = uBg.eval(refractedCoord).g;\n" +
             "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), uSize - vec2(1.0))).b;\n" +
             "    half3 rgb = half3(rCh, gCh, bCh);\n" +
-            "    // Exact 1.22 saturation with 100% stock brightness\n" +
+            "    // Exact 1.22 saturation with 100% stock brightness (preserved)\n" +
             "    half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));\n" +
             "    rgb = clamp(mix(half3(luma), rgb, half(1.22)), half3(0.0), half3(1.0));\n" +
-            "    // Inward-faded rim: crisp outer edge dissolving softly inward (semi-sharp, semi-soft)\n" +
+            "    // Notification & pill style thick glass rim: crisp ~2.2px outer rim + thick ~6.5px inward soft bevel\n" +
             "    float pixelDistFromEdge = (1.0 - dist) * radius;\n" +
-            "    float crispEdge = exp(-pow(max(0.0, pixelDistFromEdge - 0.35) / 0.85, 2.0));\n" +
-            "    float inwardFade = exp(-pow(pixelDistFromEdge / 4.6, 1.65));\n" +
+            "    float crispThickRim = smoothstep(2.6, 0.0, pixelDistFromEdge);\n" +
+            "    float deepInwardBevel = exp(-pow(pixelDistFromEdge / 6.8, 1.45));\n" +
             "    vec2 tlDir = normalize(vec2(-0.707, -0.707));\n" +
             "    vec2 brDir = normalize(vec2(0.707, 0.707));\n" +
-            "    float tlArc = pow(max(0.0, dot(dir, tlDir)), 1.20);\n" +
-            "    float brArc = pow(max(0.0, dot(dir, brDir)), 1.35);\n" +
-            "    float arcMask = tlArc * 0.76 + brArc * 0.56;\n" +
-            "    float rimAlpha = (crispEdge * 0.55 + inwardFade * 0.45) * (0.07 + arcMask);\n" +
-            "    rgb = mix(rgb, half3(0.985, 0.995, 1.0), half(clamp(rimAlpha, 0.0, 0.82)));\n" +
+            "    // Bright on top-left & bottom-right arcs, fading smoothly toward top-right & bottom-left\n" +
+            "    float tlArc = pow(max(0.0, dot(dir, tlDir)), 1.05);\n" +
+            "    float brArc = pow(max(0.0, dot(dir, brDir)), 1.15);\n" +
+            "    float directionalLight = 0.05 + tlArc * 0.68 + brArc * 0.52;\n" +
+            "    float rimAlpha = (crispThickRim * 0.68 + deepInwardBevel * 0.34) * directionalLight;\n" +
+            "    rgb = mix(rgb, half3(0.985, 0.995, 1.0), half(clamp(rimAlpha, 0.0, 0.85)));\n" +
             "    return half4(rgb * aa, half(aa));\n" +
             "}\n";
 
