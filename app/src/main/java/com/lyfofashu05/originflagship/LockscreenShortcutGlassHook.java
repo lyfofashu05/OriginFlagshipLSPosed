@@ -45,7 +45,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float BOTTOM_MARGIN_DP = 18f;
     private static final float BLUR_SIGMA = 28f;
 
-    // Pure crystal liquid glass: zero black/white interior shade, pure optical bevel refraction + soft thick outer rim shimmer
+    // Vibrant OriginOS widget/notification saturation & brightness + optical bevel refraction + sharper wide TL/BR faded rim
     private static final String AGSL_PLAIN_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
@@ -57,27 +57,33 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.985, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Smooth flat-center to curved-bevel optical refraction (no black/white shading)\n" +
-            "    float bevelZone = smoothstep(0.48, 1.0, dist);\n" +
-            "    float bendAmount = pow(bevelZone, 1.45) * 0.78;\n" +
+            "    // Smooth optical bevel refraction\n" +
+            "    float bevelZone = smoothstep(0.46, 1.0, dist);\n" +
+            "    float bendAmount = pow(bevelZone, 1.42) * 0.78;\n" +
             "    vec2 refractedCoord = fragCoord - dir * (bendAmount * radius);\n" +
             "    refractedCoord = clamp(refractedCoord, vec2(0.0), uSize - vec2(1.0));\n" +
-            "    // Subtle optical prism dispersion inside the curved bevel\n" +
             "    float caShift = bevelZone * 3.2;\n" +
             "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), uSize - vec2(1.0))).r;\n" +
             "    half gCh = uBg.eval(refractedCoord).g;\n" +
             "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), uSize - vec2(1.0))).b;\n" +
-            "    half3 outRgb = half3(rCh, gCh, bCh);\n" +
-            "    // Perfectly soft, thick notification-style outer rim shimmer (no hard wire stroke)\n" +
+            "    half3 rgb = half3(rCh, gCh, bCh);\n" +
+            "    // Widget & notification style vibrancy: 1.48x saturation boost + luminous brightness tint\n" +
+            "    half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));\n" +
+            "    rgb = mix(half3(luma), rgb, half(1.48));\n" +
+            "    rgb = clamp(rgb * half(1.12) + half3(0.03, 0.045, 0.06), half3(0.0), half3(1.0));\n" +
+            "    // Sharper, brighter & wider TL/BR rim arc that fades smoothly at the side ends\n" +
             "    float pixelDistFromEdge = (1.0 - dist) * radius;\n" +
-            "    float softThickRim = exp(-pow(pixelDistFromEdge / 4.2, 2.0));\n" +
+            "    float sharpCore = exp(-pow(max(0.0, pixelDistFromEdge - 0.55) / 1.15, 2.0));\n" +
+            "    float softHalo = exp(-pow(pixelDistFromEdge / 3.4, 2.0));\n" +
             "    vec2 tlDir = normalize(vec2(-0.707, -0.707));\n" +
             "    vec2 brDir = normalize(vec2(0.707, 0.707));\n" +
-            "    float tlShimmer = pow(max(0.0, dot(dir, tlDir)), 1.75);\n" +
-            "    float brShimmer = pow(max(0.0, dot(dir, brDir)), 2.0);\n" +
-            "    float shimmerAlpha = softThickRim * (0.04 + tlShimmer * 0.42 + brShimmer * 0.28);\n" +
-            "    outRgb = mix(outRgb, half3(0.98, 0.995, 1.0), half(clamp(shimmerAlpha, 0.0, 0.50)));\n" +
-            "    return half4(outRgb * aa, half(aa));\n" +
+            "    // Wider angular spread (lower exponent = longer bright arc) with smooth fade at ends\n" +
+            "    float tlArc = pow(max(0.0, dot(dir, tlDir)), 1.15);\n" +
+            "    float brArc = pow(max(0.0, dot(dir, brDir)), 1.30);\n" +
+            "    float arcMask = tlArc * 0.78 + brArc * 0.58;\n" +
+            "    float rimAlpha = sharpCore * (0.06 + arcMask) + softHalo * (arcMask * 0.24);\n" +
+            "    rgb = mix(rgb, half3(0.985, 0.995, 1.0), half(clamp(rimAlpha, 0.0, 0.85)));\n" +
+            "    return half4(rgb * aa, half(aa));\n" +
             "}\n";
 
     private static final class CachedPatch {
