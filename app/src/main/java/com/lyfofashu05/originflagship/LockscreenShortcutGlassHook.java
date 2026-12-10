@@ -74,7 +74,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    half3 baseRgb = half3(rCh, gCh, bCh);\n" +
             "    // Plain smooth frost interior: clean luminance balance + subtle milky frost veil\n" +
             "    half luma = dot(baseRgb, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    half3 cleanRgb = clamp(mix(half3(luma), baseRgb, half(1.06)), half3(0.0), half3(1.0));\n" +
+            "    half3 cleanRgb = clamp(mix(half3(luma), baseRgb, half(1.22)), half3(0.0), half3(1.0));\n" +
             "    half3 interiorRgb = mix(cleanRgb, half3(0.95, 0.975, 1.0), half(0.15));\n" +
             "    // Adaptive blur-colored rim tint at 0.6 saturation + boosted brightness\n" +
             "    half3 vividRimTint = clamp(mix(half3(luma), baseRgb, half(0.6)) * half(1.48) + half3(0.14), half3(0.0), half3(1.0));\n" +
