@@ -45,7 +45,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float BOTTOM_MARGIN_DP = 18f;
     private static final float BLUR_SIGMA = 16f;
 
-    // Noticeably thick (~12px) adaptive blur-colored glass rim (high saturation + brightness of underlying blur, like widgets)
+    // Thick (~12px) adaptive blur-colored glass rim ONLY on top-left & bottom-right (zero uniform ring) + 1.22 saturation
     private static final String AGSL_PLAIN_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
@@ -71,17 +71,17 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    // Interior blur: exact 1.22 saturation with 100% stock brightness\n" +
             "    half luma = dot(baseRgb, half3(0.2126, 0.7152, 0.0722));\n" +
             "    half3 interiorRgb = clamp(mix(half3(luma), baseRgb, half(1.22)), half3(0.0), half3(1.0));\n" +
-            "    // Adaptive widget-style rim color: boosted saturation (1.90x) + boosted brightness of underlying blur color\n" +
-            "    half3 vividRimTint = clamp(mix(half3(luma), baseRgb, half(1.90)) * half(1.48) + half3(0.14), half3(0.0), half3(1.0));\n" +
-            "    // Very thick, noticeable glass rim (~4.5px bright outer band + ~12.5px smooth inward thickness)\n" +
+            "    // Adaptive blur-colored rim tint at 1.22 saturation + boosted brightness\n" +
+            "    half3 vividRimTint = clamp(mix(half3(luma), baseRgb, half(1.22)) * half(1.48) + half3(0.14), half3(0.0), half3(1.0));\n" +
+            "    // Thick (~4.8px outer + ~13px inward) rim strictly on top-left & bottom-right (fades to 0 on TR/BL)\n" +
             "    float pixelDistFromEdge = (1.0 - dist) * radius;\n" +
             "    float thickOuterBand = smoothstep(4.8, 0.0, pixelDistFromEdge);\n" +
             "    float wideInnerThickness = smoothstep(13.0, 1.5, pixelDistFromEdge);\n" +
             "    vec2 tlDir = normalize(vec2(-0.707, -0.707));\n" +
             "    vec2 brDir = normalize(vec2(0.707, 0.707));\n" +
-            "    float tlArc = pow(max(0.0, dot(dir, tlDir)), 0.95);\n" +
-            "    float brArc = pow(max(0.0, dot(dir, brDir)), 1.05);\n" +
-            "    float directionalWeight = 0.28 + tlArc * 0.56 + brArc * 0.44;\n" +
+            "    float tlArc = pow(max(0.0, dot(dir, tlDir)), 1.65);\n" +
+            "    float brArc = pow(max(0.0, dot(dir, brDir)), 1.80);\n" +
+            "    float directionalWeight = tlArc * 0.85 + brArc * 0.68;\n" +
             "    float rimMask = clamp((thickOuterBand * 0.65 + wideInnerThickness * 0.45) * directionalWeight, 0.0, 0.92);\n" +
             "    half3 outRgb = mix(interiorRgb, vividRimTint, half(rimMask));\n" +
             "    return half4(outRgb * aa, half(aa));\n" +
