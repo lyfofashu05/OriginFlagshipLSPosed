@@ -49,8 +49,8 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     // Reduced base blur; optical diffusion blur happens inside AGSL shader
     private static final float BLUR_SIGMA = 4f;
     // Shorter swipe-up threshold multiplier (1.85x sensitivity = ~46% less drag needed)
-    private static final float SWIPE_GAIN = 1.85f;
-    private static final float TOUCH_TAP_DAMP_DP = 14f;
+    private static final float SWIPE_GAIN = 4.20f;
+    private static final float TOUCH_TAP_DAMP_DP = 12f;
 
     // Glass dome shader with 8-tap optical diffusion blur, thick TL/BR rim (0.6 sat), and max bevel refraction
     private static final String AGSL_PLAIN_REFRACTION =
@@ -86,7 +86,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float edgeWall = smoothstep(0.54, 1.0, dist);\n" +
             "    float bendAmount = domeCurve * 0.82 + pow(edgeWall, 1.15) * 0.52;\n" +
             "    vec2 refractedCoord = clamp(fragCoord - dir * (bendAmount * radius), vec2(0.0), maxCoord);\n" +
-            "    float diffRadius = 4.2;\n" +
+            "    float diffRadius = 10.0;\n" +
             "    float caShift = smoothstep(0.28, 0.98, dist) * 5.8;\n" +
             "    half rCh = sampleDiffused(refractedCoord + dir * caShift, maxCoord, diffRadius).r;\n" +
             "    half gCh = sampleDiffused(refractedCoord, maxCoord, diffRadius).g;\n" +
@@ -338,7 +338,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         float scaleX = (float) wp.getWidth() / (float) screenW;
         float scaleY = (float) wp.getHeight() / (float) screenH;
 
-        int pad = Math.max(8, Math.round(BLUR_SIGMA * 2.5f));
+        int pad = 18;
         int srcLeft = Math.max(0, Math.round((clampedX - pad) * scaleX));
         int srcTop = Math.max(0, Math.round((clampedY - pad) * scaleY));
         int srcRight = Math.min(wp.getWidth(), Math.round((clampedX + patchSize + pad) * scaleX));
@@ -617,11 +617,11 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             float mappedDy;
             if (absDy <= dampPx) {
                 // Dampen initial tap/micro-jitter so a simple tap barely slides up
-                mappedDy = rawDy * 0.35f;
+                mappedDy = rawDy * 0.10f;
             } else {
                 // Amplify upward swipe past tap zone so much shorter drag triggers shortcut
                 float extra = (absDy - dampPx) * SWIPE_GAIN;
-                mappedDy = Math.copySign(dampPx * 0.35f + extra, rawDy);
+                mappedDy = Math.copySign(dampPx * 0.10f + extra, rawDy);
             }
             float deltaShift = mappedDy - rawDy;
             MotionEvent copy = MotionEvent.obtain(ev);
@@ -634,7 +634,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             float absDy = Math.abs(rawDy);
             ts.tracking = false;
             if (absDy > dampPx) {
-                float mappedDy = Math.copySign(dampPx * 0.35f + (absDy - dampPx) * SWIPE_GAIN, rawDy);
+                float mappedDy = Math.copySign(dampPx * 0.10f + (absDy - dampPx) * SWIPE_GAIN, rawDy);
                 MotionEvent copy = MotionEvent.obtain(ev);
                 copy.offsetLocation(0f, mappedDy - rawDy);
                 return copy;
@@ -711,6 +711,27 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 "com.vivo.systemuiplugin.keyguard.util.ShortcutIcon", cl);
         if (iconCls != null) {
             XposedBridge.log(TAG + ": hooked ShortcutIcon in " + tag);
+
+            // Damp native touch-down upward bounce on ShortcutIcon so touch lift stays minimal
+            try {
+                XposedBridge.hookAllMethods(iconCls, "setTranslationY", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof View
+                                && param.args != null
+                                && param.args.length > 0
+                                && param.args[0] instanceof Float) {
+                            View sv = (View) param.thisObject;
+                            float ty = (Float) param.args[0];
+                            float maxTapLift = dpToPx(sv, 4f);
+                            // Native tap-down bounce lifts icon ~12-20dp upward; clamp that to 2.5dp while keeping full swipe translation
+                            if (ty < 0f && Math.abs(ty) < dpToPx(sv, 24f)) {
+                                param.args[0] = Math.max(-maxTapLift * 0.6f, ty * 0.18f);
+                            }
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
 
             // Trigger subtle edge-bend animation on icon when disc is touched/released
             try {
