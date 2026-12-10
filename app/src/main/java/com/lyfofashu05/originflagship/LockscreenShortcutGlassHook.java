@@ -1,5 +1,6 @@
 package com.lyfofashu05.originflagship;
 
+import android.animation.ValueAnimator;
 import android.app.WallpaperManager;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -17,9 +18,11 @@ import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.ImageView;
 
 import java.lang.reflect.Field;
@@ -43,13 +46,34 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float ICON_RATIO = 0.82f;
     private static final float INWARD_MARGIN_DP = 10f;
     private static final float BOTTOM_MARGIN_DP = 18f;
-    private static final float BLUR_SIGMA = 9f;
+    // Reduced base blur; optical diffusion blur happens inside AGSL shader
+    private static final float BLUR_SIGMA = 4f;
+    // Shorter swipe-up threshold multiplier (1.85x sensitivity = ~46% less drag needed)
+    private static final float SWIPE_GAIN = 1.85f;
+    private static final float TOUCH_TAP_DAMP_DP = 14f;
 
-    // Thick (~12px) adaptive blur-colored glass rim ONLY on top-left & bottom-right (zero uniform ring) + 1.22 saturation
+    // Glass dome shader with 8-tap optical diffusion blur, thick TL/BR rim (0.6 sat), and max bevel refraction
     private static final String AGSL_PLAIN_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
+            "half4 sampleDiffused(vec2 coord, vec2 maxCoord, float diffRadius) {\n" +
+            "    vec2 o1 = vec2( 0.9238,  0.3826) * diffRadius;\n" +
+            "    vec2 o2 = vec2( 0.3826,  0.9238) * diffRadius;\n" +
+            "    vec2 o3 = vec2(-0.3826,  0.9238) * diffRadius;\n" +
+            "    vec2 o4 = vec2(-0.9238,  0.3826) * diffRadius;\n" +
+            "    half4 c = uBg.eval(clamp(coord, vec2(0.0), maxCoord)) * 0.24;\n" +
+            "    c += uBg.eval(clamp(coord + o1, vec2(0.0), maxCoord)) * 0.095;\n" +
+            "    c += uBg.eval(clamp(coord - o1, vec2(0.0), maxCoord)) * 0.095;\n" +
+            "    c += uBg.eval(clamp(coord + o2, vec2(0.0), maxCoord)) * 0.095;\n" +
+            "    c += uBg.eval(clamp(coord - o2, vec2(0.0), maxCoord)) * 0.095;\n" +
+            "    c += uBg.eval(clamp(coord + o3, vec2(0.0), maxCoord)) * 0.095;\n" +
+            "    c += uBg.eval(clamp(coord - o3, vec2(0.0), maxCoord)) * 0.095;\n" +
+            "    c += uBg.eval(clamp(coord + o4, vec2(0.0), maxCoord)) * 0.095;\n" +
+            "    c += uBg.eval(clamp(coord - o4, vec2(0.0), maxCoord)) * 0.095;\n" +
+            "    return c;\n" +
+            "}\n" +
             "half4 main(vec2 fragCoord) {\n" +
+            "    vec2 maxCoord = max(uSize - vec2(1.0), vec2(1.0));\n" +
             "    vec2 center = uSize * 0.5;\n" +
             "    float radius = min(uSize.x, uSize.y) * 0.5;\n" +
             "    vec2 p = (fragCoord - center) / max(radius, 1.0);\n" +
@@ -57,23 +81,23 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.985, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Max optical bevel & convex lens refraction (preserved)\n" +
+            "    // Max optical bevel & convex lens refraction\n" +
             "    float domeCurve = pow(clamp(dist, 0.0, 1.0), 1.05);\n" +
             "    float edgeWall = smoothstep(0.54, 1.0, dist);\n" +
             "    float bendAmount = domeCurve * 0.82 + pow(edgeWall, 1.15) * 0.52;\n" +
-            "    vec2 refractedCoord = fragCoord - dir * (bendAmount * radius);\n" +
-            "    refractedCoord = clamp(refractedCoord, vec2(0.0), uSize - vec2(1.0));\n" +
+            "    vec2 refractedCoord = clamp(fragCoord - dir * (bendAmount * radius), vec2(0.0), maxCoord);\n" +
+            "    float diffRadius = 4.2;\n" +
             "    float caShift = smoothstep(0.28, 0.98, dist) * 5.8;\n" +
-            "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), uSize - vec2(1.0))).r;\n" +
-            "    half gCh = uBg.eval(refractedCoord).g;\n" +
-            "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), uSize - vec2(1.0))).b;\n" +
+            "    half rCh = sampleDiffused(refractedCoord + dir * caShift, maxCoord, diffRadius).r;\n" +
+            "    half gCh = sampleDiffused(refractedCoord, maxCoord, diffRadius).g;\n" +
+            "    half bCh = sampleDiffused(refractedCoord - dir * caShift, maxCoord, diffRadius).b;\n" +
             "    half3 baseRgb = half3(rCh, gCh, bCh);\n" +
             "    // Interior blur: exact 1.22 saturation with 100% stock brightness\n" +
             "    half luma = dot(baseRgb, half3(0.2126, 0.7152, 0.0722));\n" +
             "    half3 interiorRgb = clamp(mix(half3(luma), baseRgb, half(1.22)), half3(0.0), half3(1.0));\n" +
-            "    // Adaptive blur-colored rim tint at 1.22 saturation + boosted brightness\n" +
+            "    // Adaptive blur-colored rim tint at 0.6 saturation + boosted brightness\n" +
             "    half3 vividRimTint = clamp(mix(half3(luma), baseRgb, half(0.6)) * half(1.48) + half3(0.14), half3(0.0), half3(1.0));\n" +
-            "    // Thick (~4.8px outer + ~13px inward) rim strictly on top-left & bottom-right (fades to 0 on TR/BL)\n" +
+            "    // Thick (~4.8px outer + ~13px inward) rim strictly on top-left & bottom-right\n" +
             "    float pixelDistFromEdge = (1.0 - dist) * radius;\n" +
             "    float thickOuterBand = smoothstep(4.8, 0.0, pixelDistFromEdge);\n" +
             "    float wideInnerThickness = smoothstep(13.0, 1.5, pixelDistFromEdge);\n" +
@@ -85,6 +109,27 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float rimMask = clamp((thickOuterBand * 0.65 + wideInnerThickness * 0.45) * directionalWeight, 0.0, 0.92);\n" +
             "    half3 outRgb = mix(interiorRgb, vividRimTint, half(rimMask));\n" +
             "    return half4(outRgb * aa, half(aa));\n" +
+            "}\n";
+
+    // Subtle edge refraction shader for the icon itself when disc is touched/pressed
+    private static final String AGSL_ICON_TOUCH_BEND =
+            "uniform shader uIcon;\n" +
+            "uniform vec2 uSize;\n" +
+            "uniform float uTouchBend;\n" +
+            "half4 main(vec2 fragCoord) {\n" +
+            "    vec2 maxCoord = max(uSize - vec2(1.0), vec2(1.0));\n" +
+            "    vec2 center = uSize * 0.5;\n" +
+            "    float radius = min(uSize.x, uSize.y) * 0.5;\n" +
+            "    vec2 p = (fragCoord - center) / max(radius, 1.0);\n" +
+            "    float dist = length(p);\n" +
+            "    if (uTouchBend <= 0.001) {\n" +
+            "        return uIcon.eval(clamp(fragCoord, vec2(0.0), maxCoord));\n" +
+            "    }\n" +
+            "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
+            "    // Gentle convex warp near the disc edge on touch\n" +
+            "    float edgePull = smoothstep(0.32, 0.98, dist) * (0.24 * uTouchBend);\n" +
+            "    vec2 warped = fragCoord - dir * (edgePull * radius);\n" +
+            "    return uIcon.eval(clamp(warped, vec2(0.0), maxCoord));\n" +
             "}\n";
 
     private static final class CachedPatch {
@@ -101,6 +146,13 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static final class TouchState {
+        float bendProgress = 0f;
+        ValueAnimator animator = null;
+        float downRawY = 0f;
+        boolean tracking = false;
+    }
+
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Set<View> SIZED_SHORTCUTS =
@@ -109,29 +161,82 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Map<View, CachedPatch> PATCH_CACHE =
             Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<View, TouchState> TOUCH_STATES =
+            Collections.synchronizedMap(new WeakHashMap<>());
 
     private static final Paint BLUR_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private static final Paint GLASS_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint ICON_WARP_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private static final PorterDuffColorFilter WHITE_FILTER =
             new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
 
     private static volatile Bitmap sWallpaperBitmap = null;
     private static volatile RuntimeShader sRefractionShader = null;
+    private static volatile RuntimeShader sIconTouchShader = null;
     private static volatile boolean sShaderInitDone = false;
 
-    private static RuntimeShader getRefractionShader() {
+    private static void initShadersIfNeeded() {
         if (!sShaderInitDone) {
             sShaderInitDone = true;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 try {
                     sRefractionShader = new RuntimeShader(AGSL_PLAIN_REFRACTION);
                 } catch (Throwable t) {
-                    XposedBridge.log(TAG + ": RuntimeShader init failed: " + t);
+                    XposedBridge.log(TAG + ": Glass RuntimeShader init failed: " + t);
                     sRefractionShader = null;
+                }
+                try {
+                    sIconTouchShader = new RuntimeShader(AGSL_ICON_TOUCH_BEND);
+                } catch (Throwable t) {
+                    XposedBridge.log(TAG + ": IconTouch RuntimeShader init failed: " + t);
+                    sIconTouchShader = null;
                 }
             }
         }
+    }
+
+    private static RuntimeShader getRefractionShader() {
+        initShadersIfNeeded();
         return sRefractionShader;
+    }
+
+    private static RuntimeShader getIconTouchShader() {
+        initShadersIfNeeded();
+        return sIconTouchShader;
+    }
+
+    private static TouchState getTouchState(View v) {
+        TouchState st = TOUCH_STATES.get(v);
+        if (st == null) {
+            st = new TouchState();
+            TOUCH_STATES.put(v, st);
+        }
+        return st;
+    }
+
+    private static void animateTouchBend(final View v, float target) {
+        if (v == null) return;
+        final TouchState st = getTouchState(v);
+        if (st.animator != null) {
+            st.animator.cancel();
+        }
+        if (Math.abs(st.bendProgress - target) < 0.01f) {
+            st.bendProgress = target;
+            v.invalidate();
+            return;
+        }
+        ValueAnimator anim = ValueAnimator.ofFloat(st.bendProgress, target);
+        anim.setDuration(target > 0.5f ? 120L : 170L);
+        anim.setInterpolator(new DecelerateInterpolator());
+        anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator animation) {
+                st.bendProgress = (Float) animation.getAnimatedValue();
+                v.invalidate();
+            }
+        });
+        st.animator = anim;
+        anim.start();
     }
 
     public static void invalidateAllCachesAndRedraw() {
@@ -140,6 +245,8 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         synchronized (TRACKED_SHORTCUTS) {
             for (final View v : TRACKED_SHORTCUTS) {
                 if (v != null) {
+                    TouchState st = TOUCH_STATES.get(v);
+                    if (st != null) st.bendProgress = 0f;
                     enforcePlainDiscState(v);
                     v.invalidate();
                     v.post(new Runnable() {
@@ -212,7 +319,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         if (screenW <= 0) screenW = 1080;
         if (screenH <= 0) screenH = 2400;
 
-        // If view is currently off-screen during a swipe transition, clamp to resting screen bounds
         int clampedX = Math.max(0, Math.min(screenW - patchSize, loc[0]));
         int clampedY = Math.max(0, Math.min(screenH - patchSize, loc[1]));
 
@@ -232,7 +338,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         float scaleX = (float) wp.getWidth() / (float) screenW;
         float scaleY = (float) wp.getHeight() / (float) screenH;
 
-        int pad = Math.round(BLUR_SIGMA * 2.5f);
+        int pad = Math.max(8, Math.round(BLUR_SIGMA * 2.5f));
         int srcLeft = Math.max(0, Math.round((clampedX - pad) * scaleX));
         int srcTop = Math.max(0, Math.round((clampedY - pad) * scaleY));
         int srcRight = Math.min(wp.getWidth(), Math.round((clampedX + patchSize + pad) * scaleX));
@@ -244,7 +350,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
         Canvas tc = new Canvas(target);
         tc.drawBitmap(cropped, null, new Rect(0, 0, target.getWidth(), target.getHeight()), BLUR_PAINT);
-        fastBoxBlurInPlace(target, 6);
+        fastBoxBlurInPlace(target, 2);
 
         if (cropped != wp) cropped.recycle();
         Bitmap finalPatch = Bitmap.createBitmap(target, pad, pad, patchSize, patchSize);
@@ -466,11 +572,75 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 d.setBounds(il, it, il + iconSize, it + iconSize);
                 d.setColorFilter(WHITE_FILTER);
                 d.setAlpha(255);
-                d.draw(canvas);
+
+                TouchState ts = TOUCH_STATES.get(v);
+                float bend = (ts != null) ? ts.bendProgress : 0f;
+                RuntimeShader iconShader = getIconTouchShader();
+
+                if (bend > 0.01f && iconShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Bitmap iconBmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
+                    Canvas ic = new Canvas(iconBmp);
+                    d.draw(ic);
+                    BitmapShader is = new BitmapShader(iconBmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                    iconShader.setInputShader("uIcon", is);
+                    iconShader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
+                    iconShader.setFloatUniform("uTouchBend", bend);
+                    ICON_WARP_PAINT.setShader(iconShader);
+                    canvas.drawRect(0f, 0f, (float) sizePx, (float) sizePx, ICON_WARP_PAINT);
+                    ICON_WARP_PAINT.setShader(null);
+                    iconBmp.recycle();
+                } else {
+                    d.draw(canvas);
+                }
             }
         }
 
         canvas.restoreToCount(save);
+    }
+
+    private static MotionEvent remapMotionForShortSwipe(View view, MotionEvent ev) {
+        if (view == null || ev == null) return null;
+        TouchState ts = getTouchState(view);
+        int action = ev.getActionMasked();
+        float dampPx = dpToPx(view, TOUCH_TAP_DAMP_DP);
+
+        if (action == MotionEvent.ACTION_DOWN) {
+            ts.downRawY = ev.getRawY();
+            ts.tracking = true;
+            return null;
+        }
+        if (!ts.tracking) return null;
+
+        if (action == MotionEvent.ACTION_MOVE) {
+            float rawDy = ev.getRawY() - ts.downRawY; // negative when swiping up
+            float absDy = Math.abs(rawDy);
+            float mappedDy;
+            if (absDy <= dampPx) {
+                // Dampen initial tap/micro-jitter so a simple tap barely slides up
+                mappedDy = rawDy * 0.35f;
+            } else {
+                // Amplify upward swipe past tap zone so much shorter drag triggers shortcut
+                float extra = (absDy - dampPx) * SWIPE_GAIN;
+                mappedDy = Math.copySign(dampPx * 0.35f + extra, rawDy);
+            }
+            float deltaShift = mappedDy - rawDy;
+            MotionEvent copy = MotionEvent.obtain(ev);
+            copy.offsetLocation(0f, deltaShift);
+            return copy;
+        }
+
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            float rawDy = ev.getRawY() - ts.downRawY;
+            float absDy = Math.abs(rawDy);
+            ts.tracking = false;
+            if (absDy > dampPx) {
+                float mappedDy = Math.copySign(dampPx * 0.35f + (absDy - dampPx) * SWIPE_GAIN, rawDy);
+                MotionEvent copy = MotionEvent.obtain(ev);
+                copy.offsetLocation(0f, mappedDy - rawDy);
+                return copy;
+            }
+        }
+        return null;
     }
 
     private static void patchClassLoader(ClassLoader cl, String tag) {
@@ -505,12 +675,63 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                     });
                 } catch (Throwable ignored) {}
             }
+
+            // Shorter swipe-up threshold & reduced initial tap slide-up on QuickToolView
+            for (final String touchMethod : new String[]{"dispatchTouchEvent", "onTouchEvent"}) {
+                try {
+                    XposedBridge.hookAllMethods(qtvCls, touchMethod, new XC_MethodHook() {
+                        private MotionEvent remappedCopy = null;
+
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.thisObject instanceof View
+                                    && param.args != null
+                                    && param.args.length > 0
+                                    && param.args[0] instanceof MotionEvent) {
+                                remappedCopy = remapMotionForShortSwipe((View) param.thisObject, (MotionEvent) param.args[0]);
+                                if (remappedCopy != null) {
+                                    param.args[0] = remappedCopy;
+                                }
+                            }
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (remappedCopy != null) {
+                                remappedCopy.recycle();
+                                remappedCopy = null;
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {}
+            }
         }
 
         Class<?> iconCls = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.keyguard.util.ShortcutIcon", cl);
         if (iconCls != null) {
             XposedBridge.log(TAG + ": hooked ShortcutIcon in " + tag);
+
+            // Trigger subtle edge-bend animation on icon when disc is touched/released
+            try {
+                XposedBridge.hookAllMethods(iconCls, "dispatchTouchEvent", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof View
+                                && param.args != null
+                                && param.args.length > 0
+                                && param.args[0] instanceof MotionEvent) {
+                            View sv = (View) param.thisObject;
+                            int act = ((MotionEvent) param.args[0]).getActionMasked();
+                            if (act == MotionEvent.ACTION_DOWN) {
+                                animateTouchBend(sv, 1.0f);
+                            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                                animateTouchBend(sv, 0.0f);
+                            }
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
 
             String[] lifecycleMethods = {
                     "onAttachedToWindow",
