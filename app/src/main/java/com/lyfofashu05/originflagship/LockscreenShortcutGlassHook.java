@@ -45,7 +45,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float BOTTOM_MARGIN_DP = 18f;
     private static final float BLUR_SIGMA = 16f;
 
-    // Exact OriginOS notification/pill thick rim: crisp outer edge + thick inward-faded bevel glow, bright TL/BR & faded TR/BL
+    // Noticeably thick (~12px) adaptive blur-colored glass rim (high saturation + brightness of underlying blur, like widgets)
     private static final String AGSL_PLAIN_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
@@ -67,23 +67,24 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), uSize - vec2(1.0))).r;\n" +
             "    half gCh = uBg.eval(refractedCoord).g;\n" +
             "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), uSize - vec2(1.0))).b;\n" +
-            "    half3 rgb = half3(rCh, gCh, bCh);\n" +
-            "    // Exact 1.22 saturation with 100% stock brightness (preserved)\n" +
-            "    half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    rgb = clamp(mix(half3(luma), rgb, half(1.22)), half3(0.0), half3(1.0));\n" +
-            "    // Notification & pill style thick glass rim: crisp ~2.2px outer rim + thick ~6.5px inward soft bevel\n" +
+            "    half3 baseRgb = half3(rCh, gCh, bCh);\n" +
+            "    // Interior blur: exact 1.22 saturation with 100% stock brightness\n" +
+            "    half luma = dot(baseRgb, half3(0.2126, 0.7152, 0.0722));\n" +
+            "    half3 interiorRgb = clamp(mix(half3(luma), baseRgb, half(1.22)), half3(0.0), half3(1.0));\n" +
+            "    // Adaptive widget-style rim color: boosted saturation (1.90x) + boosted brightness of underlying blur color\n" +
+            "    half3 vividRimTint = clamp(mix(half3(luma), baseRgb, half(1.90)) * half(1.48) + half3(0.14), half3(0.0), half3(1.0));\n" +
+            "    // Very thick, noticeable glass rim (~4.5px bright outer band + ~12.5px smooth inward thickness)\n" +
             "    float pixelDistFromEdge = (1.0 - dist) * radius;\n" +
-            "    float crispThickRim = smoothstep(2.6, 0.0, pixelDistFromEdge);\n" +
-            "    float deepInwardBevel = exp(-pow(pixelDistFromEdge / 6.8, 1.45));\n" +
+            "    float thickOuterBand = smoothstep(4.8, 0.0, pixelDistFromEdge);\n" +
+            "    float wideInnerThickness = smoothstep(13.0, 1.5, pixelDistFromEdge);\n" +
             "    vec2 tlDir = normalize(vec2(-0.707, -0.707));\n" +
             "    vec2 brDir = normalize(vec2(0.707, 0.707));\n" +
-            "    // Bright on top-left & bottom-right arcs, fading smoothly toward top-right & bottom-left\n" +
-            "    float tlArc = pow(max(0.0, dot(dir, tlDir)), 1.05);\n" +
-            "    float brArc = pow(max(0.0, dot(dir, brDir)), 1.15);\n" +
-            "    float directionalLight = 0.05 + tlArc * 0.68 + brArc * 0.52;\n" +
-            "    float rimAlpha = (crispThickRim * 0.68 + deepInwardBevel * 0.34) * directionalLight;\n" +
-            "    rgb = mix(rgb, half3(0.985, 0.995, 1.0), half(clamp(rimAlpha, 0.0, 0.85)));\n" +
-            "    return half4(rgb * aa, half(aa));\n" +
+            "    float tlArc = pow(max(0.0, dot(dir, tlDir)), 0.95);\n" +
+            "    float brArc = pow(max(0.0, dot(dir, brDir)), 1.05);\n" +
+            "    float directionalWeight = 0.28 + tlArc * 0.56 + brArc * 0.44;\n" +
+            "    float rimMask = clamp((thickOuterBand * 0.65 + wideInnerThickness * 0.45) * directionalWeight, 0.0, 0.92);\n" +
+            "    half3 outRgb = mix(interiorRgb, vividRimTint, half(rimMask));\n" +
+            "    return half4(outRgb * aa, half(aa));\n" +
             "}\n";
 
     private static final class CachedPatch {
