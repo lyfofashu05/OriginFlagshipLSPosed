@@ -43,9 +43,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float ICON_RATIO = 0.82f;
     private static final float INWARD_MARGIN_DP = 10f;
     private static final float BOTTOM_MARGIN_DP = 18f;
-    private static final float BLUR_SIGMA = 28f;
+    private static final float BLUR_SIGMA = 16f;
 
-    // Vibrant OriginOS widget/notification saturation & brightness + optical bevel refraction + sharper wide TL/BR faded rim
+    // Stock brightness + 1.48x saturation + thicker faded TL/BR rim + max lens refraction
     private static final String AGSL_PLAIN_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
@@ -57,32 +57,32 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.985, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Smooth optical bevel refraction\n" +
-            "    float bevelZone = smoothstep(0.46, 1.0, dist);\n" +
-            "    float bendAmount = pow(bevelZone, 1.42) * 0.78;\n" +
+            "    // Max convex lens dome & extreme edge refraction\n" +
+            "    float domeCurve = pow(clamp(dist, 0.0, 1.0), 1.15);\n" +
+            "    float edgeWall = smoothstep(0.62, 1.0, dist);\n" +
+            "    float bendAmount = domeCurve * 0.72 + pow(edgeWall, 1.25) * 0.42;\n" +
             "    vec2 refractedCoord = fragCoord - dir * (bendAmount * radius);\n" +
             "    refractedCoord = clamp(refractedCoord, vec2(0.0), uSize - vec2(1.0));\n" +
-            "    float caShift = bevelZone * 3.2;\n" +
+            "    // Strong optical prism dispersion along the curved glass edge\n" +
+            "    float caShift = smoothstep(0.32, 0.98, dist) * 5.2;\n" +
             "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), uSize - vec2(1.0))).r;\n" +
             "    half gCh = uBg.eval(refractedCoord).g;\n" +
             "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), uSize - vec2(1.0))).b;\n" +
             "    half3 rgb = half3(rCh, gCh, bCh);\n" +
-            "    // Widget & notification style vibrancy: 1.48x saturation boost + luminous brightness tint\n" +
+            "    // Keep 1.48x saturation, revert brightness to 100% stock\n" +
             "    half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    rgb = mix(half3(luma), rgb, half(1.48));\n" +
-            "    rgb = clamp(rgb * half(1.12) + half3(0.03, 0.045, 0.06), half3(0.0), half3(1.0));\n" +
-            "    // Sharper, brighter & wider TL/BR rim arc that fades smoothly at the side ends\n" +
+            "    rgb = clamp(mix(half3(luma), rgb, half(1.48)), half3(0.0), half3(1.0));\n" +
+            "    // Thicker (~2.8px) smooth-faded rim on top-left & bottom-right\n" +
             "    float pixelDistFromEdge = (1.0 - dist) * radius;\n" +
-            "    float sharpCore = exp(-pow(max(0.0, pixelDistFromEdge - 0.55) / 1.15, 2.0));\n" +
-            "    float softHalo = exp(-pow(pixelDistFromEdge / 3.4, 2.0));\n" +
+            "    float thickCore = exp(-pow(max(0.0, pixelDistFromEdge - 0.85) / 2.2, 2.0));\n" +
+            "    float softHalo = exp(-pow(pixelDistFromEdge / 4.4, 2.0));\n" +
             "    vec2 tlDir = normalize(vec2(-0.707, -0.707));\n" +
             "    vec2 brDir = normalize(vec2(0.707, 0.707));\n" +
-            "    // Wider angular spread (lower exponent = longer bright arc) with smooth fade at ends\n" +
             "    float tlArc = pow(max(0.0, dot(dir, tlDir)), 1.15);\n" +
             "    float brArc = pow(max(0.0, dot(dir, brDir)), 1.30);\n" +
-            "    float arcMask = tlArc * 0.78 + brArc * 0.58;\n" +
-            "    float rimAlpha = sharpCore * (0.06 + arcMask) + softHalo * (arcMask * 0.24);\n" +
-            "    rgb = mix(rgb, half3(0.985, 0.995, 1.0), half(clamp(rimAlpha, 0.0, 0.85)));\n" +
+            "    float arcMask = tlArc * 0.82 + brArc * 0.62;\n" +
+            "    float rimAlpha = thickCore * (0.08 + arcMask) + softHalo * (arcMask * 0.28);\n" +
+            "    rgb = mix(rgb, half3(0.985, 0.995, 1.0), half(clamp(rimAlpha, 0.0, 0.88)));\n" +
             "    return half4(rgb * aa, half(aa));\n" +
             "}\n";
 
@@ -243,7 +243,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
         Canvas tc = new Canvas(target);
         tc.drawBitmap(cropped, null, new Rect(0, 0, target.getWidth(), target.getHeight()), BLUR_PAINT);
-        fastBoxBlurInPlace(target, 20);
+        fastBoxBlurInPlace(target, 11);
 
         if (cropped != wp) cropped.recycle();
         Bitmap finalPatch = Bitmap.createBitmap(target, pad, pad, patchSize, patchSize);
