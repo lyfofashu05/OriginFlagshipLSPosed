@@ -45,7 +45,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float BOTTOM_MARGIN_DP = 18f;
     private static final float BLUR_SIGMA = 28f;
 
-    // Pure outward optical lens curve (zero milky white bevel/fill) + razor-thin Origin Island-style rim tint
+    // Balanced optical lens curve + subtle inner glass bevel + crisp faded TL/BR bevel stroke
     private static final String AGSL_PLAIN_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
@@ -57,26 +57,28 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.985, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Pure outward convex lens refraction (no milky white tint)\n" +
+            "    // Convex lens refraction\n" +
             "    float lensCurve = pow(clamp(dist, 0.0, 1.0), 1.45);\n" +
-            "    float lensBend = lensCurve * 0.68;\n" +
+            "    float lensBend = lensCurve * 0.66;\n" +
             "    vec2 refractedCoord = fragCoord - dir * (lensBend * radius);\n" +
             "    refractedCoord = clamp(refractedCoord, vec2(0.0), uSize - vec2(1.0));\n" +
-            "    // Subtle optical chromatic dispersion at the curved edge\n" +
             "    float caShift = smoothstep(0.50, 0.98, dist) * 2.8;\n" +
             "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), uSize - vec2(1.0))).r;\n" +
             "    half gCh = uBg.eval(refractedCoord).g;\n" +
             "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), uSize - vec2(1.0))).b;\n" +
             "    half3 outRgb = half3(rCh, gCh, bCh);\n" +
-            "    // Razor-thin Origin Island-style rim tint (~1.5px at outer edge, heavily faded)\n" +
+            "    // Minimal inner bevel slope (no milky fill, just subtle glass edge depth)\n" +
+            "    float bevelSlope = smoothstep(0.76, 0.97, dist) * (1.0 - smoothstep(0.97, 1.0, dist));\n" +
+            "    outRgb = mix(outRgb, half3(0.96, 0.99, 1.0), half(bevelSlope * 0.08));\n" +
+            "    // Crisp ~1.2px bevel stroke with stronger smooth fade on top-left & bottom-right\n" +
             "    float pixelDistFromEdge = (1.0 - dist) * radius;\n" +
-            "    float razorRim = exp(-pow(max(0.0, pixelDistFromEdge - 0.65) / 1.15, 2.0));\n" +
+            "    float bevelStroke = exp(-pow(max(0.0, pixelDistFromEdge - 0.55) / 0.95, 2.0));\n" +
             "    vec2 tlDir = normalize(vec2(-0.707, -0.707));\n" +
             "    vec2 brDir = normalize(vec2(0.707, 0.707));\n" +
-            "    float tlCatch = pow(max(0.0, dot(dir, tlDir)), 2.2);\n" +
-            "    float brCatch = pow(max(0.0, dot(dir, brDir)), 2.6);\n" +
-            "    float rimIntensity = razorRim * (0.06 + tlCatch * 0.22 + brCatch * 0.14);\n" +
-            "    outRgb = mix(outRgb, half3(0.95, 0.98, 1.0), half(clamp(rimIntensity, 0.0, 0.30)));\n" +
+            "    float tlFade = pow(max(0.0, dot(dir, tlDir)), 1.9);\n" +
+            "    float brFade = pow(max(0.0, dot(dir, brDir)), 2.2);\n" +
+            "    float rimAlpha = bevelStroke * (0.14 + tlFade * 0.44 + brFade * 0.30);\n" +
+            "    outRgb = mix(outRgb, half3(0.97, 0.99, 1.0), half(clamp(rimAlpha, 0.0, 0.58)));\n" +
             "    return half4(outRgb * aa, half(aa));\n" +
             "}\n";
 
