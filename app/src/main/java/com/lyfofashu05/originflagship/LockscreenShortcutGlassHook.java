@@ -43,7 +43,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float ICON_RATIO = 0.82f;
     private static final float INWARD_MARGIN_DP = 10f;
     private static final float BOTTOM_MARGIN_DP = 18f;
-    private static final float BLUR_SIGMA = 16f;
+    private static final float BLUR_SIGMA = 9f;
 
     // Thick (~12px) adaptive blur-colored glass rim ONLY on top-left & bottom-right (zero uniform ring) + 1.22 saturation
     private static final String AGSL_PLAIN_REFRACTION =
@@ -72,7 +72,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    half luma = dot(baseRgb, half3(0.2126, 0.7152, 0.0722));\n" +
             "    half3 interiorRgb = clamp(mix(half3(luma), baseRgb, half(1.22)), half3(0.0), half3(1.0));\n" +
             "    // Adaptive blur-colored rim tint at 1.22 saturation + boosted brightness\n" +
-            "    half3 vividRimTint = clamp(mix(half3(luma), baseRgb, half(1.22)) * half(1.48) + half3(0.14), half3(0.0), half3(1.0));\n" +
+            "    half3 vividRimTint = clamp(mix(half3(luma), baseRgb, half(0.6)) * half(1.48) + half3(0.14), half3(0.0), half3(1.0));\n" +
             "    // Thick (~4.8px outer + ~13px inward) rim strictly on top-left & bottom-right (fades to 0 on TR/BL)\n" +
             "    float pixelDistFromEdge = (1.0 - dist) * radius;\n" +
             "    float thickOuterBand = smoothstep(4.8, 0.0, pixelDistFromEdge);\n" +
@@ -244,7 +244,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
         Canvas tc = new Canvas(target);
         tc.drawBitmap(cropped, null, new Rect(0, 0, target.getWidth(), target.getHeight()), BLUR_PAINT);
-        fastBoxBlurInPlace(target, 11);
+        fastBoxBlurInPlace(target, 6);
 
         if (cropped != wp) cropped.recycle();
         Bitmap finalPatch = Bitmap.createBitmap(target, pad, pad, patchSize, patchSize);
