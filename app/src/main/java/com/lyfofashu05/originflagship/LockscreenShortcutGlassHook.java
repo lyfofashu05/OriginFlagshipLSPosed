@@ -45,7 +45,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float BOTTOM_MARGIN_DP = 18f;
     private static final float BLUR_SIGMA = 28f;
 
-    // 100% strokeless, ring-free continuous spherical liquid-glass dome thickness + smooth optical refraction
+    // Pure crystal liquid glass: zero black/white interior shade, pure optical bevel refraction + soft thick outer rim shimmer
     private static final String AGSL_PLAIN_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
@@ -57,27 +57,26 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.985, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Continuous spherical dome height (no rings, no steps, pure smooth curvature)\n" +
-            "    float r2 = clamp(dot(p, p), 0.0, 1.0);\n" +
-            "    float domeZ = sqrt(max(0.0, 1.0 - r2));\n" +
-            "    // Smooth outward edge bending & thick convex refraction\n" +
-            "    float bendFactor = (1.0 - domeZ) * 0.88;\n" +
-            "    vec2 refractedCoord = fragCoord - dir * (bendFactor * radius);\n" +
+            "    // Smooth flat-center to curved-bevel optical refraction (no black/white shading)\n" +
+            "    float bevelZone = smoothstep(0.48, 1.0, dist);\n" +
+            "    float bendAmount = pow(bevelZone, 1.45) * 0.78;\n" +
+            "    vec2 refractedCoord = fragCoord - dir * (bendAmount * radius);\n" +
             "    refractedCoord = clamp(refractedCoord, vec2(0.0), uSize - vec2(1.0));\n" +
-            "    // Smooth continuous chromatic dispersion proportional to dome slope\n" +
-            "    float caShift = (1.0 - domeZ) * 3.6;\n" +
+            "    // Subtle optical prism dispersion inside the curved bevel\n" +
+            "    float caShift = bevelZone * 3.2;\n" +
             "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), uSize - vec2(1.0))).r;\n" +
             "    half gCh = uBg.eval(refractedCoord).g;\n" +
             "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), uSize - vec2(1.0))).b;\n" +
             "    half3 outRgb = half3(rCh, gCh, bCh);\n" +
-            "    // Pure 3D spherical lighting for glass thickness (zero rings, zero strokes)\n" +
-            "    vec3 normal = normalize(vec3(p * 1.35, max(0.25, domeZ)));\n" +
-            "    vec3 keyLight = normalize(vec3(-0.55, -0.65, 0.52));\n" +
-            "    vec3 fillLight = normalize(vec3(0.55, 0.65, 0.52));\n" +
-            "    float topLeftGlow = pow(max(0.0, dot(normal, keyLight)), 2.4) * 0.24;\n" +
-            "    float bottomRightGlow = pow(max(0.0, dot(normal, fillLight)), 3.0) * 0.12;\n" +
-            "    float edgeDepth = smoothstep(0.0, 1.0, 1.0 - domeZ) * 0.07;\n" +
-            "    outRgb = clamp(outRgb * half(1.0 - edgeDepth) + half3(topLeftGlow + bottomRightGlow), half3(0.0), half3(1.0));\n" +
+            "    // Perfectly soft, thick notification-style outer rim shimmer (no hard wire stroke)\n" +
+            "    float pixelDistFromEdge = (1.0 - dist) * radius;\n" +
+            "    float softThickRim = exp(-pow(pixelDistFromEdge / 4.2, 2.0));\n" +
+            "    vec2 tlDir = normalize(vec2(-0.707, -0.707));\n" +
+            "    vec2 brDir = normalize(vec2(0.707, 0.707));\n" +
+            "    float tlShimmer = pow(max(0.0, dot(dir, tlDir)), 1.75);\n" +
+            "    float brShimmer = pow(max(0.0, dot(dir, brDir)), 2.0);\n" +
+            "    float shimmerAlpha = softThickRim * (0.04 + tlShimmer * 0.42 + brShimmer * 0.28);\n" +
+            "    outRgb = mix(outRgb, half3(0.98, 0.995, 1.0), half(clamp(shimmerAlpha, 0.0, 0.50)));\n" +
             "    return half4(outRgb * aa, half(aa));\n" +
             "}\n";
 
