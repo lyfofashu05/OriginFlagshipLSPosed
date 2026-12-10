@@ -45,7 +45,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float BOTTOM_MARGIN_DP = 18f;
     private static final float BLUR_SIGMA = 28f;
 
-    // Max convex glass lens illusion + deep bevel refraction + ultra-soft minimal TL/BR rims (zero stroke, zero black ring)
+    // Pure outward optical lens curve (zero milky white bevel/fill) + razor-thin Origin Island-style rim tint
     private static final String AGSL_PLAIN_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
@@ -57,29 +57,26 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.985, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Max convex lens refraction: pulls edge pixels strongly inward for thick crystal dome illusion\n" +
-            "    float lensCurve = pow(clamp(dist, 0.0, 1.0), 1.35);\n" +
-            "    float lensBend = lensCurve * 0.72;\n" +
+            "    // Pure outward convex lens refraction (no milky white tint)\n" +
+            "    float lensCurve = pow(clamp(dist, 0.0, 1.0), 1.45);\n" +
+            "    float lensBend = lensCurve * 0.68;\n" +
             "    vec2 refractedCoord = fragCoord - dir * (lensBend * radius);\n" +
             "    refractedCoord = clamp(refractedCoord, vec2(0.0), uSize - vec2(1.0));\n" +
-            "    // Subtle optical chromatic dispersion at the curved bevel edge\n" +
-            "    float caShift = smoothstep(0.45, 0.98, dist) * 3.2;\n" +
+            "    // Subtle optical chromatic dispersion at the curved edge\n" +
+            "    float caShift = smoothstep(0.50, 0.98, dist) * 2.8;\n" +
             "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), uSize - vec2(1.0))).r;\n" +
             "    half gCh = uBg.eval(refractedCoord).g;\n" +
             "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), uSize - vec2(1.0))).b;\n" +
-            "    half3 refractedRgb = half3(rCh, gCh, bCh);\n" +
-            "    // Bright glossy glass bevel volume (no dark/black ring, only luminous glass depth)\n" +
-            "    float innerDome = (1.0 - smoothstep(0.0, 0.72, dist)) * 0.045;\n" +
-            "    float bevelBand = smoothstep(0.58, 0.96, dist) * (1.0 - smoothstep(0.96, 1.0, dist));\n" +
-            "    float bevelGlow = bevelBand * 0.13;\n" +
-            "    // Very soft, minimal, feathered rim light on top-left & bottom-right only\n" +
-            "    float softRimZone = smoothstep(0.76, 0.965, dist) * (1.0 - smoothstep(0.965, 1.0, dist));\n" +
+            "    half3 outRgb = half3(rCh, gCh, bCh);\n" +
+            "    // Razor-thin Origin Island-style rim tint (~1.5px at outer edge, heavily faded)\n" +
+            "    float pixelDistFromEdge = (1.0 - dist) * radius;\n" +
+            "    float razorRim = exp(-pow(max(0.0, pixelDistFromEdge - 0.65) / 1.15, 2.0));\n" +
             "    vec2 tlDir = normalize(vec2(-0.707, -0.707));\n" +
             "    vec2 brDir = normalize(vec2(0.707, 0.707));\n" +
-            "    float tlRim = pow(max(0.0, dot(dir, tlDir)), 3.2);\n" +
-            "    float brRim = pow(max(0.0, dot(dir, brDir)), 3.6);\n" +
-            "    float rimAlpha = softRimZone * (tlRim * 0.34 + brRim * 0.24);\n" +
-            "    half3 outRgb = clamp(refractedRgb + half3(innerDome + bevelGlow + rimAlpha), half3(0.0), half3(1.0));\n" +
+            "    float tlCatch = pow(max(0.0, dot(dir, tlDir)), 2.2);\n" +
+            "    float brCatch = pow(max(0.0, dot(dir, brDir)), 2.6);\n" +
+            "    float rimIntensity = razorRim * (0.06 + tlCatch * 0.22 + brCatch * 0.14);\n" +
+            "    outRgb = mix(outRgb, half3(0.95, 0.98, 1.0), half(clamp(rimIntensity, 0.0, 0.30)));\n" +
             "    return half4(outRgb * aa, half(aa));\n" +
             "}\n";
 
