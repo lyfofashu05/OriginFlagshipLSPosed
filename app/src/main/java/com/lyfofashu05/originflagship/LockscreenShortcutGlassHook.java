@@ -47,31 +47,15 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float INWARD_MARGIN_DP = 10f;
     private static final float BOTTOM_MARGIN_DP = 18f;
     // Reduced base blur; optical diffusion blur happens inside AGSL shader
-    private static final float BLUR_SIGMA = 4f;
+    private static final float BLUR_SIGMA = 10f;
     // Shorter swipe-up threshold multiplier (1.85x sensitivity = ~46% less drag needed)
     private static final float SWIPE_GAIN = 4.20f;
     private static final float TOUCH_TAP_DAMP_DP = 12f;
 
-    // Glass dome shader with 8-tap optical diffusion blur, thick TL/BR rim (0.6 sat), and max bevel refraction
+    // Clean smooth glass dome shader (no diffusion jitter, 10px blur sigma, thick TL/BR rim at 0.6 sat, max bevel refraction)
     private static final String AGSL_PLAIN_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
-            "half4 sampleDiffused(vec2 coord, vec2 maxCoord, float diffRadius) {\n" +
-            "    vec2 o1 = vec2( 0.9238,  0.3826) * diffRadius;\n" +
-            "    vec2 o2 = vec2( 0.3826,  0.9238) * diffRadius;\n" +
-            "    vec2 o3 = vec2(-0.3826,  0.9238) * diffRadius;\n" +
-            "    vec2 o4 = vec2(-0.9238,  0.3826) * diffRadius;\n" +
-            "    half4 c = uBg.eval(clamp(coord, vec2(0.0), maxCoord)) * 0.24;\n" +
-            "    c += uBg.eval(clamp(coord + o1, vec2(0.0), maxCoord)) * 0.095;\n" +
-            "    c += uBg.eval(clamp(coord - o1, vec2(0.0), maxCoord)) * 0.095;\n" +
-            "    c += uBg.eval(clamp(coord + o2, vec2(0.0), maxCoord)) * 0.095;\n" +
-            "    c += uBg.eval(clamp(coord - o2, vec2(0.0), maxCoord)) * 0.095;\n" +
-            "    c += uBg.eval(clamp(coord + o3, vec2(0.0), maxCoord)) * 0.095;\n" +
-            "    c += uBg.eval(clamp(coord - o3, vec2(0.0), maxCoord)) * 0.095;\n" +
-            "    c += uBg.eval(clamp(coord + o4, vec2(0.0), maxCoord)) * 0.095;\n" +
-            "    c += uBg.eval(clamp(coord - o4, vec2(0.0), maxCoord)) * 0.095;\n" +
-            "    return c;\n" +
-            "}\n" +
             "half4 main(vec2 fragCoord) {\n" +
             "    vec2 maxCoord = max(uSize - vec2(1.0), vec2(1.0));\n" +
             "    vec2 center = uSize * 0.5;\n" +
@@ -86,11 +70,10 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float edgeWall = smoothstep(0.54, 1.0, dist);\n" +
             "    float bendAmount = domeCurve * 0.82 + pow(edgeWall, 1.15) * 0.52;\n" +
             "    vec2 refractedCoord = clamp(fragCoord - dir * (bendAmount * radius), vec2(0.0), maxCoord);\n" +
-            "    float diffRadius = 10.0;\n" +
             "    float caShift = smoothstep(0.28, 0.98, dist) * 5.8;\n" +
-            "    half rCh = sampleDiffused(refractedCoord + dir * caShift, maxCoord, diffRadius).r;\n" +
-            "    half gCh = sampleDiffused(refractedCoord, maxCoord, diffRadius).g;\n" +
-            "    half bCh = sampleDiffused(refractedCoord - dir * caShift, maxCoord, diffRadius).b;\n" +
+            "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), maxCoord)).r;\n" +
+            "    half gCh = uBg.eval(refractedCoord).g;\n" +
+            "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), maxCoord)).b;\n" +
             "    half3 baseRgb = half3(rCh, gCh, bCh);\n" +
             "    // Interior blur: exact 1.22 saturation with 100% stock brightness\n" +
             "    half luma = dot(baseRgb, half3(0.2126, 0.7152, 0.0722));\n" +
@@ -338,7 +321,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         float scaleX = (float) wp.getWidth() / (float) screenW;
         float scaleY = (float) wp.getHeight() / (float) screenH;
 
-        int pad = 18;
+        int pad = Math.round(BLUR_SIGMA * 2.5f);
         int srcLeft = Math.max(0, Math.round((clampedX - pad) * scaleX));
         int srcTop = Math.max(0, Math.round((clampedY - pad) * scaleY));
         int srcRight = Math.min(wp.getWidth(), Math.round((clampedX + patchSize + pad) * scaleX));
@@ -350,7 +333,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
         Canvas tc = new Canvas(target);
         tc.drawBitmap(cropped, null, new Rect(0, 0, target.getWidth(), target.getHeight()), BLUR_PAINT);
-        fastBoxBlurInPlace(target, 2);
+        fastBoxBlurInPlace(target, 7);
 
         if (cropped != wp) cropped.recycle();
         Bitmap finalPatch = Bitmap.createBitmap(target, pad, pad, patchSize, patchSize);
