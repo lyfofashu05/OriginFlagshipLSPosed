@@ -45,7 +45,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float BOTTOM_MARGIN_DP = 18f;
     private static final float BLUR_SIGMA = 28f;
 
-    // High convex glass lens refraction (zero milky bevel fill) + slightly thicker faded TL/BR rim stroke
+    // Thick 3D curved crystal glass: max edge bending/refraction/bevel + wide smooth-faded rim
     private static final String AGSL_PLAIN_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
@@ -57,26 +57,31 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.985, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Boosted convex glass lens illusion (pulls edge background strongly inward)\n" +
-            "    float lensCurve = pow(clamp(dist, 0.0, 1.0), 1.25);\n" +
-            "    float lensBend = lensCurve * 0.85;\n" +
-            "    vec2 refractedCoord = fragCoord - dir * (lensBend * radius);\n" +
+            "    // Max edge bending & thick convex glass refraction (steep compression near curved edge)\n" +
+            "    float baseDome = pow(clamp(dist, 0.0, 1.0), 1.2);\n" +
+            "    float edgeWall = smoothstep(0.68, 1.0, dist);\n" +
+            "    float totalBend = baseDome * 0.65 + pow(edgeWall, 1.4) * 0.45;\n" +
+            "    vec2 refractedCoord = fragCoord - dir * (totalBend * radius);\n" +
             "    refractedCoord = clamp(refractedCoord, vec2(0.0), uSize - vec2(1.0));\n" +
-            "    // Optical chromatic dispersion along the curved glass rim\n" +
-            "    float caShift = smoothstep(0.42, 0.98, dist) * 3.8;\n" +
+            "    // Strong optical chromatic dispersion along the thick curved glass edge\n" +
+            "    float caShift = smoothstep(0.40, 0.98, dist) * 4.5;\n" +
             "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), uSize - vec2(1.0))).r;\n" +
             "    half gCh = uBg.eval(refractedCoord).g;\n" +
             "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), uSize - vec2(1.0))).b;\n" +
             "    half3 outRgb = half3(rCh, gCh, bCh);\n" +
-            "    // Slightly thicker (~2.2px) clean rim stroke with smooth TL/BR fade (no milky inner fill)\n" +
+            "    // 3D glass thickness & curved bevel depth (subtle dark glass wall + internal caustic band)\n" +
+            "    float glassWallDepth = smoothstep(0.74, 0.96, dist) * (1.0 - smoothstep(0.96, 1.0, dist));\n" +
+            "    float innerCaustic = exp(-pow((dist - 0.80) / 0.09, 2.0));\n" +
+            "    outRgb = outRgb * half(1.0 - glassWallDepth * 0.14) + half3(0.92, 0.97, 1.0) * half(innerCaustic * 0.11);\n" +
+            "    // Thick, buttery-smooth faded rim (~4.5px wide Gaussian falloff, no sharp wire stroke)\n" +
             "    float pixelDistFromEdge = (1.0 - dist) * radius;\n" +
-            "    float rimStroke = exp(-pow(max(0.0, pixelDistFromEdge - 0.85) / 1.75, 2.0));\n" +
+            "    float wideSmoothRim = exp(-pow(max(0.0, pixelDistFromEdge - 1.2) / 3.8, 2.0));\n" +
             "    vec2 tlDir = normalize(vec2(-0.707, -0.707));\n" +
             "    vec2 brDir = normalize(vec2(0.707, 0.707));\n" +
-            "    float tlFade = pow(max(0.0, dot(dir, tlDir)), 1.85);\n" +
-            "    float brFade = pow(max(0.0, dot(dir, brDir)), 2.15);\n" +
-            "    float rimAlpha = rimStroke * (0.16 + tlFade * 0.48 + brFade * 0.34);\n" +
-            "    outRgb = mix(outRgb, half3(0.97, 0.99, 1.0), half(clamp(rimAlpha, 0.0, 0.62)));\n" +
+            "    float tlFade = pow(max(0.0, dot(dir, tlDir)), 1.65);\n" +
+            "    float brFade = pow(max(0.0, dot(dir, brDir)), 1.95);\n" +
+            "    float rimAlpha = wideSmoothRim * (0.18 + tlFade * 0.50 + brFade * 0.36);\n" +
+            "    outRgb = mix(outRgb, half3(0.97, 0.99, 1.0), half(clamp(rimAlpha, 0.0, 0.66)));\n" +
             "    return half4(outRgb * aa, half(aa));\n" +
             "}\n";
 
