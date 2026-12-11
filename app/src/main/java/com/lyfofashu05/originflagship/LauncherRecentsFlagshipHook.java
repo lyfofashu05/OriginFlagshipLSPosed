@@ -541,8 +541,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 });
             } catch (Throwable ignored) {}
         }
-    }
-
 
         // 5. Unlock framework cross-window blur & Vivo FtBuild flagship tier
         Class<?> wmCls = XposedHelpers.findClassIfExists("android.view.WindowManager", null);
@@ -575,6 +573,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 });
             } catch (Throwable ignored) {}
         }
+    }
 
     private static int applyExactHooks(ClassLoader cl, String label) {
         int hookedCount = 0;
