@@ -383,6 +383,22 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
     }
 
 
+    private static final String AGSL_FROST_SHADER =
+            "uniform shader src;" +
+            "uniform float2 uRes;" +
+            "uniform float uTintAlpha;" +
+            "half4 main(float2 fragCoord) {" +
+            "  float2 off = float2(3.0, 3.0);" +
+            "  half4 c0 = src.eval(fragCoord);" +
+            "  half4 c1 = src.eval(clamp(fragCoord + float2(off.x, 0.0), float2(0.0), uRes));" +
+            "  half4 c2 = src.eval(clamp(fragCoord - float2(off.x, 0.0), float2(0.0), uRes));" +
+            "  half4 c3 = src.eval(clamp(fragCoord + float2(0.0, off.y), float2(0.0), uRes));" +
+            "  half4 c4 = src.eval(clamp(fragCoord - float2(0.0, off.y), float2(0.0), uRes));" +
+            "  half4 blurCol = (c0 * 2.0 + c1 + c2 + c3 + c4) / 6.0;" +
+            "  half3 frost = mix(blurCol.rgb, half3(0.88, 0.92, 0.98), half(uTintAlpha));" +
+            "  return half4(frost, blurCol.a);" +
+            "}";
+
     private static final Set<View> TRACKED_CONTAINERS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Set<View> DIRTY_CONTAINERS =
