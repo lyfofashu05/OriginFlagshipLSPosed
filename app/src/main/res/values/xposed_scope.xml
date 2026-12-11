@@ -1,12 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string-array name="xposed_scope">
-        <item>android</item>
         <item>com.android.systemui</item>
         <item>com.vivo.systemuiplugin</item>
-        <item>com.vivo.musicwidgetmix</item>
         <item>com.android.launcher3</item>
         <item>com.bbk.launcher2</item>
+        <item>com.vivo.upslide</item>
     </string-array>
-    <item>com.vivo.upslide</item>
 </resources>
