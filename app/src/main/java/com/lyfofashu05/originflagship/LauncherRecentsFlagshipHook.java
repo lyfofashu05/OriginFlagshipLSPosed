@@ -510,8 +510,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 });
             } catch (Throwable ignored) {}
         }
-    }
-
 
         // 4. Hook SharedPreferencesImpl for cached launcher/recents preferences
         Class<?> spImplCls = XposedHelpers.findClassIfExists("android.app.SharedPreferencesImpl", null);
@@ -543,6 +541,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 });
             } catch (Throwable ignored) {}
         }
+    }
 
     private static int applyExactHooks(ClassLoader cl, String label) {
         int hookedCount = 0;
