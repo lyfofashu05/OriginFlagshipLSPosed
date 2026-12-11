@@ -622,23 +622,59 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         v.invalidate();
     }
 
+    private static boolean sLoggedTree = false;
+
+    private static void stripViewTreeBackgrounds(View v, View keep1, View keep2) {
+        if (v == null) return;
+        if (v != keep1 && v != keep2) {
+            String cn = v.getClass().getName();
+            if (cn.contains("Frame") || cn.contains("Bg") || cn.contains("Back") || v instanceof ImageView) {
+                if (v.getVisibility() != View.GONE) {
+                    v.setVisibility(View.GONE);
+                }
+            }
+            if (v.getBackground() != null) v.setBackground(null);
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            vg.setClipChildren(false);
+            vg.setClipToPadding(false);
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                stripViewTreeBackgrounds(vg.getChildAt(i), keep1, keep2);
+            }
+        }
+    }
+
     private static void setupQuickToolView(Object qtvObj) {
         if (!(qtvObj instanceof ViewGroup)) return;
         ViewGroup qtv = (ViewGroup) qtvObj;
         qtv.setClipChildren(false);
         qtv.setClipToPadding(false);
 
-        View frameLeft = getFieldView(qtv, "frameLeft");
-        View frameRight = getFieldView(qtv, "frameRight");
-        if (frameLeft != null && frameLeft.getVisibility() != View.GONE) {
-            frameLeft.setVisibility(View.GONE);
-        }
-        if (frameRight != null && frameRight.getVisibility() != View.GONE) {
-            frameRight.setVisibility(View.GONE);
+        View leftSc = getFieldView(qtv, "leftShortcut");
+        View rightSc = getFieldView(qtv, "rightShortcut");
+
+        if (!sLoggedTree) {
+            sLoggedTree = true;
+            StringBuilder sb = new StringBuilder(TAG + ": QuickToolView children=");
+            for (int i = 0; i < qtv.getChildCount(); i++) {
+                View c = qtv.getChildAt(i);
+                sb.append("[").append(i).append(":").append(c.getClass().getSimpleName())
+                  .append(",vis=").append(c.getVisibility()).append("]");
+            }
+            XposedBridge.log(sb.toString());
         }
 
-        setupShortcutView(getFieldView(qtv, "leftShortcut"), true);
-        setupShortcutView(getFieldView(qtv, "rightShortcut"), false);
+        // Hide any frame/background sibling views across all Vivo plugin versions
+        for (int i = 0; i < qtv.getChildCount(); i++) {
+            View child = qtv.getChildAt(i);
+            if (child != leftSc && child != rightSc) {
+                stripViewTreeBackgrounds(child, leftSc, rightSc);
+            }
+        }
+
+        setupShortcutView(leftSc, true);
+        setupShortcutView(rightSc, false);
     }
 
     private static void drawShortcutContent(View v, Canvas canvas) {
@@ -903,6 +939,23 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
             try {
                 XposedBridge.hookAllMethods(iconCls, "onDraw", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof View
+                                && param.args != null
+                                && param.args.length > 0
+                                && param.args[0] instanceof Canvas) {
+                            View v = (View) param.thisObject;
+                            TRACKED_SHORTCUTS.add(v);
+                            drawShortcutContent(v, (Canvas) param.args[0]);
+                            param.setResult(null);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+
+            try {
+                XposedBridge.hookAllMethods(iconCls, "dispatchDraw", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (param.thisObject instanceof View
