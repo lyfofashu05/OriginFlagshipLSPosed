@@ -37,20 +37,17 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
 
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Set<String> LOGGED_PROBES =
-            Collections.synchronizedSet(new HashSet<>());
 
     private static final Map<String, String[]> EXACT_METHOD_MAP = new HashMap<>();
+    private static final Map<String, String[]> EXACT_FIELD_MAP = new HashMap<>();
     private static final Map<String, String[]> EXACT_R8_TRUE_MAP = new HashMap<>();
     private static final Map<String, String[]> EXACT_R8_FALSE_MAP = new HashMap<>();
 
-    private static final Map<String, String[]> EXACT_FIELD_MAP = new HashMap<>();
-
     private static final Set<String> TRUE_BOOL_METHODS = new HashSet<>(Arrays.asList(
-            "enableAnimation", "enableBlur", "enableBlurScale", "enableContentAnimation", "enableContentAnimations", "enableCustomWidgetAlpha", "enableDragQSCenterFromTop", "enableDragQsCenterFromTop", "enableDragQsFromTop", "enableLauncherIconShapes", "enableNoStackLayoutViewHardwareLayer", "enableOptimizedBlurAlgorithm", "enableOptimizedKawaseBlur", "enableOrDisableWidgets", "enableShowCardStyle", "enableSpring", "enableStackScrollHwLayer", "enableStatusBarAnim", "enableTabAnim", "enableTaskbarNavbarUnification", "enableTaskbarOnPhones", "enableTriggerAmbientLightAnim", "enableWallpaperInvalidateDuringBlur", "getSupportInfoWidget", "getSupportLauncherAod", "getSupportOs5AodAnimation", "isEnableGlobalDrawer", "isEnableIconBlur", "isEnableOverDrag", "isEnableTabAnim", "isSupportAnim", "isSupportBlur", "isSupportBlurColor", "isSupportBlurForRow", "isSupportBlurMaterial", "isSupportBlurOrNativeBlur", "isSupportBlurSpecialWidget", "isSupportBlurWorkSpaceDrawer", "isSupportCard", "isSupportDrawBlurNode", "isSupportDrawerBlur", "isSupportDrawerManage", "isSupportDrawerManageByPlatform", "isSupportDrawerSuggestion", "isSupportDyBlur", "isSupportDynamicBlur", "isSupportDynamicBlur15", "isSupportFoldAnim", "isSupportFreeDrag", "isSupportFreeform", "isSupportGaussianBlur", "isSupportHalfDrawerBlur", "isSupportHiboardReverseAnim", "isSupportHiboardWidget", "isSupportHomeOverviewState", "isSupportIconRaduisChange", "isSupportInfoWidget", "isSupportMotionBlur", "isSupportMultitask", "isSupportNewBlurApi", "isSupportOriginWidget", "isSupportOs5AodAnimation", "isSupportPartBlur", "isSupportPreFolder", "isSupportQsIconSymbols", "isSupportQuickCard", "isSupportRTBlur", "isSupportRealtimeBlurSwitch", "isSupportRecentsBlur", "isSupportRegisterAnim", "isSupportReplaceWidgetForLoading", "isSupportSFAnim", "isSupportScreenSplit", "isSupportSmallAndSplitWindowGestureVersion", "isSupportSplitMode", "isSupportSplitMultiwindow", "isSupportSplitScreenGestureVersion", "isSupportSpring", "isSupportSpringAnim", "isSupportStack", "isSupportStackWidgets", "isSupportStartAnimWithScreenShot", "isSupportSubWindowDrawerBlur", "isSupportTaskBlur", "isSupportTextBgViewBlur", "isSupportTransitionAnim", "isSupportUpdateIconStyle", "isSupportViewBlur", "isSupportVivoAdvancedMultiTasks", "isSupportVivoMultiTask", "isSupportWidgetThemeStyle", "isSupportWindowBlur", "isTier1", "supportAnimationForTemplate", "supportBlur", "supportBlurBackground", "supportBlurIgnoreFlag", "supportDoFoldChangeAnim", "supportDrag", "supportDrawerStyle", "supportDynamicBlur", "supportFolder", "supportFreeFormMode", "supportGradientBlur", "supportIcon", "supportIconList", "supportIconListContainer", "supportInfoWidget", "supportLauncherAod", "supportLauncherScale", "supportMaterialBlur", "supportMultiWindowTask", "supportOs5AodAnimation", "supportQuickCard", "supportRTBlur", "supportRealtimeBlurSwitch", "supportRecentsBlur", "supportRippleAnimation", "supportSplitScreen", "supportTaskBlur", "supportWidgetLocalShortcut"
+            "enableAnimation", "enableBlur", "enableBlurScale", "enableContentAnimation", "enableContentAnimations", "enableCustomWidgetAlpha", "enableDragQSCenterFromTop", "enableDragQsCenterFromTop", "enableDragQsFromTop", "enableLauncherIconShapes", "enableNoStackLayoutViewHardwareLayer", "enableOptimizedBlurAlgorithm", "enableOptimizedKawaseBlur", "enableOrDisableWidgets", "enableShowCardStyle", "enableSpring", "enableStackScrollHwLayer", "enableStatusBarAnim", "enableTabAnim", "enableTaskbarNavbarUnification", "enableTaskbarOnPhones", "enableTriggerAmbientLightAnim", "enableWallpaperInvalidateDuringBlur", "getSupportInfoWidget", "getSupportLauncherAod", "getSupportOs5AodAnimation", "isAllScreenDynamicBlur", "isEnableGlobalDrawer", "isEnableIconBlur", "isEnableOverDrag", "isEnableTabAnim", "isOnlyRecentsDynamicBlur", "isSupportAnim", "isSupportBlur", "isSupportBlurColor", "isSupportBlurForRow", "isSupportBlurMaterial", "isSupportBlurOrNativeBlur", "isSupportBlurSpecialWidget", "isSupportBlurWorkSpaceDrawer", "isSupportCard", "isSupportDrawBlurNode", "isSupportDrawerBlur", "isSupportDrawerManage", "isSupportDrawerManageByPlatform", "isSupportDrawerSuggestion", "isSupportDyBlur", "isSupportDynamicBlur", "isSupportDynamicBlur15", "isSupportFoldAnim", "isSupportFreeDrag", "isSupportFreeform", "isSupportHalfDrawerBlur", "isSupportHiboardReverseAnim", "isSupportHiboardWidget", "isSupportHomeOverviewState", "isSupportIconRaduisChange", "isSupportInfoWidget", "isSupportMotionBlur", "isSupportMultitask", "isSupportNewBlurApi", "isSupportOriginWidget", "isSupportOs5AodAnimation", "isSupportPartBlur", "isSupportPreFolder", "isSupportQsIconSymbols", "isSupportQuickCard", "isSupportRTBlur", "isSupportRealtimeBlurSwitch", "isSupportRegisterAnim", "isSupportReplaceWidgetForLoading", "isSupportSFAnim", "isSupportScreenSplit", "isSupportSmallAndSplitWindowGestureVersion", "isSupportSplitMode", "isSupportSplitMultiwindow", "isSupportSplitScreenGestureVersion", "isSupportSpring", "isSupportSpringAnim", "isSupportStack", "isSupportStackWidgets", "isSupportStartAnimWithScreenShot", "isSupportSubWindowDrawerBlur", "isSupportTextBgViewBlur", "isSupportTransitionAnim", "isSupportUpdateIconStyle", "isSupportViewBlur", "isSupportVivoAdvancedMultiTasks", "isSupportVivoMultiTask", "isSupportWidgetThemeStyle", "isTier1", "supportAnimationForTemplate", "supportBlur", "supportBlurBackground", "supportBlurIgnoreFlag", "supportDoFoldChangeAnim", "supportDrag", "supportDrawerStyle", "supportDynamicBlur", "supportFolder", "supportFreeFormMode", "supportGradientBlur", "supportIcon", "supportIconList", "supportIconListContainer", "supportInfoWidget", "supportLauncherAod", "supportLauncherScale", "supportMaterialBlur", "supportMultiWindowTask", "supportOs5AodAnimation", "supportQuickCard", "supportRTBlur", "supportRealtimeBlurSwitch", "supportRippleAnimation", "supportSplitScreen", "supportWidgetLocalShortcut"
     ));
     private static final Set<String> FALSE_BOOL_METHODS = new HashSet<>(Arrays.asList(
-            "enableWidgetForDefaultDisable", "enableWindowBlurDrawFallbackColor", "isLauncherNoUnlockAnim", "isLowPerformance", "isLowRamDevice"
+            "enableWidgetForDefaultDisable", "enableWindowBlurDrawFallbackColor", "isLauncherNoUnlockAnim", "isOnlyRecentsStaticBlur", "isReducedAnimation", "needReducedAnimation"
     ));
     private static final Set<String> TRUE_STATIC_FIELDS = new HashSet<>(Arrays.asList(
             "ENABLE_BLUR", "ENABLE_CUSTOM_WIDGETS", "ENABLE_DRAG_QS_CENTER_FROM_TOP", "ENABLE_FOLD_TASK_ANIMATIONS", "ENABLE_HINTS_IN_OVERVIEW", "ENABLE_SPLIT_SCREEN_FOR_T", "ENABLE_UNFOLD_STATUS_BAR_ANIMATIONS", "FEATURE_RECENTS", "FEATURE_STATUSBAR_AND_GESTUREBAR_ANIM", "FEATURE_SUPPORT_MULTITASK", "FEATURE_SUPPORT_PAIR_TASK", "FEATURE_SUPPORT_SPLIT_SUSPEND", "FEATURE_SUPPORT_UPSLIDE_IN_HIBOARD_DYNAMIC_BLUR", "FEATURE_SUPPORT_VIVO_FREEFORM", "FEATURE_VIVO_FREEFORM", "IS_SUPPORTED_BOUNCER_BLUR", "IS_SUPPORTED_KEYBOARD_BLUR", "IS_SUPPORTED_NORMAL_BLUR", "IS_SUPPORTED_SPACE_BLUR_3", "IS_SUPPORT_FREE_DRAG", "IS_SUPPORT_LAUNCHER_KG_ANIM", "SHOW_BACKGROUND_AND_ICON", "SHOW_BLUR_WHEN_DOWN", "SHOW_ICON_BACKGROUND", "SHOW_ICON_CONTENT", "SHOW_ICON_SCALE", "SHOW_ICON_VIEW_SCALE", "SHOW_RECENTS", "SHOW_TASKBAR_TIPS", "SUPPORT_BLUR", "SUPPORT_CLEAR_LAUNCHER_SUB", "SUPPORT_DYNAMIC_BLUR", "SUPPORT_NATIVE_BLUR", "SUPPORT_QS_ICON_SYMBOLS", "SUPPORT_REAL_TIME_BLUR", "SUPPORT_SPLIT_SCREEN", "SUPPORT_SPLIT_SCREEN_GESTURE", "SUPPORT_SYSUI_STATE_HOME_OVERVIEW", "USE_WALLPAPER_REMOTE_ANIM_TARGET"
@@ -73,12 +70,14 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         EXACT_METHOD_MAP.put("com.android.quickstep.VivoLauncherHelper$4", new String[]{"enableWallpaperInvalidateDuringBlur", "supportLauncherScale"});
         EXACT_METHOD_MAP.put("com.android.quickstep.VivoUpdateMonitor", new String[]{"isSupportHomeOverviewState"});
         EXACT_METHOD_MAP.put("com.android.quickstep.gesture.ILauncherInterface", new String[]{"enableWallpaperInvalidateDuringBlur", "supportLauncherScale"});
+        EXACT_METHOD_MAP.put("com.android.quickstep.gesture.TransitionBlurType", new String[]{"isAllScreenDynamicBlur", "isOnlyRecentsDynamicBlur", "isOnlyRecentsStaticBlur"});
         EXACT_METHOD_MAP.put("com.android.quickstep.gesture.otheractivity.MultiWindowGestureUiHelper", new String[]{"supportSplitScreen"});
         EXACT_METHOD_MAP.put("com.android.quickstep.gesture.otheractivity.MultiWindowGestureUtil", new String[]{"isSupportSplitScreenGestureVersion"});
-        EXACT_METHOD_MAP.put("com.android.quickstep.gesture.otheractivity.VivoOtherActivityGestureProcessor", new String[]{"supportMultiWindowTask"});
+        EXACT_METHOD_MAP.put("com.android.quickstep.gesture.otheractivity.VivoOtherActivityGestureProcessor", new String[]{"isAllScreenDynamicBlur", "supportMultiWindowTask"});
         EXACT_METHOD_MAP.put("com.android.quickstep.multiwindow.ScreenSplitHelper$3", new String[]{"isSupportTransitionAnim"});
         EXACT_METHOD_MAP.put("com.android.quickstep.perf.QuickstepFeatureManager", new String[]{"isSupportSplitMultiwindow"});
         EXACT_METHOD_MAP.put("com.android.quickstep.recents.plugin.LauncherServer", new String[]{"isSupportDynamicBlur"});
+        EXACT_METHOD_MAP.put("com.android.quickstep.recents.utils.RecentsOpenAppAnimationUtils", new String[]{"isReducedAnimation", "needReducedAnimation"});
         EXACT_METHOD_MAP.put("com.android.quickstep.utils.FeatureUtils", new String[]{"isSupportVivoAdvancedMultiTasks", "isSupportVivoMultiTask"});
         EXACT_METHOD_MAP.put("com.android.quickstep.views.TransitionBlurView", new String[]{"enableWallpaperInvalidateDuringBlur"});
         EXACT_METHOD_MAP.put("com.android.systemui.plugins.RecentsPlugin$Callback", new String[]{"isSupportDynamicBlur"});
@@ -93,6 +92,10 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         EXACT_METHOD_MAP.put("com.bbk.launcher2.launcherWidget.LauncherAppWidgetProviderInfo", new String[]{"supportWidgetLocalShortcut"});
         EXACT_METHOD_MAP.put("com.bbk.launcher2.ui.allapps.controller.CardStoreHostStateMain", new String[]{"isSupportBlurWorkSpaceDrawer", "isSupportDrawerBlur", "isSupportHalfDrawerBlur"});
         EXACT_METHOD_MAP.put("com.bbk.launcher2.ui.indicator.IndicatorSearchView$IndicatorSearchBg", new String[]{"isSupportBlur"});
+        EXACT_METHOD_MAP.put("com.originui.widget.components.switches.VMoveBoolButton", new String[]{"isSupportBlurMaterial"});
+        EXACT_METHOD_MAP.put("com.originui.widget.listitem.VListBase", new String[]{"enableShowCardStyle"});
+        EXACT_METHOD_MAP.put("com.originui.widget.sheet.VBottomSheetDialog", new String[]{"isSupportSplitMode"});
+        EXACT_METHOD_MAP.put("com.originui.widget.tabs.internal.VTabLayoutInternal", new String[]{"enableTabAnim", "isEnableTabAnim"});
         EXACT_METHOD_MAP.put("com.vivo.common.utils.SystemPropertiesFacade", new String[]{"isSupportMultitask", "isSupportRTBlur"});
         EXACT_METHOD_MAP.put("com.vivo.systemuiplugin.common.utils.SystemPropertiesFacade", new String[]{"isSupportFreeform", "isSupportQsIconSymbols", "isSupportRTBlur", "supportGradientBlur"});
         EXACT_METHOD_MAP.put("com.vivo.systemuiplugin.keyguard.aod.data.IntegrationAodInteractor", new String[]{"getSupportLauncherAod"});
@@ -156,7 +159,19 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         EXACT_FIELD_MAP.put("com.vivo.systemuiplugin.systemui.qs.utils.QsUtils", new String[]{"SUPPORT_CLEAR_LAUNCHER_SUB"});
         EXACT_FIELD_MAP.put("com.vivo.systemuiplugin.systemui.vivoqscenter.settings.VivoQSCenterDBController", new String[]{"ENABLE_DRAG_QS_CENTER_FROM_TOP"});
 
-        // OriginOS 6 animations, frame blur, folder spring & recents blur properties
+        EXACT_R8_TRUE_MAP.put("com.android.quickstep.views.TransitionBlurView", new String[]{"isRecentsBlurAnimaShowing"});
+        EXACT_R8_TRUE_MAP.put("com.bbk.launcher2.environment.LauncherEnvironmentManager", new String[]{"m3"});
+        EXACT_R8_TRUE_MAP.put("com.bbk.launcher2.environment.LauncherEnvironmentManagerMain", new String[]{"Ka", "Q", "Qa", "Ra", "T9", "V9", "i3", "ma", "mb", "nb", "x0"});
+        EXACT_R8_TRUE_MAP.put("com.bbk.launcher2.launcherBasic.blur.NewSlideAndLayoutBlurView", new String[]{"gdf", "gdg"});
+        EXACT_R8_TRUE_MAP.put("com.bbk.launcher2.launcherBasic.popup.PopupBgBlurView", new String[]{"gdi"});
+        EXACT_R8_TRUE_MAP.put("com.bbk.launcher2.launcherCommon.util.gdi", new String[]{"J", "P", "Q"});
+        EXACT_R8_TRUE_MAP.put("com.originui.core.blur.VBlurParams", new String[]{"B", "C", "D", "F", "G", "isClipOutline", "isNeedClearGray", "isNeedCustomMaterial", "isSetClipOutline", "isUseMaterialGradient"});
+        EXACT_R8_TRUE_MAP.put("com.originui.core.utils.VBlurUtils", new String[]{"d", "f", "gdd", "gdf", "gdg", "gdu", "getGlobalBlurEnabled", "getGlobalViewBlurEnabled", "isSystemSupportBlur", "t"});
+        EXACT_R8_TRUE_MAP.put("com.vivo.vivoblurview.RealtimeBlurView", new String[]{"gdk", "k"});
+
+
+
+        // SystemProperties boolean overrides
         PROP_BOOL_OVERRIDES.put("persist.anim.support.app_transition_os6", true);
         PROP_BOOL_OVERRIDES.put("persist.anim.support.app_transition_os6_2", true);
         PROP_BOOL_OVERRIDES.put("persist.anim.support.async_start", true);
@@ -224,6 +239,9 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         PROP_BOOL_OVERRIDES.put("vivo.software.upslidegesture", true);
         PROP_BOOL_OVERRIDES.put("vivo.software.vglasseffect", true);
         PROP_BOOL_OVERRIDES.put("vivo.software.waveeffect", true);
+        PROP_BOOL_OVERRIDES.put("vivo.software.floatingwindowlist", true);
+        PROP_BOOL_OVERRIDES.put("vivo.software.spacesystem", true);
+        PROP_BOOL_OVERRIDES.put("vivo.software.immersive.v2", true);
         PROP_BOOL_OVERRIDES.put("vivo.support.material.widget", true);
         PROP_BOOL_OVERRIDES.put("vivo.support.motionblur.widget", true);
         PROP_BOOL_OVERRIDES.put("vivo.launcher.suport.smarticon", true);
@@ -252,6 +270,9 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         PROP_INT_OVERRIDES.put("persist.recents.blurfgcoloralpha", 28);
         PROP_INT_OVERRIDES.put("persist.vivo.recents.model", 1);
         PROP_INT_OVERRIDES.put("persist.vivo.recents.platform", 1);
+        PROP_INT_OVERRIDES.put("persist.vivo.recents.draglayer.hide", 0);
+        PROP_INT_OVERRIDES.put("persist.vivo.recents.hiboard.alpha.content", 1);
+        PROP_INT_OVERRIDES.put("persist.vivo.support.lra", 1);
         PROP_INT_OVERRIDES.put("ro.vivo.project.ramsize", 12);
         PROP_INT_OVERRIDES.put("sys.vivo.project.ramsize", 12);
 
@@ -265,37 +286,18 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         PROP_STRING_OVERRIDES.put("persist.recents.blurfgcoloralpha", "28");
         PROP_STRING_OVERRIDES.put("persist.vivo.recents.model", "1");
         PROP_STRING_OVERRIDES.put("persist.vivo.recents.platform", "1");
+        PROP_STRING_OVERRIDES.put("persist.vivo.recents.draglayer.hide", "0");
+        PROP_STRING_OVERRIDES.put("persist.vivo.recents.hiboard.alpha.content", "1");
+        PROP_STRING_OVERRIDES.put("persist.vivo.support.lra", "1");
         PROP_STRING_OVERRIDES.put("ro.vivo.project.ramsize", "12");
         PROP_STRING_OVERRIDES.put("sys.vivo.project.ramsize", "12");
 
         // FtFeature attributes
         FT_ATTR_OVERRIDES.put("vivo.software.realtimeblur:version", "3");
-
-        // Probe-discovered Vivo OriginOS 6 gatekeepers
-        FT_ATTR_OVERRIDES.put("vivo.software.windowdeformblur:support_blur", "1");
-        FT_ATTR_OVERRIDES.put("vivo.software.upslide.back.hiboard:is_support_realblur", "1");
-        PROP_STRING_OVERRIDES.put("persist.vivo.recents.draglayer.hide", "0");
-        PROP_INT_OVERRIDES.put("persist.vivo.recents.draglayer.hide", 0);
-        PROP_STRING_OVERRIDES.put("persist.vivo.recents.hiboard.alpha.content", "1");
-        PROP_INT_OVERRIDES.put("persist.vivo.recents.hiboard.alpha.content", 1);
-        PROP_INT_OVERRIDES.put("persist.vivo.support.lra", 1);
-        PROP_STRING_OVERRIDES.put("persist.vivo.support.lra", "1");
-        PROP_BOOL_OVERRIDES.put("vivo.software.floatingwindowlist", true);
-        PROP_BOOL_OVERRIDES.put("vivo.software.spacesystem", true);
-        PROP_BOOL_OVERRIDES.put("vivo.software.immersive.v2", true);
-        PROP_BOOL_OVERRIDES.put("persist.wm.debug.vivofreeform_fluid_scale", true);
-
-        // Decoded R8-obfuscated boolean gatekeepers
-        EXACT_R8_TRUE_MAP.put("com.android.quickstep.gesture.TransitionBlurType", new String[]{"isAllScreenDynamicBlur", "isOnlyRecentsDynamicBlur", "isOnlyRecentsStaticBlur"});
-        EXACT_R8_TRUE_MAP.put("com.android.quickstep.views.DynamicBlurHelper", new String[]{"isHeld"});
-        EXACT_R8_TRUE_MAP.put("com.bbk.launcher2.environment.LauncherEnvironmentManagerMain", new String[]{"N5", "Q", "Qa", "Ra", "Va", "g9", "h9", "ma", "x0"});
-        EXACT_R8_TRUE_MAP.put("com.bbk.launcher2.launcherBasic.blur.NewSlideAndLayoutBlurView", new String[]{"gdg"});
-        EXACT_R8_TRUE_MAP.put("com.originui.core.blur.VBlurParams", new String[]{"isNeedCustomMaterial", "isUseMaterialGradient"});
-        EXACT_R8_TRUE_MAP.put("com.originui.core.utils.VBlurUtils", new String[]{"gdq", "gdu", "getGlobalBlurEnabled", "getGlobalViewBlurEnabled", "isNightMode", "isOriginUiSupportBlur", "isSupportTransparentColor", "isSystemBlurSwitchOpened", "isSystemSupportBlur", "p", "t"});
-
-
         FT_ATTR_OVERRIDES.put("vivo.software.originui.feature:version", "6");
         FT_ATTR_OVERRIDES.put("vivo.software.systemeffect:version", "3");
+        FT_ATTR_OVERRIDES.put("vivo.software.windowdeformblur:support_blur", "1");
+        FT_ATTR_OVERRIDES.put("vivo.software.upslide.back.hiboard:is_support_realblur", "1");
 
         // Settings.System / Settings.Secure / Settings.Global overrides
         SETTINGS_INT_OVERRIDES.put("launcher_widget_support_blur", 1);
@@ -307,6 +309,8 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         SETTINGS_INT_OVERRIDES.put("enter_exit_app_realtime_blur_state", 1);
         SETTINGS_INT_OVERRIDES.put("realtime_blur_state", 1);
         SETTINGS_INT_OVERRIDES.put("motion_blur_state", 1);
+        SETTINGS_INT_OVERRIDES.put("enhanced_dynamic_effects", 1);
+        SETTINGS_INT_OVERRIDES.put("reduced_dynamic_effects", 0);
         SETTINGS_INT_OVERRIDES.put("support_app_animation_window", 1);
         SETTINGS_INT_OVERRIDES.put("sysui_qs_fancy_anim", 1);
         SETTINGS_INT_OVERRIDES.put("globalanimaiotn_is_light_effect", 1);
@@ -347,17 +351,11 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void logProbeOnce(String pkg, String probe) {
-        String key = pkg + "|" + probe;
-        if (LOGGED_PROBES.size() < 80 && LOGGED_PROBES.add(key)) {
-            XposedBridge.log(TAG + " [probe:" + pkg + "] " + probe);
-        }
-    }
-
-    private static void installGlobalHooks(final String pkg) {
+    private static void installGlobalHooks() {
         if (sGlobalHooksInstalled) return;
         sGlobalHooksInstalled = true;
 
+        // 1. SystemProperties overrides
         Class<?> spCls = XposedHelpers.findClassIfExists("android.os.SystemProperties", null);
         if (spCls != null) {
             try {
@@ -368,8 +366,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             String key = (String) param.args[0];
                             if (PROP_STRING_OVERRIDES.containsKey(key)) {
                                 param.setResult(PROP_STRING_OVERRIDES.get(key));
-                            } else if (key.contains("vivo") || key.contains("blur") || key.contains("recent") || key.contains("launcher") || key.contains("anim")) {
-                                logProbeOnce(pkg, "SP.get(" + key + ")=" + param.getResult());
                             }
                         }
                     }
@@ -384,8 +380,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             String key = (String) param.args[0];
                             if (PROP_BOOL_OVERRIDES.containsKey(key)) {
                                 param.setResult(PROP_BOOL_OVERRIDES.get(key));
-                            } else if (key.contains("vivo") || key.contains("blur") || key.contains("recent") || key.contains("launcher") || key.contains("anim")) {
-                                logProbeOnce(pkg, "SP.getBoolean(" + key + ")=" + param.getResult());
                             }
                         }
                     }
@@ -400,8 +394,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             String key = (String) param.args[0];
                             if (PROP_INT_OVERRIDES.containsKey(key)) {
                                 param.setResult(PROP_INT_OVERRIDES.get(key));
-                            } else if (key.contains("vivo") || key.contains("blur") || key.contains("recent") || key.contains("launcher") || key.contains("anim")) {
-                                logProbeOnce(pkg, "SP.getInt(" + key + ")=" + param.getResult());
                             }
                         }
                     }
@@ -409,6 +401,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
+        // 2. FtFeature overrides
         Class<?> ftCls = XposedHelpers.findClassIfExists("android.util.FtFeature", null);
         if (ftCls != null) {
             try {
@@ -419,7 +412,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                         for (Object arg : param.args) {
                             if (arg instanceof String) {
                                 String feat = (String) arg;
-                                logProbeOnce(pkg, "FtFeature(" + feat + ")=" + param.getResult());
                                 if (PROP_BOOL_OVERRIDES.containsKey(feat)) {
                                     param.setResult(PROP_BOOL_OVERRIDES.get(feat));
                                     return;
@@ -447,7 +439,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             String f = String.valueOf(param.args[0]);
                             String a = String.valueOf(param.args[1]);
                             String k = f + ":" + a;
-                            logProbeOnce(pkg, "FtAttr(" + k + ")=" + param.getResult());
                             if (FT_ATTR_OVERRIDES.containsKey(k)) {
                                 param.setResult(FT_ATTR_OVERRIDES.get(k));
                             } else if (a.equals("support_blur") || a.equals("is_support_realblur")) {
@@ -459,6 +450,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
+        // 3. Settings.System, Settings.Secure, Settings.Global overrides
         Class<?>[] settingsClasses = new Class<?>[]{
                 Settings.System.class,
                 Settings.Secure.class,
@@ -511,7 +503,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // 4. Hook SharedPreferencesImpl for cached launcher/recents preferences
+        // 4. SharedPreferencesImpl overrides
         Class<?> spImplCls = XposedHelpers.findClassIfExists("android.app.SharedPreferencesImpl", null);
         if (spImplCls != null) {
             try {
@@ -527,6 +519,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                     }
                 });
             } catch (Throwable ignored) {}
+
             try {
                 XposedBridge.hookAllMethods(spImplCls, "getBoolean", new XC_MethodHook() {
                     @Override
@@ -542,7 +535,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // 5. Unlock framework cross-window blur & Vivo FtBuild flagship tier
+        // 5. WindowManager cross-window blur & FtBuild tier level
         Class<?> wmCls = XposedHelpers.findClassIfExists("android.view.WindowManager", null);
         if (wmCls != null) {
             try {
@@ -554,6 +547,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 });
             } catch (Throwable ignored) {}
         }
+
         Class<?> ftBuildCls = XposedHelpers.findClassIfExists("android.os.FtBuild", null);
         if (ftBuildCls != null) {
             try {
@@ -575,17 +569,13 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static int applyExactHooks(ClassLoader cl, String label) {
+    private static int applyExactHooks(ClassLoader cl) {
         int hookedCount = 0;
 
         for (Map.Entry<String, String[]> entry : EXACT_METHOD_MAP.entrySet()) {
-            String cn = entry.getKey();
             Class<?> cls = null;
-            try {
-                cls = Class.forName(cn, false, cl);
-            } catch (Throwable ignored) {}
+            try { cls = Class.forName(entry.getKey(), false, cl); } catch (Throwable ignored) {}
             if (cls == null) continue;
-
             Set<String> targetNames = new HashSet<>(Arrays.asList(entry.getValue()));
             for (Method m : cls.getDeclaredMethods()) {
                 try {
@@ -614,13 +604,9 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         }
 
         for (Map.Entry<String, String[]> entry : EXACT_FIELD_MAP.entrySet()) {
-            String cn = entry.getKey();
             Class<?> cls = null;
-            try {
-                cls = Class.forName(cn, false, cl);
-            } catch (Throwable ignored) {}
+            try { cls = Class.forName(entry.getKey(), false, cl); } catch (Throwable ignored) {}
             if (cls == null) continue;
-
             Set<String> targetFields = new HashSet<>(Arrays.asList(entry.getValue()));
             for (Field f : cls.getDeclaredFields()) {
                 try {
@@ -638,7 +624,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
         }
-
 
         for (Map.Entry<String, String[]> entry : EXACT_R8_TRUE_MAP.entrySet()) {
             Class<?> cls = null;
@@ -659,6 +644,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
         }
+
         for (Map.Entry<String, String[]> entry : EXACT_R8_FALSE_MAP.entrySet()) {
             Class<?> cls = null;
             try { cls = Class.forName(entry.getKey(), false, cl); } catch (Throwable ignored) {}
@@ -684,7 +670,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
 
     private static void patchClassLoader(ClassLoader cl, String label) {
         if (cl == null || !PATCHED_CLS.add(cl)) return;
-        int count = applyExactHooks(cl, label);
+        int count = applyExactHooks(cl);
         XposedBridge.log(TAG + ": patched " + label + " (exactHooks=" + count + ")");
     }
 
@@ -694,7 +680,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         final String pkg = lpparam.packageName;
         if (!TARGET_PACKAGES.contains(pkg)) return;
 
-        installGlobalHooks(pkg);
+        installGlobalHooks();
         patchClassLoader(lpparam.classLoader, pkg);
 
         XC_MethodHook clHook = new XC_MethodHook() {
