@@ -1,6 +1,10 @@
 package com.lyfofashu05.originflagship;
 
 import android.app.Activity;
+import android.graphics.RenderEffect;
+import android.graphics.RuntimeShader;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -376,6 +380,136 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             SETTINGS_STRING_OVERRIDES.put(e.getKey(), String.valueOf(e.getValue()));
         }
         SETTINGS_STRING_OVERRIDES.put("motion_blur_state", "1");
+    }
+
+
+    private static final Set<View> TRACKED_CONTAINERS =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Set<View> DIRTY_CONTAINERS =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Set<View> ATTACHED_ROOTS =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+
+    private static final Set<String> TARGET_BLUR_CONTAINERS = new HashSet<>(Arrays.asList(
+            "com.bbk.launcher2.ui.originfolder.OriginFolderIconBlurView",
+            "com.bbk.launcher2.launcherBasic.blur.NewSlideAndLayoutBlurView",
+            "com.bbk.launcher2.ui.allapps.DrawerBlurView",
+            "com.bbk.launcher2.ui.blur.NewVivoDynamicBlurView",
+            "com.bbk.launcher2.ui.blur.NewVivoDynamicNativeBlurView",
+            "com.bbk.launcher2.launcherBasic.popup.PopupBgBlurView",
+            "com.originui.core.blur.VBlurLinearLayout",
+            "com.originui.core.blur.VBlurRelativeLayout"
+    ));
+
+    private static void applyAgslFrostOverlay(View v, float tintAlpha, float radiusDp) {
+        if (v == null || Build.VERSION.SDK_INT < 33) return;
+        try {
+            if (v.getWidth() <= 0 || v.getHeight() <= 0) return;
+            float density = v.getResources().getDisplayMetrics().density;
+            GradientDrawable frostPlate = new GradientDrawable();
+            frostPlate.setColor(0x26FFFFFF);
+            frostPlate.setCornerRadius(radiusDp * density);
+            frostPlate.setStroke((int) Math.max(1f, density), 0x38FFFFFF);
+            if (v.getBackground() == null) {
+                v.setBackground(frostPlate);
+            }
+            RuntimeShader shader = new RuntimeShader(AGSL_FROST_SHADER);
+            shader.setFloatUniform("uRes", (float) v.getWidth(), (float) v.getHeight());
+            shader.setFloatUniform("uTintAlpha", tintAlpha);
+            v.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "src"));
+        } catch (Throwable ignored) {}
+    }
+
+    private static void rebindSingleBlurContainer(View v) {
+        if (v == null) return;
+        try {
+            if (!v.isAttachedToWindow() || !v.isShown()) return;
+            String cn = v.getClass().getName();
+            if (cn.endsWith("NewSlideAndLayoutBlurView")) {
+                // Reset cached mHasSetMaterialSuc (gdb) so gdj() re-invokes native setMaterial(0, 2)
+                try { XposedHelpers.setBooleanField(v, "gdb", false); } catch (Throwable ignored) {}
+                try { XposedHelpers.callMethod(v, "gdj"); } catch (Throwable ignored) {}
+                applyAgslFrostOverlay(v, 0.08f, 24f);
+            } else if (cn.endsWith("DrawerBlurView")) {
+                try { XposedHelpers.callMethod(v, "gdc"); } catch (Throwable ignored) {}
+                applyAgslFrostOverlay(v, 0.10f, 0f);
+            } else if (cn.endsWith("OriginFolderIconBlurView")) {
+                try { XposedHelpers.callMethod(v, "gdx"); } catch (Throwable ignored) {}
+                applyAgslFrostOverlay(v, 0.08f, 18f);
+            } else if (cn.endsWith("PopupBgBlurView")) {
+                try { XposedHelpers.callMethod(v, "gds"); } catch (Throwable ignored) {}
+            } else if (cn.endsWith("NewVivoDynamicBlurView")) {
+                try { XposedHelpers.callMethod(v, "gdh"); } catch (Throwable ignored) {}
+            } else if (cn.endsWith("VBlurLinearLayout")) {
+                try { XposedHelpers.callMethod(v, "gdr"); } catch (Throwable ignored) {}
+                try { XposedHelpers.callMethod(v, "r"); } catch (Throwable ignored) {}
+            } else if (cn.endsWith("VBlurRelativeLayout")) {
+                try { XposedHelpers.callMethod(v, "gde"); } catch (Throwable ignored) {}
+            }
+
+            // Re-assert wallpaper blur client visibility
+            try {
+                Class<?> kkGdc = XposedHelpers.findClassIfExists("kk.gdc", v.getClass().getClassLoader());
+                if (kkGdc != null) {
+                    XposedHelpers.callStaticMethod(kkGdc, "e", v, false);
+                }
+            } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    private static void scanTreeForBlurContainers(View root) {
+        if (root == null) return;
+        if (TARGET_BLUR_CONTAINERS.contains(root.getClass().getName())) {
+            TRACKED_CONTAINERS.add(root);
+            DIRTY_CONTAINERS.add(root);
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                scanTreeForBlurContainers(vg.getChildAt(i));
+            }
+        }
+    }
+
+    private static void ensurePreDrawListener(final View decor) {
+        if (decor == null || !ATTACHED_ROOTS.add(decor)) return;
+        try {
+            decor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                @Override
+                public boolean onPreDraw() {
+                    if (DIRTY_CONTAINERS.isEmpty()) return true;
+                    List<View> batch;
+                    synchronized (DIRTY_CONTAINERS) {
+                        batch = new ArrayList<>(DIRTY_CONTAINERS);
+                        DIRTY_CONTAINERS.clear();
+                    }
+                    for (View v : batch) {
+                        rebindSingleBlurContainer(v);
+                    }
+                    return true;
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private static void markAllContainersDirtyAndRefresh(View decor) {
+        if (decor != null) {
+            ensurePreDrawListener(decor);
+            scanTreeForBlurContainers(decor);
+        }
+        List<View> all;
+        synchronized (TRACKED_CONTAINERS) {
+            all = new ArrayList<>(TRACKED_CONTAINERS);
+        }
+        for (View v : all) {
+            if (v != null) {
+                DIRTY_CONTAINERS.add(v);
+                if (v.isAttachedToWindow() && v.isShown()) {
+                    rebindSingleBlurContainer(v);
+                    v.invalidate();
+                }
+            }
+        }
     }
 
     private static volatile boolean sGlobalHooksInstalled = false;
