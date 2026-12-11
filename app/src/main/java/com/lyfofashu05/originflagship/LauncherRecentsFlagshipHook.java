@@ -543,6 +543,39 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         }
     }
 
+
+        // 5. Unlock framework cross-window blur & Vivo FtBuild flagship tier
+        Class<?> wmCls = XposedHelpers.findClassIfExists("android.view.WindowManager", null);
+        if (wmCls != null) {
+            try {
+                XposedBridge.hookAllMethods(wmCls, "isCrossWindowBlurEnabled", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        param.setResult(true);
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+        Class<?> ftBuildCls = XposedHelpers.findClassIfExists("android.os.FtBuild", null);
+        if (ftBuildCls != null) {
+            try {
+                XposedBridge.hookAllMethods(ftBuildCls, "getTierLevel", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        param.setResult(1);
+                    }
+                });
+            } catch (Throwable ignored) {}
+            try {
+                XposedBridge.hookAllMethods(ftBuildCls, "isFlagship", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        param.setResult(true);
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
     private static int applyExactHooks(ClassLoader cl, String label) {
         int hookedCount = 0;
 
