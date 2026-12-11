@@ -16,3 +16,10 @@
     public void handleLoadPackage(de.robv.android.xposed.callbacks.XC_LoadPackage$LoadPackageParam);
 }
 -keep class com.lyfofashu05.originflagship.LockscreenShortcutGlassHook { *; }
+
+# Keep Xposed entrypoints and hooks intact under R8
+-keep class com.lyfofashu05.originflagship.LauncherRecentsFlagshipHook { *; }
+-keep class com.lyfofashu05.originflagship.LockscreenShortcutGlassHook { *; }
+-keep class * implements de.robv.android.xposed.IXposedHookLoadPackage { *; }
+-keepclassmembers class com.lyfofashu05.originflagship.** { *; }
+-dontwarn de.robv.android.xposed.**
