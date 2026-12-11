@@ -1,7 +1,6 @@
 package com.lyfofashu05.originflagship;
 
 import android.content.ContentResolver;
-import android.os.SystemProperties;
 import android.provider.Settings;
 
 import java.lang.reflect.Field;
@@ -374,7 +373,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
 
         // 1. SystemProperties overrides
         try {
-            XposedHelpers.findAndHookMethod(SystemProperties.class, "get", String.class, new XC_MethodHook() {
+            XposedHelpers.findAndHookMethod("android.os.SystemProperties", null, "get", String.class, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     String key = (String) param.args[0];
@@ -386,7 +385,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {}
 
         try {
-            XposedHelpers.findAndHookMethod(SystemProperties.class, "get", String.class, String.class, new XC_MethodHook() {
+            XposedHelpers.findAndHookMethod("android.os.SystemProperties", null, "get", String.class, String.class, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     String key = (String) param.args[0];
@@ -398,7 +397,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {}
 
         try {
-            XposedHelpers.findAndHookMethod(SystemProperties.class, "getBoolean", String.class, boolean.class, new XC_MethodHook() {
+            XposedHelpers.findAndHookMethod("android.os.SystemProperties", null, "getBoolean", String.class, boolean.class, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     String key = (String) param.args[0];
@@ -410,7 +409,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {}
 
         try {
-            XposedHelpers.findAndHookMethod(SystemProperties.class, "getInt", String.class, int.class, new XC_MethodHook() {
+            XposedHelpers.findAndHookMethod("android.os.SystemProperties", null, "getInt", String.class, int.class, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     String key = (String) param.args[0];
