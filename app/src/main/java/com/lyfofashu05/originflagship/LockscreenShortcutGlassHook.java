@@ -4,6 +4,7 @@ import android.animation.ValueAnimator;
 import android.app.WallpaperManager;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -18,6 +19,7 @@ import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -50,7 +52,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float SWIPE_GAIN = 4.20f;
     private static final float TOUCH_TAP_DAMP_DP = 12f;
 
-    // Plain smooth frosted glass interior + gentle convex refraction + thick TL/BR rim (0.6 sat)
+    // Plain smooth frosted glass interior (1.22 sat) + gentle convex refraction + thick TL/BR rim (0.6 sat)
     private static final String AGSL_PLAIN_REFRACTION =
             "uniform shader uBg;\n" +
             "uniform vec2 uSize;\n" +
@@ -63,7 +65,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float aa = 1.0 - smoothstep(0.985, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    // Gentle convex refraction so dark peripheral pixels aren't pulled into the disc\n" +
             "    float domeCurve = pow(clamp(dist, 0.0, 1.0), 1.35);\n" +
             "    float bendAmount = domeCurve * 0.34;\n" +
             "    vec2 refractedCoord = clamp(fragCoord - dir * (bendAmount * radius), vec2(0.0), maxCoord);\n" +
@@ -72,13 +73,10 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    half gCh = uBg.eval(refractedCoord).g;\n" +
             "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), maxCoord)).b;\n" +
             "    half3 baseRgb = half3(rCh, gCh, bCh);\n" +
-            "    // Plain smooth frost interior: clean luminance balance + subtle milky frost veil\n" +
             "    half luma = dot(baseRgb, half3(0.2126, 0.7152, 0.0722));\n" +
             "    half3 cleanRgb = clamp(mix(half3(luma), baseRgb, half(1.22)), half3(0.0), half3(1.0));\n" +
             "    half3 interiorRgb = mix(cleanRgb, half3(0.95, 0.975, 1.0), half(0.15));\n" +
-            "    // Adaptive blur-colored rim tint at 0.6 saturation + boosted brightness\n" +
             "    half3 vividRimTint = clamp(mix(half3(luma), baseRgb, half(0.6)) * half(1.48) + half3(0.14), half3(0.0), half3(1.0));\n" +
-            "    // Thick (~4.8px outer + ~13px inward) rim strictly on top-left & bottom-right\n" +
             "    float pixelDistFromEdge = (1.0 - dist) * radius;\n" +
             "    float thickOuterBand = smoothstep(4.8, 0.0, pixelDistFromEdge);\n" +
             "    float wideInnerThickness = smoothstep(13.0, 1.5, pixelDistFromEdge);\n" +
@@ -151,6 +149,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
 
     private static volatile Bitmap sWallpaperBitmap = null;
+    private static volatile boolean sWallpaperFromRootView = false;
     private static volatile RuntimeShader sRefractionShader = null;
     private static volatile RuntimeShader sIconTouchShader = null;
     private static volatile boolean sShaderInitDone = false;
@@ -221,6 +220,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
     public static void invalidateAllCachesAndRedraw() {
         sWallpaperBitmap = null;
+        sWallpaperFromRootView = false;
         PATCH_CACHE.clear();
         synchronized (TRACKED_SHORTCUTS) {
             for (final View v : TRACKED_SHORTCUTS) {
@@ -239,50 +239,188 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                     v.postDelayed(new Runnable() {
                         @Override
                         public void run() {
+                            if (!sWallpaperFromRootView) {
+                                sWallpaperBitmap = null;
+                            }
                             PATCH_CACHE.remove(v);
                             enforcePlainDiscState(v);
                             v.invalidate();
                         }
-                    }, 180L);
+                    }, 320L);
                 }
             }
         }
     }
 
-    private static Bitmap ensureWallpaperBitmap(Context ctx) {
+    private static boolean isUniformSolidBitmap(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled() || bmp.getWidth() < 4 || bmp.getHeight() < 4) return true;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        int c0 = bmp.getPixel(w / 4, h / 4);
+        int c1 = bmp.getPixel(w / 2, h / 2);
+        int c2 = bmp.getPixel((w * 3) / 4, (h * 3) / 4);
+        int c3 = bmp.getPixel(w / 2, (h * 7) / 8);
+        return colorDiff(c0, c1) < 6 && colorDiff(c1, c2) < 6 && colorDiff(c2, c3) < 6;
+    }
+
+    private static int colorDiff(int a, int b) {
+        return Math.abs(((a >> 16) & 0xff) - ((b >> 16) & 0xff))
+                + Math.abs(((a >> 8) & 0xff) - ((b >> 8) & 0xff))
+                + Math.abs((a & 0xff) - (b & 0xff));
+    }
+
+    private static Bitmap extractBitmapFromDrawable(Drawable d, int maxW, int maxH) {
+        if (d == null) return null;
+        if (d instanceof BitmapDrawable) {
+            Bitmap raw = ((BitmapDrawable) d).getBitmap();
+            if (raw != null && !raw.isRecycled() && raw.getWidth() > 16 && raw.getHeight() > 16) {
+                return raw.copy(Bitmap.Config.ARGB_8888, false);
+            }
+        }
+        int iw = d.getIntrinsicWidth() > 16 ? Math.min(d.getIntrinsicWidth(), maxW) : maxW;
+        int ih = d.getIntrinsicHeight() > 16 ? Math.min(d.getIntrinsicHeight(), maxH) : maxH;
+        if (iw <= 16 || ih <= 16) return null;
+        try {
+            Bitmap b = Bitmap.createBitmap(iw, ih, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(b);
+            d.setBounds(0, 0, iw, ih);
+            d.draw(c);
+            return b;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Bitmap findWallpaperInViewTree(View node, int screenW, int screenH) {
+        if (node == null || node.getVisibility() != View.VISIBLE) return null;
+        String clsName = node.getClass().getName();
+        if (clsName.contains("QuickToolView") || clsName.contains("ShortcutIcon")) return null;
+
+        int vw = node.getWidth();
+        int vh = node.getHeight();
+        if (vw >= (screenW * 85) / 100 && vh >= (screenH * 85) / 100) {
+            if (node instanceof ImageView) {
+                Drawable d = ((ImageView) node).getDrawable();
+                Bitmap candidate = extractBitmapFromDrawable(d, screenW, screenH);
+                if (candidate != null && !isUniformSolidBitmap(candidate)) {
+                    return candidate;
+                }
+                if (candidate != null) candidate.recycle();
+            }
+            Drawable bg = node.getBackground();
+            if (bg instanceof BitmapDrawable) {
+                Bitmap candidate = extractBitmapFromDrawable(bg, screenW, screenH);
+                if (candidate != null && !isUniformSolidBitmap(candidate)) {
+                    return candidate;
+                }
+                if (candidate != null) candidate.recycle();
+            }
+        }
+
+        if (node instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) node;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                Bitmap found = findWallpaperInViewTree(vg.getChildAt(i), screenW, screenH);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static Bitmap decodeWallpaperFile(WallpaperManager wm, int which) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null;
+        ParcelFileDescriptor pfd = null;
+        try {
+            pfd = wm.getWallpaperFile(which);
+            if (pfd != null) {
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                Bitmap bmp = BitmapFactory.decodeFileDescriptor(pfd.getFileDescriptor(), null, opts);
+                if (bmp != null && !bmp.isRecycled() && bmp.getWidth() > 16 && bmp.getHeight() > 16) {
+                    return bmp;
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (pfd != null) {
+                try {
+                    pfd.close();
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private static Bitmap ensureWallpaperBitmap(View anchorView) {
         if (sWallpaperBitmap != null && !sWallpaperBitmap.isRecycled()) {
             return sWallpaperBitmap;
         }
+        if (anchorView == null) return null;
+        Context ctx = anchorView.getContext();
+        int screenW = anchorView.getResources() != null ? anchorView.getResources().getDisplayMetrics().widthPixels : 1080;
+        int screenH = anchorView.getResources() != null ? anchorView.getResources().getDisplayMetrics().heightPixels : 2400;
+        if (screenW <= 0) screenW = 1080;
+        if (screenH <= 0) screenH = 2400;
+
+        // 1. First inspect Keyguard root view hierarchy (captures Vivo Depth & Theme lockscreen wallpapers)
+        try {
+            View root = anchorView.getRootView();
+            Bitmap treeBmp = findWallpaperInViewTree(root, screenW, screenH);
+            if (treeBmp != null) {
+                sWallpaperBitmap = treeBmp;
+                sWallpaperFromRootView = true;
+                return sWallpaperBitmap;
+            }
+        } catch (Throwable ignored) {}
+
         if (ctx == null) return null;
+
+        // 2. Fallback to WallpaperManager lock/system wallpaper descriptors & drawables
         try {
             WallpaperManager wm = WallpaperManager.getInstance(ctx.getApplicationContext());
+
+            Bitmap pfdLock = decodeWallpaperFile(wm, WallpaperManager.FLAG_LOCK);
+            if (pfdLock != null && !isUniformSolidBitmap(pfdLock)) {
+                sWallpaperBitmap = pfdLock;
+                return sWallpaperBitmap;
+            }
+            if (pfdLock != null) pfdLock.recycle();
+
             Drawable d = null;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 try {
                     d = wm.getDrawable(WallpaperManager.FLAG_LOCK);
                 } catch (Throwable ignored) {}
             }
-            if (d == null) {
-                d = wm.getDrawable();
-            }
-            if (d instanceof BitmapDrawable) {
-                Bitmap raw = ((BitmapDrawable) d).getBitmap();
-                if (raw != null && !raw.isRecycled()) {
-                    sWallpaperBitmap = raw.copy(Bitmap.Config.ARGB_8888, false);
-                    return sWallpaperBitmap;
-                }
-            }
-            if (d != null && d.getIntrinsicWidth() > 0 && d.getIntrinsicHeight() > 0) {
-                Bitmap b = Bitmap.createBitmap(
-                        Math.min(d.getIntrinsicWidth(), 1080),
-                        Math.min(d.getIntrinsicHeight(), 2400),
-                        Bitmap.Config.ARGB_8888);
-                Canvas c = new Canvas(b);
-                d.setBounds(0, 0, c.getWidth(), c.getHeight());
-                d.draw(c);
-                sWallpaperBitmap = b;
+            Bitmap lockBmp = extractBitmapFromDrawable(d, screenW, screenH);
+            if (lockBmp != null && !isUniformSolidBitmap(lockBmp)) {
+                sWallpaperBitmap = lockBmp;
                 return sWallpaperBitmap;
             }
+            if (lockBmp != null) lockBmp.recycle();
+
+            Bitmap pfdSys = decodeWallpaperFile(wm, WallpaperManager.FLAG_SYSTEM);
+            if (pfdSys != null && !isUniformSolidBitmap(pfdSys)) {
+                sWallpaperBitmap = pfdSys;
+                return sWallpaperBitmap;
+            }
+            if (pfdSys != null) pfdSys.recycle();
+
+            Drawable sysD = null;
+            try {
+                sysD = wm.peekDrawable();
+            } catch (Throwable ignored) {}
+            if (sysD == null) {
+                try {
+                    sysD = wm.getDrawable();
+                } catch (Throwable ignored) {}
+            }
+            Bitmap sysBmp = extractBitmapFromDrawable(sysD, screenW, screenH);
+            if (sysBmp != null && !isUniformSolidBitmap(sysBmp)) {
+                sWallpaperBitmap = sysBmp;
+                return sWallpaperBitmap;
+            }
+            if (sysBmp != null) sysBmp.recycle();
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": wallpaper fetch err: " + t);
         }
@@ -312,7 +450,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             return cached.bitmap;
         }
 
-        Bitmap wp = ensureWallpaperBitmap(v.getContext());
+        Bitmap wp = ensureWallpaperBitmap(v);
         if (wp == null || wp.isRecycled()) return null;
 
         float scaleX = (float) wp.getWidth() / (float) screenW;
@@ -538,8 +676,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 canvas.drawBitmap(blurredPatch, null, new Rect(0, 0, sizePx, sizePx), BLUR_PAINT);
             }
         } else {
+            // Clean frosted glass fallback if wallpaper bitmap is unavailable
             GLASS_PAINT.setShader(null);
-            GLASS_PAINT.setColor(0x44FFFFFF);
+            GLASS_PAINT.setColor(0x38FFFFFF);
             canvas.drawCircle(radius, radius, radius, GLASS_PAINT);
         }
 
