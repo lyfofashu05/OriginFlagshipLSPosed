@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.res.Configuration;
-import android.graphics.Canvas;
 import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
@@ -45,16 +44,14 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             "com.vivo.systemuiplugin"
     ));
 
-    private static final Set<String> BLUR_VIEW_CLASS_NAMES = new HashSet<>(Arrays.asList(
+    // Only stateful container blur views that hold native RenderNode material across activity switches
+    private static final Set<String> PERSISTENT_BLUR_VIEW_CLASSES = new HashSet<>(Arrays.asList(
             "com.bbk.launcher2.ui.originfolder.OriginFolderIconBlurView",
             "com.bbk.launcher2.launcherBasic.blur.NewSlideAndLayoutBlurView",
             "com.bbk.launcher2.ui.allapps.DrawerBlurView",
             "com.bbk.launcher2.ui.blur.NewVivoDynamicBlurView",
             "com.bbk.launcher2.ui.blur.NewVivoDynamicNativeBlurView",
             "com.bbk.launcher2.launcherBasic.popup.PopupBgBlurView",
-            "com.android.quickstep.views.TransitionBlurView",
-            "com.android.quickstep.views.VivoDynamicBlurView",
-            "com.android.quickstep.views.VivoDynamicNativeBlurView",
             "com.originui.core.blur.VBlurLinearLayout",
             "com.originui.core.blur.VBlurRelativeLayout"
     ));
@@ -97,13 +94,14 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
     private static final Map<String, Float> SETTINGS_FLOAT_OVERRIDES = new HashMap<>();
     private static final Map<String, String> FT_ATTR_OVERRIDES = new HashMap<>();
 
-    // Cached reflection handles for zero-lag window draw re-binding
     private static volatile boolean sViewMethodsResolved = false;
     private static Method sSetMaterialMethod = null;
-    private static Method sSetReleaseWhenInvisibleMethod = null;
+    private static Method sSetMaterialInvalidatedMethod = null;
     private static Method sSetMaterialForceUpdateBgMethod = null;
+    private static Method sSetMaterialForceRecordingMethod = null;
+    private static Method sSetMaterialUpdateSuppressedMethod = null;
+    private static Method sSetReleaseWhenInvisibleMethod = null;
     private static Method sEnableMaterialG2StyleMethod = null;
-    private static Method sSetMaterialAlphaMethod = null;
 
     static {
         EXACT_METHOD_MAP.put("com.android.launcher3.Utilities", new String[]{"isEnableGlobalDrawer"});
@@ -390,85 +388,111 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             sSetMaterialMethod.setAccessible(true);
         } catch (Throwable ignored) {}
         try {
-            sSetReleaseWhenInvisibleMethod = View.class.getDeclaredMethod("setReleaseWhenInvisible", boolean.class);
-            sSetReleaseWhenInvisibleMethod.setAccessible(true);
+            sSetMaterialInvalidatedMethod = View.class.getDeclaredMethod("setMaterialInvalidated");
+            sSetMaterialInvalidatedMethod.setAccessible(true);
         } catch (Throwable ignored) {}
         try {
             sSetMaterialForceUpdateBgMethod = View.class.getDeclaredMethod("setMaterialForceUpdateBg", boolean.class);
             sSetMaterialForceUpdateBgMethod.setAccessible(true);
         } catch (Throwable ignored) {}
         try {
+            sSetMaterialForceRecordingMethod = View.class.getDeclaredMethod("setMaterialForceRecording", boolean.class);
+            sSetMaterialForceRecordingMethod.setAccessible(true);
+        } catch (Throwable ignored) {}
+        try {
+            sSetMaterialUpdateSuppressedMethod = View.class.getDeclaredMethod("setMaterialUpdateSuppressed", boolean.class, boolean.class);
+            sSetMaterialUpdateSuppressedMethod.setAccessible(true);
+        } catch (Throwable ignored) {}
+        try {
+            sSetReleaseWhenInvisibleMethod = View.class.getDeclaredMethod("setReleaseWhenInvisible", boolean.class);
+            sSetReleaseWhenInvisibleMethod.setAccessible(true);
+        } catch (Throwable ignored) {}
+        try {
             sEnableMaterialG2StyleMethod = View.class.getDeclaredMethod("enableMaterialG2Style", boolean.class);
             sEnableMaterialG2StyleMethod.setAccessible(true);
         } catch (Throwable ignored) {}
+    }
+
+    private static View resolveMaterialTarget(View v) {
+        // NewBlurView subclasses hold their actual SurfaceFlinger material on field 'gda' (getSelfView)
         try {
-            sSetMaterialAlphaMethod = View.class.getDeclaredMethod("setMaterialAlpha", float.class);
-            sSetMaterialAlphaMethod.setAccessible(true);
+            Object inner = XposedHelpers.getObjectField(v, "gda");
+            if (inner instanceof View && inner != v) {
+                return (View) inner;
+            }
+        } catch (Throwable ignored) {}
+        return v;
+    }
+
+    private static void applyNativeViewRefresh(View target, int style, int contentType) {
+        if (target == null) return;
+        ensureViewMethods();
+        try {
+            if (sSetReleaseWhenInvisibleMethod != null) {
+                sSetReleaseWhenInvisibleMethod.invoke(target, false);
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (sSetMaterialUpdateSuppressedMethod != null) {
+                sSetMaterialUpdateSuppressedMethod.invoke(target, false, false);
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (sEnableMaterialG2StyleMethod != null) {
+                sEnableMaterialG2StyleMethod.invoke(target, true);
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (sSetMaterialMethod != null && style != -99) {
+                sSetMaterialMethod.invoke(target, style, contentType);
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (sSetMaterialForceRecordingMethod != null) {
+                sSetMaterialForceRecordingMethod.invoke(target, true);
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (sSetMaterialForceUpdateBgMethod != null) {
+                sSetMaterialForceUpdateBgMethod.invoke(target, true);
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (sSetMaterialInvalidatedMethod != null) {
+                sSetMaterialInvalidatedMethod.invoke(target);
+            }
         } catch (Throwable ignored) {}
     }
 
     private static void reassertNativeMaterial(View v) {
         if (v == null) return;
-        ensureViewMethods();
         String cn = v.getClass().getName();
-        try {
-            if (sSetReleaseWhenInvisibleMethod != null) {
-                sSetReleaseWhenInvisibleMethod.invoke(v, false);
-            }
-        } catch (Throwable ignored) {}
-        try {
-            if (sEnableMaterialG2StyleMethod != null) {
-                sEnableMaterialG2StyleMethod.invoke(v, true);
-            }
-        } catch (Throwable ignored) {}
-        try {
-            if (sSetMaterialForceUpdateBgMethod != null) {
-                sSetMaterialForceUpdateBgMethod.invoke(v, true);
-            }
-        } catch (Throwable ignored) {}
-        try {
-            if (sSetMaterialMethod != null) {
-                if (cn.endsWith("NewSlideAndLayoutBlurView")) {
-                    sSetMaterialMethod.invoke(v, 0, 2);
-                } else {
-                    sSetMaterialMethod.invoke(v, 2, 3);
-                }
-            }
-        } catch (Throwable ignored) {}
-        try {
-            if (sSetMaterialAlphaMethod != null && (cn.endsWith("DrawerBlurView") || cn.endsWith("NewVivoDynamicBlurView"))) {
-                sSetMaterialAlphaMethod.invoke(v, 0.85f);
-            }
-        } catch (Throwable ignored) {}
+        View inner = resolveMaterialTarget(v);
 
-        // Trigger class-specific refresh helpers when present
-        try {
-            if (cn.endsWith("NewSlideAndLayoutBlurView")) {
-                try { XposedHelpers.setBooleanField(v, "gdb", false); } catch (Throwable ignored) {}
-                try { XposedHelpers.callMethod(v, "gdj"); } catch (Throwable ignored) {}
-            } else if (cn.endsWith("DrawerBlurView")) {
-                try { XposedHelpers.callMethod(v, "gdc"); } catch (Throwable ignored) {}
-                try {
-                    float cur = XposedHelpers.getFloatField(v, "gdc");
-                    if (cur <= 0.01f) XposedHelpers.callMethod(v, "setClarity", 1.0f);
-                } catch (Throwable ignored) {}
-            } else if (cn.endsWith("NewVivoDynamicNativeBlurView")) {
-                try { XposedHelpers.callMethod(v, "gdp"); } catch (Throwable ignored) {}
-                try {
-                    float r = XposedHelpers.getFloatField(v, "mVivoBlurRadius");
-                    if (r <= 0.01f) XposedHelpers.callMethod(v, "setVivoBlurRadius", 1.0f);
-                } catch (Throwable ignored) {}
-            } else if (cn.endsWith("NewVivoDynamicBlurView")) {
-                try { XposedHelpers.callMethod(v, "gdh"); } catch (Throwable ignored) {}
-            } else if (cn.endsWith("PopupBgBlurView")) {
-                try { XposedHelpers.callMethod(v, "gds"); } catch (Throwable ignored) {}
-            } else if (cn.endsWith("VBlurLinearLayout")) {
-                try { XposedHelpers.callMethod(v, "gdr"); } catch (Throwable ignored) {}
-                try { XposedHelpers.callMethod(v, "r"); } catch (Throwable ignored) {}
-            } else if (cn.endsWith("VBlurRelativeLayout")) {
-                try { XposedHelpers.callMethod(v, "gde"); } catch (Throwable ignored) {}
-            }
-        } catch (Throwable ignored) {}
+        if (cn.endsWith("NewSlideAndLayoutBlurView")) {
+            // Folder/Dock background blur: native signature is setMaterial(0, 2)
+            applyNativeViewRefresh(v, 0, 2);
+            if (inner != v) applyNativeViewRefresh(inner, 0, 2);
+            try { XposedHelpers.setBooleanField(v, "gdb", false); } catch (Throwable ignored) {}
+            try { XposedHelpers.callMethod(v, "gdj"); } catch (Throwable ignored) {}
+        } else if (cn.endsWith("OriginFolderIconBlurView")) {
+            // Folder icon blur: native Loa/gdd builder uses setMaterial(-1, 3) on inner view
+            applyNativeViewRefresh(inner, -1, 3);
+            try { XposedHelpers.callMethod(v, "gdx"); } catch (Throwable ignored) {}
+        } else if (cn.endsWith("DrawerBlurView")) {
+            applyNativeViewRefresh(v, -99, -99);
+            try { XposedHelpers.callMethod(v, "gdc"); } catch (Throwable ignored) {}
+        } else if (cn.endsWith("NewVivoDynamicBlurView")) {
+            applyNativeViewRefresh(inner, -1, 3);
+            try { XposedHelpers.callMethod(v, "gdh"); } catch (Throwable ignored) {}
+        } else if (cn.endsWith("NewVivoDynamicNativeBlurView")) {
+            applyNativeViewRefresh(inner, -1, 3);
+        } else if (cn.endsWith("PopupBgBlurView")) {
+            applyNativeViewRefresh(inner, -1, 3);
+            try { XposedHelpers.callMethod(v, "gds"); } catch (Throwable ignored) {}
+        } else if (cn.endsWith("VBlurLinearLayout") || cn.endsWith("VBlurRelativeLayout")) {
+            applyNativeViewRefresh(v, -99, -99);
+        }
 
         // Keep wallpaper blur client active (Lkk/gdc;->e(view, false) -> false = visible/active)
         try {
@@ -493,7 +517,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
 
     private static void collectBlurViewsRecursive(View root) {
         if (root == null) return;
-        if (BLUR_VIEW_CLASS_NAMES.contains(root.getClass().getName())) {
+        if (PERSISTENT_BLUR_VIEW_CLASSES.contains(root.getClass().getName())) {
             TRACKED_BLUR_VIEWS.add(root);
             DIRTY_BLUR_VIEWS.add(root);
         }
@@ -565,7 +589,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         sGlobalHooksInstalled = true;
         ensureViewMethods();
 
-        // 0. Prevent View.setReleaseWhenInvisible(true) & hook View visibility/focus/draw lifecycle
+        // 0. Prevent View.setReleaseWhenInvisible(true) & hook View visibility/focus/activity resume
         if (sSetReleaseWhenInvisibleMethod != null) {
             try {
                 XposedBridge.hookMethod(sSetReleaseWhenInvisibleMethod, new XC_MethodHook() {
@@ -585,7 +609,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (!(param.thisObject instanceof View)) return;
                     View v = (View) param.thisObject;
-                    if (!BLUR_VIEW_CLASS_NAMES.contains(v.getClass().getName())) return;
+                    if (!PERSISTENT_BLUR_VIEW_CLASSES.contains(v.getClass().getName())) return;
                     int vis = (Integer) param.args[1];
                     trackAndRefreshView(v, vis == View.VISIBLE && v.isShown());
                 }
@@ -598,7 +622,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (!(param.thisObject instanceof View)) return;
                     View v = (View) param.thisObject;
-                    if (BLUR_VIEW_CLASS_NAMES.contains(v.getClass().getName())) {
+                    if (PERSISTENT_BLUR_VIEW_CLASSES.contains(v.getClass().getName())) {
                         trackAndRefreshView(v, v.isShown());
                         attachWindowDrawHook(v.getRootView());
                     }
@@ -613,7 +637,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                     if (!(param.thisObject instanceof View)) return;
                     View v = (View) param.thisObject;
                     boolean hasFocus = Boolean.TRUE.equals(param.args[0]);
-                    if (BLUR_VIEW_CLASS_NAMES.contains(v.getClass().getName())) {
+                    if (PERSISTENT_BLUR_VIEW_CLASSES.contains(v.getClass().getName())) {
                         trackAndRefreshView(v, hasFocus && v.isShown());
                     } else if (hasFocus && v.getParent() == null) {
                         attachWindowDrawHook(v);
@@ -978,8 +1002,8 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             }
         }
 
-        // Hook all Vivo blur view constructors, show(), dismiss()/hide(), and dispatchDraw() so blur never vanishes after activity switch
-        for (String bvName : BLUR_VIEW_CLASS_NAMES) {
+        // Track stateful container blur views & re-invalidate on show() / dismiss()
+        for (String bvName : PERSISTENT_BLUR_VIEW_CLASSES) {
             Class<?> bvCls = XposedHelpers.findClassIfExists(bvName, cl);
             if (bvCls == null) continue;
             try {
@@ -987,7 +1011,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         if (param.thisObject instanceof View) {
-                            trackAndRefreshView((View) param.thisObject, true);
+                            trackAndRefreshView((View) param.thisObject, false);
                         }
                     }
                 });
@@ -1024,36 +1048,9 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                     hookedCount++;
                 } catch (Throwable ignored) {}
             }
-
-            try {
-                XposedBridge.hookAllMethods(bvCls, "setReleasableWhenInvisible", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.args != null && param.args.length > 0 && Boolean.TRUE.equals(param.args[0])) {
-                            param.args[0] = false;
-                        }
-                    }
-                });
-                hookedCount++;
-            } catch (Throwable ignored) {}
-
-            try {
-                XposedHelpers.findAndHookMethod(bvCls, "dispatchDraw", Canvas.class, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.thisObject instanceof View) {
-                            View v = (View) param.thisObject;
-                            if (DIRTY_BLUR_VIEWS.remove(v) && v.isShown()) {
-                                reassertNativeMaterial(v);
-                            }
-                        }
-                    }
-                });
-                hookedCount++;
-            } catch (Throwable ignored) {}
         }
 
-        // Prevent clearMaterial (Lkk/gdc;->gdb) from permanently stripping blur without marking dirty
+        // Mark views dirty whenever clearMaterial (Lkk/gdc;->gdb) runs so next pre-draw re-applies material
         Class<?> kkGdc = XposedHelpers.findClassIfExists("kk.gdc", cl);
         if (kkGdc != null) {
             try {
