@@ -41,6 +41,9 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             Collections.synchronizedSet(new HashSet<>());
 
     private static final Map<String, String[]> EXACT_METHOD_MAP = new HashMap<>();
+    private static final Map<String, String[]> EXACT_R8_TRUE_MAP = new HashMap<>();
+    private static final Map<String, String[]> EXACT_R8_FALSE_MAP = new HashMap<>();
+
     private static final Map<String, String[]> EXACT_FIELD_MAP = new HashMap<>();
 
     private static final Set<String> TRUE_BOOL_METHODS = new HashSet<>(Arrays.asList(
@@ -267,6 +270,30 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
 
         // FtFeature attributes
         FT_ATTR_OVERRIDES.put("vivo.software.realtimeblur:version", "3");
+
+        // Probe-discovered Vivo OriginOS 6 gatekeepers
+        FT_ATTR_OVERRIDES.put("vivo.software.windowdeformblur:support_blur", "1");
+        FT_ATTR_OVERRIDES.put("vivo.software.upslide.back.hiboard:is_support_realblur", "1");
+        PROP_STRING_OVERRIDES.put("persist.vivo.recents.draglayer.hide", "0");
+        PROP_INT_OVERRIDES.put("persist.vivo.recents.draglayer.hide", 0);
+        PROP_STRING_OVERRIDES.put("persist.vivo.recents.hiboard.alpha.content", "1");
+        PROP_INT_OVERRIDES.put("persist.vivo.recents.hiboard.alpha.content", 1);
+        PROP_INT_OVERRIDES.put("persist.vivo.support.lra", 1);
+        PROP_STRING_OVERRIDES.put("persist.vivo.support.lra", "1");
+        PROP_BOOL_OVERRIDES.put("vivo.software.floatingwindowlist", true);
+        PROP_BOOL_OVERRIDES.put("vivo.software.spacesystem", true);
+        PROP_BOOL_OVERRIDES.put("vivo.software.immersive.v2", true);
+        PROP_BOOL_OVERRIDES.put("persist.wm.debug.vivofreeform_fluid_scale", true);
+
+        // Decoded R8-obfuscated boolean gatekeepers
+        EXACT_R8_TRUE_MAP.put("com.android.quickstep.gesture.TransitionBlurType", new String[]{"isAllScreenDynamicBlur", "isOnlyRecentsDynamicBlur", "isOnlyRecentsStaticBlur"});
+        EXACT_R8_TRUE_MAP.put("com.android.quickstep.views.DynamicBlurHelper", new String[]{"isHeld"});
+        EXACT_R8_TRUE_MAP.put("com.bbk.launcher2.environment.LauncherEnvironmentManagerMain", new String[]{"N5", "Q", "Qa", "Ra", "Va", "g9", "h9", "ma", "x0"});
+        EXACT_R8_TRUE_MAP.put("com.bbk.launcher2.launcherBasic.blur.NewSlideAndLayoutBlurView", new String[]{"gdg"});
+        EXACT_R8_TRUE_MAP.put("com.originui.core.blur.VBlurParams", new String[]{"isNeedCustomMaterial", "isUseMaterialGradient"});
+        EXACT_R8_TRUE_MAP.put("com.originui.core.utils.VBlurUtils", new String[]{"gdq", "gdu", "getGlobalBlurEnabled", "getGlobalViewBlurEnabled", "isNightMode", "isOriginUiSupportBlur", "isSupportTransparentColor", "isSystemBlurSwitchOpened", "isSystemSupportBlur", "p", "t"});
+
+
         FT_ATTR_OVERRIDES.put("vivo.software.originui.feature:version", "6");
         FT_ATTR_OVERRIDES.put("vivo.software.systemeffect:version", "3");
 
@@ -423,6 +450,8 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             logProbeOnce(pkg, "FtAttr(" + k + ")=" + param.getResult());
                             if (FT_ATTR_OVERRIDES.containsKey(k)) {
                                 param.setResult(FT_ATTR_OVERRIDES.get(k));
+                            } else if (a.equals("support_blur") || a.equals("is_support_realblur")) {
+                                param.setResult("1");
                             }
                         }
                     }
@@ -483,6 +512,38 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         }
     }
 
+
+        // 4. Hook SharedPreferencesImpl for cached launcher/recents preferences
+        Class<?> spImplCls = XposedHelpers.findClassIfExists("android.app.SharedPreferencesImpl", null);
+        if (spImplCls != null) {
+            try {
+                XposedBridge.hookAllMethods(spImplCls, "getInt", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length >= 1 && param.args[0] instanceof String) {
+                            String name = (String) param.args[0];
+                            if (SETTINGS_INT_OVERRIDES.containsKey(name)) {
+                                param.setResult(SETTINGS_INT_OVERRIDES.get(name));
+                            }
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+            try {
+                XposedBridge.hookAllMethods(spImplCls, "getBoolean", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length >= 1 && param.args[0] instanceof String) {
+                            String name = (String) param.args[0];
+                            if (SETTINGS_INT_OVERRIDES.containsKey(name)) {
+                                param.setResult(SETTINGS_INT_OVERRIDES.get(name) != 0);
+                            }
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
     private static int applyExactHooks(ClassLoader cl, String label) {
         int hookedCount = 0;
 
@@ -541,6 +602,46 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                         hookedCount++;
                     } else if (FALSE_STATIC_FIELDS.contains(fn)) {
                         f.setBoolean(null, false);
+                        hookedCount++;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+
+
+        for (Map.Entry<String, String[]> entry : EXACT_R8_TRUE_MAP.entrySet()) {
+            Class<?> cls = null;
+            try { cls = Class.forName(entry.getKey(), false, cl); } catch (Throwable ignored) {}
+            if (cls == null) continue;
+            Set<String> tNames = new HashSet<>(Arrays.asList(entry.getValue()));
+            for (Method m : cls.getDeclaredMethods()) {
+                try {
+                    if (m.getReturnType() == boolean.class && tNames.contains(m.getName())) {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                param.setResult(true);
+                            }
+                        });
+                        hookedCount++;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        for (Map.Entry<String, String[]> entry : EXACT_R8_FALSE_MAP.entrySet()) {
+            Class<?> cls = null;
+            try { cls = Class.forName(entry.getKey(), false, cl); } catch (Throwable ignored) {}
+            if (cls == null) continue;
+            Set<String> fNames = new HashSet<>(Arrays.asList(entry.getValue()));
+            for (Method m : cls.getDeclaredMethods()) {
+                try {
+                    if (m.getReturnType() == boolean.class && fNames.contains(m.getName())) {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                param.setResult(false);
+                            }
+                        });
                         hookedCount++;
                     }
                 } catch (Throwable ignored) {}
