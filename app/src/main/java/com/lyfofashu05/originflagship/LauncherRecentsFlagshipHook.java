@@ -418,57 +418,23 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
     ));
 
     private static void applyAgslFrostOverlay(View v, float tintAlpha, float radiusDp) {
-        if (v == null || Build.VERSION.SDK_INT < 33) return;
-        try {
-            if (v.getWidth() <= 0 || v.getHeight() <= 0) return;
-            float density = v.getResources().getDisplayMetrics().density;
-            GradientDrawable frostPlate = new GradientDrawable();
-            frostPlate.setColor(0x26FFFFFF);
-            frostPlate.setCornerRadius(radiusDp * density);
-            frostPlate.setStroke((int) Math.max(1f, density), 0x38FFFFFF);
-            if (v.getBackground() == null) {
-                v.setBackground(frostPlate);
-            }
-            RuntimeShader shader = new RuntimeShader(AGSL_FROST_SHADER);
-            shader.setFloatUniform("uRes", (float) v.getWidth(), (float) v.getHeight());
-            shader.setFloatUniform("uTintAlpha", tintAlpha);
-            v.setRenderEffect(RenderEffect.createRuntimeShaderEffect(shader, "src"));
-        } catch (Throwable ignored) {}
+        // Disabled: stacking RenderEffect over Vivo View.setMaterial() causes RenderEngine blur drops on SM4450
     }
 
     private static void rebindSingleBlurContainer(View v) {
         if (v == null) return;
         try {
             if (!v.isAttachedToWindow() || !v.isShown()) return;
-            String cn = v.getClass().getName();
-            if (cn.endsWith("NewSlideAndLayoutBlurView")) {
-                // Reset cached mHasSetMaterialSuc (gdb) so gdj() re-invokes native setMaterial(0, 2)
-                try { XposedHelpers.setBooleanField(v, "gdb", false); } catch (Throwable ignored) {}
-                try { XposedHelpers.callMethod(v, "gdj"); } catch (Throwable ignored) {}
-                applyAgslFrostOverlay(v, 0.08f, 24f);
-            } else if (cn.endsWith("DrawerBlurView")) {
-                try { XposedHelpers.callMethod(v, "gdc"); } catch (Throwable ignored) {}
-                applyAgslFrostOverlay(v, 0.10f, 0f);
-            } else if (cn.endsWith("OriginFolderIconBlurView")) {
-                try { XposedHelpers.callMethod(v, "gdx"); } catch (Throwable ignored) {}
-                applyAgslFrostOverlay(v, 0.08f, 18f);
-            } else if (cn.endsWith("PopupBgBlurView")) {
-                try { XposedHelpers.callMethod(v, "gds"); } catch (Throwable ignored) {}
-            } else if (cn.endsWith("NewVivoDynamicBlurView")) {
-                try { XposedHelpers.callMethod(v, "gdh"); } catch (Throwable ignored) {}
-            } else if (cn.endsWith("VBlurLinearLayout")) {
-                try { XposedHelpers.callMethod(v, "gdr"); } catch (Throwable ignored) {}
-                try { XposedHelpers.callMethod(v, "r"); } catch (Throwable ignored) {}
-            } else if (cn.endsWith("VBlurRelativeLayout")) {
-                try { XposedHelpers.callMethod(v, "gde"); } catch (Throwable ignored) {}
-            }
-
-            // Re-assert wallpaper blur client visibility
+            View target = v;
             try {
-                Class<?> kkGdc = XposedHelpers.findClassIfExists("kk.gdc", v.getClass().getClassLoader());
-                if (kkGdc != null) {
-                    XposedHelpers.callStaticMethod(kkGdc, "e", v, false);
-                }
+                Object inner = XposedHelpers.getObjectField(v, "gda");
+                if (inner instanceof View) target = (View) inner;
+            } catch (Throwable ignored) {}
+            try {
+                XposedHelpers.callMethod(target, "setMaterialForceUpdateBg", true);
+            } catch (Throwable ignored) {}
+            try {
+                XposedHelpers.callMethod(target, "setMaterialInvalidated");
             } catch (Throwable ignored) {}
         } catch (Throwable ignored) {}
     }
@@ -488,24 +454,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
     }
 
     private static void ensurePreDrawListener(final View decor) {
-        if (decor == null || !ATTACHED_ROOTS.add(decor)) return;
-        try {
-            decor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
-                @Override
-                public boolean onPreDraw() {
-                    if (DIRTY_CONTAINERS.isEmpty()) return true;
-                    List<View> batch;
-                    synchronized (DIRTY_CONTAINERS) {
-                        batch = new ArrayList<>(DIRTY_CONTAINERS);
-                        DIRTY_CONTAINERS.clear();
-                    }
-                    for (View v : batch) {
-                        rebindSingleBlurContainer(v);
-                    }
-                    return true;
-                }
-            });
-        } catch (Throwable ignored) {}
+        // Disabled per-frame OnPreDrawListener to prevent Adreno 613 RenderNode buffer thrashing
     }
 
     private static void markAllContainersDirtyAndRefresh(View decor) {
