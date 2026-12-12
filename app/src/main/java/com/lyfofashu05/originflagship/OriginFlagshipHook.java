@@ -8,6 +8,14 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.provider.Settings;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.widget.ImageView;
+import android.widget.TextView;
 import android.view.View;
 import android.view.ViewGroup;
 
@@ -831,80 +839,166 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
     private static void applyFrostedGlassToWidgetHost(View host, Class<?> vBlurUtils) {
         if (host == null) return;
 
-        // Only style OriginOS / Vivo / system widgets (leave 3rd-party widgets untouched)
+        // Strictly target Vivo / OriginOS system widgets only (exclude Google Search & 3rd party)
         if (host instanceof AppWidgetHostView) {
             AppWidgetProviderInfo info = ((AppWidgetHostView) host).getAppWidgetInfo();
             if (info != null && info.provider != null) {
                 String provPkg = info.provider.getPackageName();
-                if (provPkg != null
-                        && !provPkg.startsWith("com.vivo.")
-                        && !provPkg.startsWith("com.bbk.")
-                        && !provPkg.startsWith("com.android.")
-                        && !"com.me.originclock".equals(provPkg)) {
-                    return;
-                }
-            }
-        }
-
-        // Find the inner card container (first child of host) or use host itself
-        View cardTarget = host;
-        if (host instanceof ViewGroup && ((ViewGroup) host).getChildCount() > 0) {
-            View child0 = ((ViewGroup) host).getChildAt(0);
-            if (child0 != null && child0.getWidth() > 0 && child0.getHeight() > 0) {
-                cardTarget = child0;
+                if (provPkg == null) return;
+                boolean isOriginWidget = provPkg.startsWith("com.vivo.")
+                        || provPkg.startsWith("com.bbk.")
+                        || "com.me.originclock".equals(provPkg)
+                        || "com.android.deskclock".equals(provPkg)
+                        || "com.android.calendar".equals(provPkg);
+                if (!isOriginWidget) return;
             }
         }
 
         final float density = host.getResources().getDisplayMetrics().density;
-        final float cornerPx = 24f * density;
+        final float outerCornerPx = 24f * density;
+        final float innerCornerPx = 18f * density;
 
-        // Replace flat opaque Material dark background with translucent frosted glass tint
-        stripOpaqueCardFill(cardTarget, cornerPx);
-        if (cardTarget instanceof ViewGroup && ((ViewGroup) cardTarget).getChildCount() > 0) {
-            stripOpaqueCardFill(((ViewGroup) cardTarget).getChildAt(0), cornerPx);
-        }
-
-        // Clip rounded corners cleanly
-        final View clipView = cardTarget;
-        clipView.setClipToOutline(true);
-        clipView.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cornerPx);
+        // Find primary card container
+        View cardRoot = host;
+        if (host instanceof ViewGroup && ((ViewGroup) host).getChildCount() > 0) {
+            View c0 = ((ViewGroup) host).getChildAt(0);
+            if (c0 != null && c0.getWidth() > 0 && c0.getHeight() > 0) {
+                cardRoot = c0;
             }
-        });
-
-        // Apply Vivo VBlurUtils native material blur + Android RenderNode background blur
-        if (vBlurUtils != null) {
-            try {
-                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialG2Style", clipView, true);
-            } catch (Throwable ignored) {}
-            try {
-                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialAlpha", clipView, 0.28f);
-            } catch (Throwable ignored) {}
         }
 
-        if (Build.VERSION.SDK_INT >= 31) {
-            try {
-                XposedHelpers.callMethod(clipView, "setBackgroundBlurRadius", (int) (28f * density));
-            } catch (Throwable ignored) {}
+        // Apply live RenderNode / VBlurUtils frosted blur on the outer card shell
+        applyLiveBlurAndClip(cardRoot, vBlurUtils, outerCornerPx, (int) (32f * density));
+
+        // Recursively convert every nested opaque dark container inside the widget into smoked flagship glass
+        // while preserving icons, activity rings, clock hands, and sharpening text contrast
+        walkAndFlagshipStyle(cardRoot, vBlurUtils, outerCornerPx, innerCornerPx, density, 0);
+    }
+
+    private static void walkAndFlagshipStyle(
+            View v,
+            Class<?> vBlurUtils,
+            float outerCornerPx,
+            float innerCornerPx,
+            float density,
+            int depth
+    ) {
+        if (v == null || depth > 8) return;
+
+        // Sharpen muted gray secondary text so it stays crisp over frosted glass
+        if (v instanceof TextView) {
+            TextView tv = (TextView) v;
+            int tc = tv.getCurrentTextColor();
+            int alpha = Color.alpha(tc);
+            float lum = (0.299f * Color.red(tc) + 0.587f * Color.green(tc) + 0.114f * Color.blue(tc));
+            // If text is light-ish or semi-transparent gray, boost brightness/alpha for flagship contrast
+            if (alpha > 40 && lum >= 95f) {
+                int boostedAlpha = Math.max(alpha, 232);
+                int r = Math.min(255, (int) (Color.red(tc) * 1.15f + 22));
+                int g = Math.min(255, (int) (Color.green(tc) * 1.15f + 22));
+                int b = Math.min(255, (int) (Color.blue(tc) * 1.15f + 22));
+                tv.setTextColor(Color.argb(boostedAlpha, r, g, b));
+            }
+            return;
+        }
+
+        // Never touch content ImageViews (weather icons, activity rings, analog clock hands)
+        if (v instanceof ImageView) {
+            return;
+        }
+
+        float radius = (depth <= 1) ? outerCornerPx : innerCornerPx;
+        boolean replacedBg = replaceDarkOpaqueBackground(v, radius, depth == 0);
+
+        if (replacedBg && depth >= 1 && v.getWidth() >= (int) (48 * density) && v.getHeight() >= (int) (48 * density)) {
+            applyLiveBlurAndClip(v, vBlurUtils, innerCornerPx, (int) (24f * density));
+        }
+
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                walkAndFlagshipStyle(vg.getChildAt(i), vBlurUtils, outerCornerPx, innerCornerPx, density, depth + 1);
+            }
         }
     }
 
-    private static void stripOpaqueCardFill(View v, float cornerPx) {
-        if (v == null) return;
-        Drawable bg = v.getBackground();
-        if (bg == null) return;
+    private static void applyLiveBlurAndClip(View target, Class<?> vBlurUtils, float cornerPx, int blurRadiusPx) {
+        if (target == null) return;
+        target.setClipToOutline(true);
+        target.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                if (view.getWidth() > 0 && view.getHeight() > 0) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cornerPx);
+                }
+            }
+        });
 
-        // Replace solid dark Material fills with a subtle translucent glass tint
-        if (bg instanceof ColorDrawable || bg instanceof GradientDrawable) {
-            GradientDrawable glass = new GradientDrawable();
-            glass.setShape(GradientDrawable.RECTANGLE);
-            glass.setCornerRadius(cornerPx);
-            glass.setColor(Color.argb(46, 255, 255, 255)); // ~18% translucent frosted tint
-            glass.setStroke(1, Color.argb(55, 255, 255, 255)); // subtle glass edge highlight
-            v.setBackground(glass);
+        if (vBlurUtils != null) {
+            try {
+                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialG2Style", target, true);
+            } catch (Throwable ignored) {}
+            try {
+                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialAlpha", target, 0.42f);
+            } catch (Throwable ignored) {}
         }
+
+        try {
+            XposedHelpers.callMethod(target, "setBackgroundBlurRadius", blurRadiusPx);
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean replaceDarkOpaqueBackground(View v, float cornerPx, boolean isOuterCard) {
+        Drawable bg = v.getBackground();
+        if (bg == null) return false;
+
+        // Unwrap LayerDrawable / RippleDrawable / StateListDrawable if needed
+        Drawable inner = bg;
+        if (bg instanceof LayerDrawable && ((LayerDrawable) bg).getNumberOfLayers() > 0) {
+            inner = ((LayerDrawable) bg).getDrawable(0);
+        } else if (bg instanceof RippleDrawable && ((RippleDrawable) bg).getNumberOfLayers() > 0) {
+            inner = ((RippleDrawable) bg).getDrawable(0);
+        } else if (bg instanceof StateListDrawable) {
+            inner = bg.getCurrent();
+        }
+
+        boolean shouldReplace = false;
+        if (inner instanceof ColorDrawable) {
+            int c = ((ColorDrawable) inner).getColor();
+            shouldReplace = isDarkOrCardFillColor(c);
+        } else if (inner instanceof GradientDrawable) {
+            shouldReplace = true;
+        } else if (inner instanceof BitmapDrawable) {
+            Bitmap bmp = ((BitmapDrawable) inner).getBitmap();
+            if (bmp != null && !bmp.isRecycled() && bmp.getWidth() > 4 && bmp.getHeight() > 4) {
+                int c = bmp.getPixel(bmp.getWidth() / 2, bmp.getHeight() / 2);
+                shouldReplace = isDarkOrCardFillColor(c);
+            }
+        }
+
+        if (!shouldReplace) return false;
+
+        // Flagship OriginOS smoked frosted glass: rich translucent dark slate + subtle specular glass border
+        GradientDrawable glass = new GradientDrawable();
+        glass.setShape(GradientDrawable.RECTANGLE);
+        glass.setCornerRadius(cornerPx);
+        if (isOuterCard) {
+            glass.setColor(Color.argb(138, 22, 29, 38)); // ~54% smoked glass (matches dock frosted glass)
+            glass.setStroke(1, Color.argb(52, 255, 255, 255)); // crisp subtle top/edge specular rim
+        } else {
+            glass.setColor(Color.argb(88, 255, 255, 255)); // ~34% soft frosted sub-pill highlight
+            glass.setStroke(1, Color.argb(36, 255, 255, 255));
+        }
+        v.setBackground(glass);
+        return true;
+    }
+
+    private static boolean isDarkOrCardFillColor(int color) {
+        int a = Color.alpha(color);
+        if (a < 140) return false; // already translucent
+        float lum = 0.299f * Color.red(color) + 0.587f * Color.green(color) + 0.114f * Color.blue(color);
+        // Match dark Material/OriginOS card surfaces (charcoal/navy/slate) while skipping bright badges
+        return lum < 115f;
     }
 
 }
