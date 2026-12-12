@@ -17,6 +17,11 @@ import java.util.Collections;
 import java.util.Set;
 import java.util.WeakHashMap;
 
+import android.appwidget.AppWidgetHostView;
+import android.appwidget.AppWidgetProviderInfo;
+import android.graphics.Outline;
+import android.os.Build;
+import android.view.ViewOutlineProvider;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.IXposedHookZygoteInit;
 import de.robv.android.xposed.XC_MethodHook;
@@ -581,6 +586,9 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
+        if (lpparam != null && ("com.android.launcher3".equals(lpparam.packageName) || "com.bbk.launcher2".equals(lpparam.packageName))) {
+            hookLauncherWidgetHostsGlass(lpparam.classLoader);
+        }
         if (lpparam != null && lpparam.packageName != null) {
             if ("com.vivo.musicwidgetmix".equals(lpparam.packageName)) {
                 return;
@@ -770,6 +778,132 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
         if (hooks > 0) {
             XposedBridge.log("OriginFlagshipHook -> widget:" + lpparam.packageName + "(hooks=" + hooks + ")");
+        }
+    }
+
+
+    private static void hookLauncherWidgetHostsGlass(final ClassLoader cl) {
+        String[] hostClasses = {
+                "com.bbk.launcher2.launcherWidget.LauncherAppWidgetHostView",
+                "com.bbk.launcher2.launcherWidget.quickcard.LauncherQuickCardHostView",
+                "com.bbk.launcher2.launcherWidget.suggestwidget.view.SuggestWidgetView",
+                "com.vivo.card.engine.sdk.quick.QuickCardHostView",
+                "com.vivo.card.engine.sdk.widget.WidgetCardHostView"
+        };
+
+        final Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
+        int hookedHosts = 0;
+
+        for (String clsName : hostClasses) {
+            Class<?> hostCls = XposedHelpers.findClassIfExists(clsName, cl);
+            if (hostCls == null) continue;
+
+            XC_MethodHook applyGlassHook = new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.thisObject instanceof View) {
+                        applyFrostedGlassToWidgetHost((View) param.thisObject, vBlurUtils);
+                    }
+                }
+            };
+
+            try {
+                XposedBridge.hookAllMethods(hostCls, "onAttachedToWindow", applyGlassHook);
+                hookedHosts++;
+            } catch (Throwable ignored) {}
+
+            try {
+                XposedBridge.hookAllMethods(hostCls, "updateAppWidget", applyGlassHook);
+                hookedHosts++;
+            } catch (Throwable ignored) {}
+
+            try {
+                XposedBridge.hookAllMethods(hostCls, "onLayout", applyGlassHook);
+                hookedHosts++;
+            } catch (Throwable ignored) {}
+        }
+
+        if (hookedHosts > 0) {
+            XposedBridge.log("OriginFlagshipHook -> launcherWidgetHosts(hooks=" + hookedHosts + ")");
+        }
+    }
+
+    private static void applyFrostedGlassToWidgetHost(View host, Class<?> vBlurUtils) {
+        if (host == null) return;
+
+        // Only style OriginOS / Vivo / system widgets (leave 3rd-party widgets untouched)
+        if (host instanceof AppWidgetHostView) {
+            AppWidgetProviderInfo info = ((AppWidgetHostView) host).getAppWidgetInfo();
+            if (info != null && info.provider != null) {
+                String provPkg = info.provider.getPackageName();
+                if (provPkg != null
+                        && !provPkg.startsWith("com.vivo.")
+                        && !provPkg.startsWith("com.bbk.")
+                        && !provPkg.startsWith("com.android.")
+                        && !"com.me.originclock".equals(provPkg)) {
+                    return;
+                }
+            }
+        }
+
+        // Find the inner card container (first child of host) or use host itself
+        View cardTarget = host;
+        if (host instanceof ViewGroup && ((ViewGroup) host).getChildCount() > 0) {
+            View child0 = ((ViewGroup) host).getChildAt(0);
+            if (child0 != null && child0.getWidth() > 0 && child0.getHeight() > 0) {
+                cardTarget = child0;
+            }
+        }
+
+        final float density = host.getResources().getDisplayMetrics().density;
+        final float cornerPx = 24f * density;
+
+        // Replace flat opaque Material dark background with translucent frosted glass tint
+        stripOpaqueCardFill(cardTarget, cornerPx);
+        if (cardTarget instanceof ViewGroup && ((ViewGroup) cardTarget).getChildCount() > 0) {
+            stripOpaqueCardFill(((ViewGroup) cardTarget).getChildAt(0), cornerPx);
+        }
+
+        // Clip rounded corners cleanly
+        final View clipView = cardTarget;
+        clipView.setClipToOutline(true);
+        clipView.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cornerPx);
+            }
+        });
+
+        // Apply Vivo VBlurUtils native material blur + Android RenderNode background blur
+        if (vBlurUtils != null) {
+            try {
+                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialG2Style", clipView, true);
+            } catch (Throwable ignored) {}
+            try {
+                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialAlpha", clipView, 0.28f);
+            } catch (Throwable ignored) {}
+        }
+
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                clipView.setBackgroundBlurRadius((int) (28f * density));
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void stripOpaqueCardFill(View v, float cornerPx) {
+        if (v == null) return;
+        Drawable bg = v.getBackground();
+        if (bg == null) return;
+
+        // Replace solid dark Material fills with a subtle translucent glass tint
+        if (bg instanceof ColorDrawable || bg instanceof GradientDrawable) {
+            GradientDrawable glass = new GradientDrawable();
+            glass.setShape(GradientDrawable.RECTANGLE);
+            glass.setCornerRadius(cornerPx);
+            glass.setColor(Color.argb(46, 255, 255, 255)); // ~18% translucent frosted tint
+            glass.setStroke(1, Color.argb(55, 255, 255, 255)); // subtle glass edge highlight
+            v.setBackground(glass);
         }
     }
 
