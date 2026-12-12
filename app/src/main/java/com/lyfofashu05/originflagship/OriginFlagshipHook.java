@@ -666,6 +666,84 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
         ClassLoader cl = lpparam.classLoader;
         int hooks = 0;
 
+        // 1. Spoof flagship platform/series/non-lowram inside widget processes ONLY
+        //    (SuperCard checks ro.vivo.product.platform, HiBoard checks ro.vivo.product.series,
+        //     VivoMusicMixCard checks ro.vivo.oem.lowram4)
+        Class<?> spCls = XposedHelpers.findClassIfExists("android.os.SystemProperties", cl);
+        if (spCls != null) {
+            try {
+                XposedBridge.hookAllMethods(spCls, "get", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length >= 1 && param.args[0] instanceof String) {
+                            String key = (String) param.args[0];
+                            if ("ro.vivo.product.platform".equals(key)) {
+                                param.setResult("SM8650");
+                            } else if ("ro.vivo.product.series".equals(key)) {
+                                param.setResult("X");
+                            } else if ("ro.vivo.oem.lowram4".equals(key)
+                                    || "persist.vivo.opsz.lowram".equals(key)
+                                    || "persist.sys.disable_glass_blur".equals(key)
+                                    || "persist.sys.disable_blur_view".equals(key)
+                                    || "persist.sys.static_blur_mode".equals(key)) {
+                                param.setResult("false");
+                            } else if ("ro.surface_flinger.supports_background_blur".equals(key)
+                                    || "persist.sys.background_blur_supported".equals(key)
+                                    || "persist.sys.dynamic_blur_enabled".equals(key)
+                                    || "persist.sys.enable_third_blur".equals(key)) {
+                                param.setResult("1");
+                            }
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+
+            try {
+                XposedBridge.hookAllMethods(spCls, "getBoolean", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length >= 1 && param.args[0] instanceof String) {
+                            String key = (String) param.args[0];
+                            if ("ro.vivo.oem.lowram4".equals(key)
+                                    || "persist.vivo.opsz.lowram".equals(key)
+                                    || "persist.sys.disable_glass_blur".equals(key)
+                                    || "persist.sys.disable_blur_view".equals(key)
+                                    || "persist.sys.static_blur_mode".equals(key)) {
+                                param.setResult(false);
+                            } else if ("ro.surface_flinger.supports_background_blur".equals(key)
+                                    || "persist.sys.background_blur_supported".equals(key)
+                                    || "persist.sys.dynamic_blur_enabled".equals(key)
+                                    || "persist.sys.enable_third_blur".equals(key)) {
+                                param.setResult(true);
+                            }
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+        }
+
+        // 2. Spoof FtFeature blur/glass feature checks inside widget processes
+        Class<?> ftCls = XposedHelpers.findClassIfExists("android.util.FtFeature", cl);
+        if (ftCls != null) {
+            try {
+                XposedBridge.hookAllMethods(ftCls, "isFeatureSupport", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length >= 1 && param.args[0] instanceof String) {
+                            String feat = ((String) param.args[0]).toLowerCase();
+                            if (feat.contains("blur") || feat.contains("glass") || feat.contains("material") || feat.contains("card")) {
+                                param.setResult(true);
+                            }
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+        }
+
+        // 3. Enable VBlurUtils & VivoBlurView inside widget processes
         Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
         if (vBlurUtils != null) {
             hooks += hookBooleanMethod(vBlurUtils, "isOriginUiSupportBlur", true);
