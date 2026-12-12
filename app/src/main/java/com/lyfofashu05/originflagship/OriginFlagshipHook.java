@@ -581,6 +581,15 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
+        if (lpparam != null && lpparam.packageName != null) {
+            if ("com.vivo.musicwidgetmix".equals(lpparam.packageName)) {
+                return;
+            }
+            if (isVivoWidgetPackage(lpparam.packageName)) {
+                handleWidgetPackageBlur(lpparam);
+                return;
+            }
+        }
         final String pkg = lpparam.packageName;
         final boolean isTarget = "android".equals(pkg)
                 || "com.android.systemui".equals(pkg)
@@ -639,4 +648,51 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             });
         }
     }
+
+    private static boolean isVivoWidgetPackage(String pkg) {
+        return "com.vivo.musicmixcard".equals(pkg)
+                || "com.vivo.card".equals(pkg)
+                || "com.vivo.cardstore".equals(pkg)
+                || "com.vivo.hiboard".equals(pkg)
+                || "com.vivo.widgetweather".equals(pkg)
+                || "com.vivo.healthwidget".equals(pkg)
+                || "com.vivo.timerwidget".equals(pkg)
+                || "com.vivo.countdownwidget".equals(pkg)
+                || "com.vivo.widget.cleanspeed".equals(pkg)
+                || "com.vivo.widget.gallery".equals(pkg);
+    }
+
+    private static void handleWidgetPackageBlur(XC_LoadPackage.LoadPackageParam lpparam) {
+        ClassLoader cl = lpparam.classLoader;
+        int hooks = 0;
+
+        Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
+        if (vBlurUtils != null) {
+            hooks += hookBooleanMethod(vBlurUtils, "isOriginUiSupportBlur", true);
+            hooks += hookBooleanMethod(vBlurUtils, "isSystemSupportBlur", true);
+            hooks += hookBooleanMethod(vBlurUtils, "getGlobalBlurEnabled", true);
+            hooks += hookBooleanMethod(vBlurUtils, "getGlobalViewBlurEnabled", true);
+            hooks += hookBooleanMethod(vBlurUtils, "isSystemBlurSwitchOpened", true);
+            hooks += hookBooleanMethod(vBlurUtils, "isSupportTransparentColor", true);
+        }
+
+        String[] widgetBlurViews = {
+                "com.vivo.blur.VivoBlurView",
+                "com.vivo.blur.VivoNativeBlurView",
+                "com.vivo.vivoblurview.RealtimeBlurView",
+                "com.vivo.common.widget.BlurRenderView"
+        };
+        for (String clsName : widgetBlurViews) {
+            Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
+            if (cls == null) continue;
+            hooks += hookBooleanMethod(cls, "isBlurEnable", true);
+            hooks += hookBooleanMethod(cls, "isSupportBlur", true);
+            hooks += hookBooleanMethod(cls, "supportBlur", true);
+        }
+
+        if (hooks > 0) {
+            XposedBridge.log("OriginFlagshipHook -> widget:" + lpparam.packageName + "(hooks=" + hooks + ")");
+        }
+    }
+
 }

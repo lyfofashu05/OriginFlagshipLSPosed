@@ -1,10 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string-array name="xposed_scope">
+    <string-array name="xposedscope">
+        <!-- Core System & UI (Currently Ticked) -->
+        <item>android</item>
         <item>com.android.systemui</item>
         <item>com.vivo.systemuiplugin</item>
         <item>com.android.launcher3</item>
         <item>com.bbk.launcher2</item>
         <item>com.vivo.upslide</item>
+        <item>com.bbk.theme</item>
+
+        <!-- OriginOS Widgets & Atomic Cards (Excludes com.vivo.musicwidgetmix to protect Origin Island) -->
+        <item>com.vivo.musicmixcard</item>
+        <item>com.vivo.card</item>
+        <item>com.vivo.cardstore</item>
+        <item>com.vivo.hiboard</item>
+        <item>com.vivo.widgetweather</item>
+        <item>com.vivo.healthwidget</item>
+        <item>com.vivo.timerwidget</item>
+        <item>com.vivo.countdownwidget</item>
+        <item>com.vivo.widget.cleanspeed</item>
+        <item>com.vivo.widget.gallery</item>
     </string-array>
 </resources>
