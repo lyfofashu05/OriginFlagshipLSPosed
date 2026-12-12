@@ -594,9 +594,6 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
-        if (lpparam != null && ("com.android.launcher3".equals(lpparam.packageName) || "com.bbk.launcher2".equals(lpparam.packageName))) {
-            hookLauncherWidgetHostsGlass(lpparam.classLoader);
-        }
         if (lpparam != null && lpparam.packageName != null) {
             if ("com.vivo.musicwidgetmix".equals(lpparam.packageName)) {
                 return;
@@ -790,104 +787,5 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
     }
 
 
-    private static void hookLauncherWidgetHostsGlass(final ClassLoader cl) {
-        String[] hostClasses = {
-                "com.bbk.launcher2.launcherWidget.LauncherAppWidgetHostView",
-                "com.bbk.launcher2.launcherWidget.quickcard.LauncherQuickCardHostView",
-                "com.bbk.launcher2.launcherWidget.suggestwidget.view.SuggestWidgetView",
-                "com.vivo.card.engine.sdk.quick.QuickCardHostView",
-                "com.vivo.card.engine.sdk.widget.WidgetCardHostView"
-        };
-
-        final Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
-        int hookedHosts = 0;
-
-        for (String clsName : hostClasses) {
-            Class<?> hostCls = XposedHelpers.findClassIfExists(clsName, cl);
-            if (hostCls == null) continue;
-
-            XC_MethodHook applyGlassHook = new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.thisObject instanceof View) {
-                        applyFrostedGlassToWidgetHost((View) param.thisObject, vBlurUtils);
-                    }
-                }
-            };
-
-            try {
-                XposedBridge.hookAllMethods(hostCls, "onAttachedToWindow", applyGlassHook);
-                hookedHosts++;
-            } catch (Throwable ignored) {}
-
-            try {
-                XposedBridge.hookAllMethods(hostCls, "updateAppWidget", applyGlassHook);
-                hookedHosts++;
-            } catch (Throwable ignored) {}
-
-            try {
-                XposedBridge.hookAllMethods(hostCls, "onLayout", applyGlassHook);
-                hookedHosts++;
-            } catch (Throwable ignored) {}
-        }
-
-        if (hookedHosts > 0) {
-            XposedBridge.log("OriginFlagshipHook -> launcherWidgetHosts(hooks=" + hookedHosts + ")");
-        }
-    }
-
-    private static void applyFrostedGlassToWidgetHost(View host, Class<?> vBlurUtils) {
-        if (host == null) return;
-
-        // Strictly target Vivo / OriginOS system widgets only
-        if (host instanceof AppWidgetHostView) {
-            AppWidgetProviderInfo info = ((AppWidgetHostView) host).getAppWidgetInfo();
-            if (info != null && info.provider != null) {
-                String provPkg = info.provider.getPackageName();
-                if (provPkg == null) return;
-                boolean isOriginWidget = provPkg.startsWith("com.vivo.")
-                        || provPkg.startsWith("com.bbk.")
-                        || "com.me.originclock".equals(provPkg)
-                        || "com.android.deskclock".equals(provPkg)
-                        || "com.android.calendar".equals(provPkg);
-                if (!isOriginWidget) return;
-            }
-        }
-
-        // Only attach native blur to the outer card shell; NEVER overwrite inner drawables, shapes, or text colors
-        View cardRoot = host;
-        if (host instanceof ViewGroup && ((ViewGroup) host).getChildCount() > 0) {
-            View c0 = ((ViewGroup) host).getChildAt(0);
-            if (c0 != null && c0.getWidth() > 0 && c0.getHeight() > 0) {
-                cardRoot = c0;
-            }
-        }
-
-        final float density = host.getResources().getDisplayMetrics().density;
-        final float cornerPx = 24f * density;
-
-        cardRoot.setClipToOutline(true);
-        cardRoot.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline outline) {
-                if (view.getWidth() > 0 && view.getHeight() > 0) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cornerPx);
-                }
-            }
-        });
-
-        if (vBlurUtils != null) {
-            try {
-                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialG2Style", cardRoot, true);
-            } catch (Throwable ignored) {}
-            try {
-                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialAlpha", cardRoot, 0.35f);
-            } catch (Throwable ignored) {}
-        }
-
-        try {
-            XposedHelpers.callMethod(cardRoot, "setBackgroundBlurRadius", (int) (30f * density));
-        } catch (Throwable ignored) {}
-    }
 
 }
