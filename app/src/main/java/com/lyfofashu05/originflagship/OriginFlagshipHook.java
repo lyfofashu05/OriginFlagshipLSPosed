@@ -594,6 +594,9 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
+        if (lpparam != null && ("com.android.launcher3".equals(lpparam.packageName) || "com.bbk.launcher2".equals(lpparam.packageName))) {
+            hookStockVivoWidgetBlurGates(lpparam.classLoader);
+        }
         if (lpparam != null && lpparam.packageName != null) {
             if ("com.vivo.musicwidgetmix".equals(lpparam.packageName)) {
                 return;
@@ -788,4 +791,52 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
 
 
+
+    private static void hookStockVivoWidgetBlurGates(ClassLoader cl) {
+        int hooks = 0;
+
+        String[] exactClasses = {
+                "androidx.preference.VPreference",
+                "com.vivo.card.engine.sdk.widget.property.RemoteViewsUtils",
+                "org.hapjs.card.sdk.CardClient",
+                "org.hapjs.card.sdk.StatusControl"
+        };
+
+        String[] stockBlurFlags = {
+                "isSupportBlurSpecialWidget",
+                "isSupportOriginWidget",
+                "isSupportQuickCard",
+                "supportQuickCard",
+                "isSupportCard",
+                "isSupportMaterial",
+                "enableMaterialG2Style",
+                "enableMaterialClipWhenBlend",
+                "enableCustomWidgetAlpha",
+                "hasAppWidgetClipOutline",
+                "isSupportTextBgViewBlur",
+                "isSupportPartBlur",
+                "isSupportViewBlur",
+                "hasViewSupportBlur",
+                "isSupportNewBlurApi",
+                "isSupportRealtimeBlurSwitch",
+                "isSupportBlurColor",
+                "isOriginUiSupportBlur",
+                "isSystemSupportBlur",
+                "getGlobalBlurEnabled",
+                "getGlobalViewBlurEnabled",
+                "isSystemBlurSwitchOpened"
+        };
+
+        for (String clsName : exactClasses) {
+            Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
+            if (cls == null) continue;
+            for (String methodName : stockBlurFlags) {
+                hooks += hookBooleanMethod(cls, methodName, true);
+            }
+        }
+
+        if (hooks > 0) {
+            XposedBridge.log("OriginFlagshipHook -> stockVivoWidgetBlur(hooks=" + hooks + ")");
+        }
+    }
 }
