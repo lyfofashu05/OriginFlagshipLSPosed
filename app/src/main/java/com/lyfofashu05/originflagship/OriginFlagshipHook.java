@@ -839,7 +839,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
     private static void applyFrostedGlassToWidgetHost(View host, Class<?> vBlurUtils) {
         if (host == null) return;
 
-        // Strictly target Vivo / OriginOS system widgets only (exclude Google Search & 3rd party)
+        // Strictly target Vivo / OriginOS system widgets only
         if (host instanceof AppWidgetHostView) {
             AppWidgetProviderInfo info = ((AppWidgetHostView) host).getAppWidgetInfo();
             if (info != null && info.provider != null) {
@@ -854,11 +854,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             }
         }
 
-        final float density = host.getResources().getDisplayMetrics().density;
-        final float outerCornerPx = 24f * density;
-        final float innerCornerPx = 18f * density;
-
-        // Find primary card container
+        // Only attach native blur to the outer card shell; NEVER overwrite inner drawables, shapes, or text colors
         View cardRoot = host;
         if (host instanceof ViewGroup && ((ViewGroup) host).getChildCount() > 0) {
             View c0 = ((ViewGroup) host).getChildAt(0);
@@ -867,65 +863,11 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             }
         }
 
-        // Apply live RenderNode / VBlurUtils frosted blur on the outer card shell
-        applyLiveBlurAndClip(cardRoot, vBlurUtils, outerCornerPx, (int) (32f * density));
+        final float density = host.getResources().getDisplayMetrics().density;
+        final float cornerPx = 24f * density;
 
-        // Recursively convert every nested opaque dark container inside the widget into smoked flagship glass
-        // while preserving icons, activity rings, clock hands, and sharpening text contrast
-        walkAndFlagshipStyle(cardRoot, vBlurUtils, outerCornerPx, innerCornerPx, density, 0);
-    }
-
-    private static void walkAndFlagshipStyle(
-            View v,
-            Class<?> vBlurUtils,
-            float outerCornerPx,
-            float innerCornerPx,
-            float density,
-            int depth
-    ) {
-        if (v == null || depth > 8) return;
-
-        // Sharpen muted gray secondary text so it stays crisp over frosted glass
-        if (v instanceof TextView) {
-            TextView tv = (TextView) v;
-            int tc = tv.getCurrentTextColor();
-            int alpha = Color.alpha(tc);
-            float lum = (0.299f * Color.red(tc) + 0.587f * Color.green(tc) + 0.114f * Color.blue(tc));
-            // If text is light-ish or semi-transparent gray, boost brightness/alpha for flagship contrast
-            if (alpha > 40 && lum >= 95f) {
-                int boostedAlpha = Math.max(alpha, 232);
-                int r = Math.min(255, (int) (Color.red(tc) * 1.15f + 22));
-                int g = Math.min(255, (int) (Color.green(tc) * 1.15f + 22));
-                int b = Math.min(255, (int) (Color.blue(tc) * 1.15f + 22));
-                tv.setTextColor(Color.argb(boostedAlpha, r, g, b));
-            }
-            return;
-        }
-
-        // Never touch content ImageViews (weather icons, activity rings, analog clock hands)
-        if (v instanceof ImageView) {
-            return;
-        }
-
-        float radius = (depth <= 1) ? outerCornerPx : innerCornerPx;
-        boolean replacedBg = replaceDarkOpaqueBackground(v, radius, depth == 0);
-
-        if (replacedBg && depth >= 1 && v.getWidth() >= (int) (48 * density) && v.getHeight() >= (int) (48 * density)) {
-            applyLiveBlurAndClip(v, vBlurUtils, innerCornerPx, (int) (24f * density));
-        }
-
-        if (v instanceof ViewGroup) {
-            ViewGroup vg = (ViewGroup) v;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                walkAndFlagshipStyle(vg.getChildAt(i), vBlurUtils, outerCornerPx, innerCornerPx, density, depth + 1);
-            }
-        }
-    }
-
-    private static void applyLiveBlurAndClip(View target, Class<?> vBlurUtils, float cornerPx, int blurRadiusPx) {
-        if (target == null) return;
-        target.setClipToOutline(true);
-        target.setOutlineProvider(new ViewOutlineProvider() {
+        cardRoot.setClipToOutline(true);
+        cardRoot.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
                 if (view.getWidth() > 0 && view.getHeight() > 0) {
@@ -936,69 +878,16 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
         if (vBlurUtils != null) {
             try {
-                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialG2Style", target, true);
+                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialG2Style", cardRoot, true);
             } catch (Throwable ignored) {}
             try {
-                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialAlpha", target, 0.42f);
+                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialAlpha", cardRoot, 0.35f);
             } catch (Throwable ignored) {}
         }
 
         try {
-            XposedHelpers.callMethod(target, "setBackgroundBlurRadius", blurRadiusPx);
+            XposedHelpers.callMethod(cardRoot, "setBackgroundBlurRadius", (int) (30f * density));
         } catch (Throwable ignored) {}
-    }
-
-    private static boolean replaceDarkOpaqueBackground(View v, float cornerPx, boolean isOuterCard) {
-        Drawable bg = v.getBackground();
-        if (bg == null) return false;
-
-        // Unwrap LayerDrawable / RippleDrawable / StateListDrawable if needed
-        Drawable inner = bg;
-        if (bg instanceof LayerDrawable && ((LayerDrawable) bg).getNumberOfLayers() > 0) {
-            inner = ((LayerDrawable) bg).getDrawable(0);
-        } else if (bg instanceof RippleDrawable && ((RippleDrawable) bg).getNumberOfLayers() > 0) {
-            inner = ((RippleDrawable) bg).getDrawable(0);
-        } else if (bg instanceof StateListDrawable) {
-            inner = bg.getCurrent();
-        }
-
-        boolean shouldReplace = false;
-        if (inner instanceof ColorDrawable) {
-            int c = ((ColorDrawable) inner).getColor();
-            shouldReplace = isDarkOrCardFillColor(c);
-        } else if (inner instanceof GradientDrawable) {
-            shouldReplace = true;
-        } else if (inner instanceof BitmapDrawable) {
-            Bitmap bmp = ((BitmapDrawable) inner).getBitmap();
-            if (bmp != null && !bmp.isRecycled() && bmp.getWidth() > 4 && bmp.getHeight() > 4) {
-                int c = bmp.getPixel(bmp.getWidth() / 2, bmp.getHeight() / 2);
-                shouldReplace = isDarkOrCardFillColor(c);
-            }
-        }
-
-        if (!shouldReplace) return false;
-
-        // Flagship OriginOS smoked frosted glass: rich translucent dark slate + subtle specular glass border
-        GradientDrawable glass = new GradientDrawable();
-        glass.setShape(GradientDrawable.RECTANGLE);
-        glass.setCornerRadius(cornerPx);
-        if (isOuterCard) {
-            glass.setColor(Color.argb(138, 22, 29, 38)); // ~54% smoked glass (matches dock frosted glass)
-            glass.setStroke(1, Color.argb(52, 255, 255, 255)); // crisp subtle top/edge specular rim
-        } else {
-            glass.setColor(Color.argb(88, 255, 255, 255)); // ~34% soft frosted sub-pill highlight
-            glass.setStroke(1, Color.argb(36, 255, 255, 255));
-        }
-        v.setBackground(glass);
-        return true;
-    }
-
-    private static boolean isDarkOrCardFillColor(int color) {
-        int a = Color.alpha(color);
-        if (a < 140) return false; // already translucent
-        float lum = 0.299f * Color.red(color) + 0.587f * Color.green(color) + 0.114f * Color.blue(color);
-        // Match dark Material/OriginOS card surfaces (charcoal/navy/slate) while skipping bright badges
-        return lum < 115f;
     }
 
 }
