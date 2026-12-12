@@ -886,7 +886,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
         if (Build.VERSION.SDK_INT >= 31) {
             try {
-                clipView.setBackgroundBlurRadius((int) (28f * density));
+                XposedHelpers.callMethod(clipView, "setBackgroundBlurRadius", (int) (28f * density));
             } catch (Throwable ignored) {}
         }
     }
