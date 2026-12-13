@@ -164,7 +164,6 @@ public final class AgslLiquidGlassWidgetRenderer {
         sInstalled = true;
 
         try {
-            // Guard managed card containers against background resets on widget click / state update
             XposedHelpers.findAndHookMethod(View.class, "setBackgroundResource", int.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -184,7 +183,6 @@ public final class AgslLiquidGlassWidgetRenderer {
                     }
                 }
             });
-            // Guard full-bleed background ImageViews (e.g. Notes / Recorder) against re-setting opaque card bitmaps
             XposedHelpers.findAndHookMethod(ImageView.class, "setImageDrawable", Drawable.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -205,7 +203,6 @@ public final class AgslLiquidGlassWidgetRenderer {
             });
         } catch (Throwable ignored) {}
 
-        // Capture source widget coordinates right when long-press begins
         try {
             XposedBridge.hookAllMethods(View.class, "performLongClick", new XC_MethodHook() {
                 @Override
@@ -230,7 +227,6 @@ public final class AgslLiquidGlassWidgetRenderer {
             });
         } catch (Throwable ignored) {}
 
-        // Attach live AGSL LiquidGlassDrawable to Launcher's floating DragView inside DragLayer
         try {
             Class<?> dragViewCls = XposedHelpers.findClassIfExists("com.android.launcher3.dragndrop.DragView", cl);
             if (dragViewCls != null) {
@@ -263,14 +259,12 @@ public final class AgslLiquidGlassWidgetRenderer {
             }
         } catch (Throwable ignored) {}
 
-        // Hook standard AppWidgetHostView (Clock, Weather, Recorder, Notes, Health, etc.)
         try {
             XposedBridge.hookAllMethods(AppWidgetHostView.class, "updateAppWidget", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (!(param.thisObject instanceof AppWidgetHostView)) return;
                     final AppWidgetHostView host = (AppWidgetHostView) param.thisObject;
-                    // Apply immediately (prevents solid 1-frame flash on Recorder tap) AND after layout pass
                     try { attachLiquidGlassToHost(host); } catch (Throwable ignored) {}
                     host.post(() -> {
                         try { attachLiquidGlassToHost(host); } catch (Throwable ignored) {}
@@ -281,7 +275,6 @@ public final class AgslLiquidGlassWidgetRenderer {
             XposedBridge.log("OriginFlagshipHook -> AppWidgetHostView hook err: " + t);
         }
 
-        // Hook Vivo QuickCards / Atomic Cards (Origin Player, Atomic Battery/Weather cards) inside Launcher
         String[] quickCardHosts = {
                 "com.vivo.card.engine.sdk.widget.CardHostView",
                 "com.vivo.card.engine.sdk.widget.VivoCardHostView",
@@ -295,8 +288,8 @@ public final class AgslLiquidGlassWidgetRenderer {
                 XposedBridge.hookAllMethods(qcCls, "onAttachedToWindow", new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        if (param.thisObject instanceof View) {
-                            final View v = (View) param.thisObject;
+                        if (param.thisObject instanceof ViewGroup) {
+                            final ViewGroup v = (ViewGroup) param.thisObject;
                             v.post(() -> attachLiquidGlassToGenericContainer(v, true));
                         }
                     }
@@ -304,16 +297,15 @@ public final class AgslLiquidGlassWidgetRenderer {
             } catch (Throwable ignored) {}
         }
 
-        // Catch any Vivo QuickCard container added into CellLayout / Workspace (e.g. Origin Player)
         try {
             XposedBridge.hookAllMethods(ViewGroup.class, "addView", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof View)) return;
-                    final View child = (View) param.args[0];
-                    String cn = child.getClass().getName();
+                    if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof ViewGroup)) return;
+                    final ViewGroup vgChild = (ViewGroup) param.args[0];
+                    String cn = vgChild.getClass().getName();
                     if (cn.contains("CardHostView") || cn.contains("QuickCard") || cn.contains("AtomicWidget")) {
-                        child.post(() -> attachLiquidGlassToGenericContainer(child, true));
+                        vgChild.post(() -> attachLiquidGlassToGenericContainer(vgChild, true));
                     }
                 }
             });
@@ -520,7 +512,6 @@ public final class AgslLiquidGlassWidgetRenderer {
                 int vh = v.getHeight();
                 boolean isLargePanel = (rootW <= 0 || rootH <= 0)
                         || (vw >= rootW * 0.72f && vh >= rootH * 0.50f);
-                // Also detect full-width horizontal dark bars (like Recorder's black waveform strip)
                 boolean isFullWidthDarkStrip = (rootW > 0 && vw >= rootW * 0.85f && vh >= rootH * 0.18f && isVeryDarkBackground(v.getBackground()));
 
                 Drawable bg = v.getBackground();
@@ -528,7 +519,6 @@ public final class AgslLiquidGlassWidgetRenderer {
                     v.setBackground(null);
                 }
 
-                // Strip full-bleed background ImageViews used by Notes / Recorder as card canvases
                 if (v instanceof ImageView && isLargePanel) {
                     ImageView iv = (ImageView) v;
                     Drawable img = iv.getDrawable();
@@ -588,7 +578,6 @@ public final class AgslLiquidGlassWidgetRenderer {
             View card = findFullCardView(host);
             if (card == null) return;
 
-            // Origin Player / 4x1 pill cards use capsule radius when height < 180px
             float radius = 64f;
             try {
                 radius = Settings.System.getFloat(
