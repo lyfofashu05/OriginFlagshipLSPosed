@@ -798,58 +798,113 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
 
 
+    private static final java.util.Set<View> BLURRED_WIDGET_CARDS =
+            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+    private static volatile boolean sWidgetBgGuardInstalled = false;
+
+    private static View findWidgetCardContainer(AppWidgetHostView host) {
+        if (host.getChildCount() == 0) return null;
+        View root = host.getChildAt(0);
+        if (root == null) return null;
+
+        int hostW = host.getWidth();
+        int hostH = host.getHeight();
+
+        // BFS up to depth 3 to find the full-bleed card view that actually owns the widget's background drawable
+        java.util.ArrayDeque<View> q = new java.util.ArrayDeque<>();
+        q.add(root);
+        int visited = 0;
+        while (!q.isEmpty() && visited < 20) {
+            View v = q.poll();
+            visited++;
+            Drawable bg = v.getBackground();
+            if (bg != null) {
+                int vw = v.getWidth();
+                int vh = v.getHeight();
+                if (hostW <= 0 || hostH <= 0 || (vw >= hostW * 0.80f && vh >= hostH * 0.80f)) {
+                    return v;
+                }
+            }
+            if (v instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) v;
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    q.add(vg.getChildAt(i));
+                }
+            }
+        }
+        return root;
+    }
+
     private static void applyNativeVBlurToWidget(Class<?> vBlur, AppWidgetHostView host) {
         try {
             if (host.getChildCount() == 0) return;
-            View root = host.getChildAt(0);
-            if (root == null) return;
 
-            // Find the actual card container (e.g. TimeWidgetBlurBgRootView or first card ViewGroup)
-            View target = root;
-            if (root instanceof ViewGroup) {
-                ViewGroup vg = (ViewGroup) root;
-                if (vg.getBackground() == null && vg.getChildCount() == 1 && vg.getChildAt(0) instanceof ViewGroup) {
-                    target = vg.getChildAt(0);
-                }
+            // Install a one-time guard so TimeWidgetBlurBgRootView.onAttachedToWindow() cannot overwrite native blur
+            if (!sWidgetBgGuardInstalled) {
+                sWidgetBgGuardInstalled = true;
+                try {
+                    XposedHelpers.findAndHookMethod(View.class, "setBackgroundResource", int.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.thisObject instanceof View && BLURRED_WIDGET_CARDS.contains(param.thisObject)) {
+                                param.setResult(null);
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {}
+                try {
+                    XposedHelpers.findAndHookMethod(View.class, "setBackground", Drawable.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.thisObject instanceof View && BLURRED_WIDGET_CARDS.contains(param.thisObject)) {
+                                if (param.args != null && param.args.length > 0 && param.args[0] != null) {
+                                    param.setResult(null);
+                                }
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {}
             }
 
-            // Clear opaque solid background on the outer card shell so Vivo's native material layer is visible
-            if (target.getBackground() != null) {
-                target.setBackground(null);
-            }
+            View target = findWidgetCardContainer(host);
+            if (target == null) return;
 
-            // Read Vivo's stock widget corner radius (default 70f px)
             float radius = 70f;
             try {
                 radius = android.provider.Settings.System.getFloat(
                         host.getContext().getContentResolver(), "launcher_widget_radius", 70f);
             } catch (Throwable ignored) {}
 
-            // Apply Vivo's native VBlurUtils material glass (TYPE_M2 = 2, MATERIAL_DAY_NIGHT_AUTO = 0)
+            // Apply Vivo's native VBlurUtils.setMaterial BEFORE touching background; only clear opaque bg if blur succeeded
             boolean applied = false;
-            try {
-                Object res = XposedHelpers.callStaticMethod(vBlur, "setMaterial", target, 2, 0);
-                if (res instanceof Boolean && (Boolean) res) applied = true;
-            } catch (Throwable ignored) {}
-
-            if (!applied) {
+            int[] materialTypes = {2, 1, 3, 4}; // TYPE_M2, TYPE_M1, TYPE_M3, TYPE_M4
+            for (int mType : materialTypes) {
                 try {
-                    XposedHelpers.callStaticMethod(vBlur, "setMaterial", target, 1, 0);
+                    Object res = XposedHelpers.callStaticMethod(vBlur, "setMaterial", target, mType, 0);
+                    if (res instanceof Boolean && (Boolean) res) {
+                        applied = true;
+                        break;
+                    }
                 } catch (Throwable ignored) {}
             }
 
-            try {
-                XposedHelpers.callStaticMethod(vBlur, "setMaterialG2Style", target, true);
-            } catch (Throwable ignored) {}
-            try {
-                XposedHelpers.callStaticMethod(vBlur, "setMaterialCornerRadius", target, radius);
-            } catch (Throwable ignored) {}
-            try {
-                XposedHelpers.callStaticMethod(vBlur, "setMaterialForceUpdateBg", target, true);
-            } catch (Throwable ignored) {}
-
-            target.setClipToOutline(true);
-            target.invalidate();
+            if (applied) {
+                BLURRED_WIDGET_CARDS.add(target);
+                if (target.getBackground() != null) {
+                    target.setBackground(null);
+                }
+                try {
+                    XposedHelpers.callStaticMethod(vBlur, "setMaterialG2Style", target, true);
+                } catch (Throwable ignored) {}
+                try {
+                    XposedHelpers.callStaticMethod(vBlur, "setMaterialCornerRadius", target, radius);
+                } catch (Throwable ignored) {}
+                try {
+                    XposedHelpers.callStaticMethod(vBlur, "setMaterialForceUpdateBg", target, true);
+                } catch (Throwable ignored) {}
+                target.setClipToOutline(true);
+                target.invalidate();
+            }
         } catch (Throwable t) {
             XposedBridge.log("OriginFlagshipHook -> applyNativeVBlurToWidget err: " + t);
         }
