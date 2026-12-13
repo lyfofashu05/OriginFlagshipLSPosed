@@ -988,6 +988,44 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             hooks += hookBooleanMethod(cls_com_vivo_sidedockplugin_utils_SystemServiceUtils, "checkMaterialYouOverlayEnable", false);
         }
 
+        // 5. Force VBlurUtils.gdk(Context) [getSystemBlurSwitchByConfig] = 1 in Launcher
+        if (vBlur != null) {
+            try {
+                XposedBridge.hookAllMethods(vBlur, "gdk", XC_MethodReplacement.returnConstant(1));
+                hooks++;
+            } catch (Throwable ignored) {}
+        }
+
+        // 6. Hook RemoteViews custom view inflation in Launcher to intercept TimerWidget's p1.d blur manager
+        if ("com.android.launcher3".equals(pkgName) || "com.bbk.launcher2".equals(pkgName)) {
+            try {
+                XposedBridge.hookAllMethods(android.view.LayoutInflater.class, "createView", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Object v = param.getResult();
+                        if (v == null) return;
+                        ClassLoader widgetCl = v.getClass().getClassLoader();
+                        if (widgetCl == null) return;
+                        String vCls = v.getClass().getName();
+                        if (vCls.startsWith("com.vivo.timerwidget.")) {
+                            Class<?> p1d = XposedHelpers.findClassIfExists("p1.d", widgetCl);
+                            if (p1d != null) {
+                                XposedBridge.hookAllMethods(p1d, "b", new XC_MethodHook() {
+                                    @Override
+                                    protected void beforeHookedMethod(MethodHookParam p) {
+                                        if (p.args != null && p.args.length >= 1 && p.args[0] instanceof Boolean) {
+                                            p.args[0] = true;
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+        }
+
         if (hooks > 0) {
             XposedBridge.log("OriginFlagshipHook -> stockVivoWidgetBlur:" + pkgName + "(hooks=" + hooks + ")");
         }
