@@ -988,27 +988,51 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             hooks += hookBooleanMethod(cls_com_vivo_sidedockplugin_utils_SystemServiceUtils, "checkMaterialYouOverlayEnable", false);
         }
 
-        // 5. Force VBlurUtils.gdk(Context) [getSystemBlurSwitchByConfig] = 1 in Launcher
-        if (vBlur != null) {
-            try {
-                XposedBridge.hookAllMethods(vBlur, "gdk", XC_MethodReplacement.returnConstant(1));
-                hooks++;
-            } catch (Throwable ignored) {}
-        }
-
-        // 6. Hook RemoteViews custom view inflation in Launcher to intercept TimerWidget's p1.d blur manager
+        // 5. Hook EVERY widget APK's isolated PathClassLoader inflated inside Launcher
         if ("com.android.launcher3".equals(pkgName) || "com.bbk.launcher2".equals(pkgName)) {
+            final Set<ClassLoader> patchedWidgetCls = Collections.newSetFromMap(new WeakHashMap<>());
             try {
-                XposedBridge.hookAllMethods(android.view.LayoutInflater.class, "createView", new XC_MethodHook() {
+                XposedBridge.hookAllMethods(android.app.Application.class, "createPackageContext", new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        Object v = param.getResult();
-                        if (v == null) return;
-                        ClassLoader widgetCl = v.getClass().getClassLoader();
-                        if (widgetCl == null) return;
-                        String vCls = v.getClass().getName();
-                        if (vCls.startsWith("com.vivo.timerwidget.")) {
-                            Class<?> p1d = XposedHelpers.findClassIfExists("p1.d", widgetCl);
+                        Context pkgCtx = (Context) param.getResult();
+                        if (pkgCtx == null) return;
+                        String targetPkg = pkgCtx.getPackageName();
+                        if (targetPkg == null || (!targetPkg.startsWith("com.vivo.") && !targetPkg.startsWith("com.bbk.") && !targetPkg.equals("com.me.originclock"))) {
+                            return;
+                        }
+                        ClassLoader wcl = pkgCtx.getClassLoader();
+                        if (wcl == null || !patchedWidgetCls.add(wcl)) return;
+
+                        // Unlock bundled VBlurUtils inside this widget's isolated ClassLoader
+                        Class<?> wVBlur = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", wcl);
+                        if (wVBlur != null) {
+                            String[] bools = {
+                                    "isOriginUiSupportBlur", "isSystemSupportBlur",
+                                    "getGlobalBlurEnabled", "getGlobalViewBlurEnabled",
+                                    "getGlobalWindowBlurEnabled", "isSystemBlurSwitchOpened",
+                                    "isSupportTransparentColor"
+                            };
+                            for (String bm : bools) {
+                                hookBooleanMethod(wVBlur, bm, true);
+                            }
+                            try {
+                                XposedBridge.hookAllMethods(wVBlur, "getSystemBlurSwitchByConfig", XC_MethodReplacement.returnConstant(1));
+                            } catch (Throwable ignored) {}
+                            for (String fn : new String[]{"sGlobalBlurEnabled", "sGlobalViewBlurEnabled", "sGlobalWindowBlurEnabled", "mSystemSupportBlur", "mHasInitSystemSupportBlur"}) {
+                                try {
+                                    Field f = XposedHelpers.findFieldIfExists(wVBlur, fn);
+                                    if (f != null && f.getType() == boolean.class) {
+                                        f.setAccessible(true);
+                                        f.setBoolean(null, true);
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                        }
+
+                        // Hook TimerWidget's p1.d blur manager inside TimerWidget's isolated ClassLoader
+                        if ("com.vivo.timerwidget".equals(targetPkg)) {
+                            Class<?> p1d = XposedHelpers.findClassIfExists("p1.d", wcl);
                             if (p1d != null) {
                                 XposedBridge.hookAllMethods(p1d, "b", new XC_MethodHook() {
                                     @Override
