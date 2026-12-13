@@ -188,24 +188,29 @@ public final class AgslLiquidGlassWidgetRenderer {
         sInstalled = true;
         sLauncherCl = cl;
 
-        // Block Vivo's VBlurUtils from re-applying stock material blur on cards managed by our AGSL renderer
+        // Block Vivo's VBlurUtils (including R8-renamed methods) from applying native material blur on managed widgets
         try {
             Class<?> vBlur = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
             if (vBlur != null) {
                 for (java.lang.reflect.Method m : vBlur.getDeclaredMethods()) {
-                    String mn = m.getName();
+                    if (!java.lang.reflect.Modifier.isStatic(m.getModifiers())) continue;
                     Class<?>[] pts = m.getParameterTypes();
-                    if (pts.length >= 1 && pts[0] == View.class && (mn.startsWith("setMaterial") || mn.startsWith("setBlur"))) {
+                    // Any static VBlurUtils(View, ...) or VBlurUtils(Context, View, ...) mutator (void or boolean)
+                    int viewArgIdx = -1;
+                    if (pts.length >= 2 && pts[0] == View.class) viewArgIdx = 0;
+                    else if (pts.length >= 3 && pts[0] == Context.class && pts[1] == View.class) viewArgIdx = 1;
+
+                    if (viewArgIdx >= 0 && (m.getReturnType() == void.class || m.getReturnType() == boolean.class)) {
+                        final int idx = viewArgIdx;
+                        final boolean isBool = (m.getReturnType() == boolean.class);
                         XposedBridge.hookMethod(m, new XC_MethodHook() {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) {
-                                if (param.args != null && param.args.length > 0 && param.args[0] instanceof View) {
-                                    if (MANAGED_CARDS.contains(param.args[0])) {
-                                        if (m.getReturnType() == boolean.class) {
-                                            param.setResult(false);
-                                        } else {
-                                            param.setResult(null);
-                                        }
+                                if (param.args != null && param.args.length > idx && param.args[idx] instanceof View) {
+                                    View v = (View) param.args[idx];
+                                    if (MANAGED_CARDS.contains(v) || findAncestorManagedCard(v) != null) {
+                                        if (isBool) param.setResult(false);
+                                        else param.setResult(null);
                                     }
                                 }
                             }
@@ -641,19 +646,54 @@ public final class AgslLiquidGlassWidgetRenderer {
         attachLiquidGlassToGenericContainer(host, false);
     }
 
-    private static void clearStockVivoBlurIfPresent(View target) {
-        try {
-            ClassLoader cl = sLauncherCl != null ? sLauncherCl : target.getClass().getClassLoader();
-            if (cl == null) return;
-            Class<?> vBlur = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
-            if (vBlur != null) {
-                XposedHelpers.callStaticMethod(vBlur, "clearMaterial", target);
-            }
-            // Also clear Vivo RenderNode backdrop blur if exposed on View/RenderNode
+    private static void clearStockVivoBlurIfPresent(View rootCard) {
+        ArrayDeque<View> q = new ArrayDeque<>();
+        q.add(rootCard);
+        int visited = 0;
+        while (!q.isEmpty() && visited < 32) {
+            View target = q.poll();
+            visited++;
             try {
                 target.setRenderEffect(null);
             } catch (Throwable ignored) {}
-        } catch (Throwable ignored) {}
+            // Call Vivo framework View blur/material reset methods if present on Android 16 Vivo ROM
+            String[] viewClearMethods = {"clearMaterial", "disableMaterial", "clearBlur", "removeBlurEffect"};
+            for (String mName : viewClearMethods) {
+                try {
+                    XposedHelpers.callMethod(target, mName);
+                } catch (Throwable ignored) {}
+            }
+            try {
+                XposedHelpers.callMethod(target, "setMaterial", 0, 0);
+            } catch (Throwable ignored) {}
+            try {
+                XposedHelpers.callMethod(target, "setBlurRadius", 0f);
+            } catch (Throwable ignored) {}
+            try {
+                ClassLoader cl = sLauncherCl != null ? sLauncherCl : target.getClass().getClassLoader();
+                if (cl != null) {
+                    Class<?> vBlur = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
+                    if (vBlur != null) {
+                        // Call any single-arg static void VBlurUtils(View) method (clearMaterial / R8 equivalent)
+                        for (java.lang.reflect.Method m : vBlur.getDeclaredMethods()) {
+                            if (java.lang.reflect.Modifier.isStatic(m.getModifiers())
+                                    && m.getReturnType() == void.class
+                                    && m.getParameterTypes().length == 1
+                                    && m.getParameterTypes()[0] == View.class) {
+                                try { m.invoke(null, target); } catch (Throwable ignored) {}
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+
+            if (target instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) target;
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    q.add(vg.getChildAt(i));
+                }
+            }
+        }
     }
 
     /**
@@ -680,19 +720,8 @@ public final class AgslLiquidGlassWidgetRenderer {
                 int vh = iv.getHeight();
                 // Match square rings container (~100px..360px, aspect ratio ~1:1, < 75% of card width)
                 if (vw >= 96 && vh >= 96 && vw < rootW * 0.75f && Math.abs(vw - vh) <= 32) {
-                    // Clip outer square corners to a clean circle immediately
-                    iv.setOutlineProvider(new ViewOutlineProvider() {
-                        @Override
-                        public void getOutline(View view, Outline outline) {
-                            int w = view.getWidth();
-                            int h = view.getHeight();
-                            if (w > 0 && h > 0) {
-                                int pad = Math.max(0, (int) (Math.min(w, h) * 0.04f));
-                                outline.setOval(pad, pad, w - pad, h - pad);
-                            }
-                        }
-                    });
-                    iv.setClipToOutline(true);
+                    // Do NOT clip with an oval outline (which cuts off the top shoe badge); rely on alpha-keying
+                    iv.setClipToOutline(false);
 
                     Drawable d = iv.getDrawable();
                     if (d != null) {
@@ -769,17 +798,36 @@ public final class AgslLiquidGlassWidgetRenderer {
 
             int[] pixels = new int[w * h];
             src.getPixels(pixels, 0, w, 0, 0, w, h);
-            for (int i = 0; i < pixels.length; i++) {
-                int c = pixels[i];
+            boolean[] visited = new boolean[w * h];
+            int[] stack = new int[w * h];
+            int sp = 0;
+
+            // Seed flood-fill from all 4 outer corners + exact center hole of the concentric rings
+            int[] seeds = {0, w - 1, (h - 1) * w, h * w - 1, (h / 2) * w + (w / 2)};
+            for (int s : seeds) {
+                if (s >= 0 && s < pixels.length && !visited[s]) {
+                    visited[s] = true;
+                    stack[sp++] = s;
+                }
+            }
+
+            while (sp > 0) {
+                int idx = stack[--sp];
+                int c = pixels[idx];
                 int a = (c >>> 24) & 0xFF;
                 if (a == 0) continue;
                 int r = (c >> 16) & 0xFF;
                 int g = (c >> 8) & 0xFF;
                 int b = c & 0xFF;
                 int dist = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
-                // Key out pixels matching the sampled square corner background color
-                if (dist <= 36) {
-                    pixels[i] = 0x00000000;
+                if (dist <= 42) {
+                    pixels[idx] = 0x00000000;
+                    int x = idx % w;
+                    int y = idx / w;
+                    if (x > 0 && !visited[idx - 1]) { visited[idx - 1] = true; stack[sp++] = idx - 1; }
+                    if (x + 1 < w && !visited[idx + 1]) { visited[idx + 1] = true; stack[sp++] = idx + 1; }
+                    if (y > 0 && !visited[idx - w]) { visited[idx - w] = true; stack[sp++] = idx - w; }
+                    if (y + 1 < h && !visited[idx + w]) { visited[idx + w] = true; stack[sp++] = idx + w; }
                 }
             }
             Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
