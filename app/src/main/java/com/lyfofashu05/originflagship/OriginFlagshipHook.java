@@ -795,43 +795,80 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
     private static void hookStockVivoWidgetBlurGates(ClassLoader cl) {
         int hooks = 0;
 
-        String[] exactClasses = {
-                "androidx.preference.VPreference",
-                "com.vivo.card.engine.sdk.widget.property.RemoteViewsUtils",
-                "org.hapjs.card.sdk.CardClient",
-                "org.hapjs.card.sdk.StatusControl"
-        };
+        // 1. Hook R8-obfuscated boolean support methods & cached static boolean fields on VBlurUtils
+        Class<?> vBlur = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
+        if (vBlur != null) {
+            String[] r8BoolMethods = {
+                    "gdd", "gde", "gdf", "gdg", "gdq", "gdr", "gds", "gdt", "gdu", "gdv",
+                    "isOriginUiSupportBlur", "isSystemSupportBlur",
+                    "getGlobalBlurEnabled", "getGlobalViewBlurEnabled",
+                    "isSystemBlurSwitchOpened", "isSupportTransparentColor"
+            };
+            for (String mName : r8BoolMethods) {
+                hooks += hookBooleanMethod(vBlur, mName, true);
+            }
 
-        String[] stockBlurFlags = {
-                "isSupportBlurSpecialWidget",
-                "isSupportOriginWidget",
-                "isSupportQuickCard",
-                "supportQuickCard",
-                "isSupportCard",
-                "isSupportMaterial",
-                "enableMaterialG2Style",
-                "enableMaterialClipWhenBlend",
-                "enableCustomWidgetAlpha",
-                "hasAppWidgetClipOutline",
-                "isSupportTextBgViewBlur",
-                "isSupportPartBlur",
-                "isSupportViewBlur",
-                "hasViewSupportBlur",
-                "isSupportNewBlurApi",
-                "isSupportRealtimeBlurSwitch",
-                "isSupportBlurColor",
-                "isOriginUiSupportBlur",
-                "isSystemSupportBlur",
-                "getGlobalBlurEnabled",
-                "getGlobalViewBlurEnabled",
-                "isSystemBlurSwitchOpened"
-        };
+            // Force cached static support booleans on VBlurUtils to true
+            String[] boolFields = {"a", "b", "gdb", "gdg", "gdh", "gdi", "gdj", "gdz"};
+            for (String fName : boolFields) {
+                try {
+                    Field f = XposedHelpers.findFieldIfExists(vBlur, fName);
+                    if (f != null && f.getType() == boolean.class && java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        f.setAccessible(true);
+                        f.setBoolean(null, true);
+                        hooks++;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
 
-        for (String clsName : exactClasses) {
+        // 2. Enable G2 material style & force-update background in RemoteViewsUtils
+        Class<?> rvUtils = XposedHelpers.findClassIfExists("com.vivo.card.engine.sdk.widget.property.RemoteViewsUtils", cl);
+        if (rvUtils != null) {
+            try {
+                XposedBridge.hookAllMethods(rvUtils, "enableMaterialG2Style", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length >= 2 && param.args[1] instanceof Boolean) {
+                            param.args[1] = true;
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+
+            try {
+                XposedBridge.hookAllMethods(rvUtils, "setMaterialForceUpdateBg", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length >= 2 && param.args[1] instanceof Boolean) {
+                            param.args[1] = true;
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+        }
+
+        // 3. Hook VivoBlurViewFactory & VivoBlurView support gates in Launcher
+        String[] blurViewClasses = {
+                "com.android.quickstep.views.VivoBlurViewFactory",
+                "com.vivo.blur.VivoBlurView",
+                "com.vivo.blur.VivoBlurSurfaceView"
+        };
+        for (String clsName : blurViewClasses) {
             Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
             if (cls == null) continue;
-            for (String methodName : stockBlurFlags) {
-                hooks += hookBooleanMethod(cls, methodName, true);
+            for (Method m : cls.getDeclaredMethods()) {
+                if (m.getReturnType() == boolean.class && m.getParameterCount() <= 1) {
+                    String mn = m.getName().toLowerCase();
+                    if (mn.contains("support") || mn.contains("enable") || mn.contains("blur") || mn.contains("g2")) {
+                        try {
+                            XposedBridge.hookMethod(m, XC_MethodReplacement.returnConstant(true));
+                            hooks++;
+                        } catch (Throwable ignored) {}
+                    }
+                }
             }
         }
 
