@@ -1102,6 +1102,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
         // 5. Hook EVERY widget APK's isolated PathClassLoader inflated inside Launcher
         if ("com.android.launcher3".equals(pkgName) || "com.bbk.launcher2".equals(pkgName)) {
+            AgslLiquidGlassWidgetRenderer.install(cl);
             final Set<ClassLoader> patchedWidgetCls = Collections.newSetFromMap(new WeakHashMap<>());
             try {
                 XposedBridge.hookAllMethods(android.app.Application.class, "createPackageContext", new XC_MethodHook() {
