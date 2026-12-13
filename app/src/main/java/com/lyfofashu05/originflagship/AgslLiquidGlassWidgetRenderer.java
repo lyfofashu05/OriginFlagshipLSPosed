@@ -348,7 +348,7 @@ public final class AgslLiquidGlassWidgetRenderer {
                     final ViewGroup vgChild = (ViewGroup) param.args[0];
                     String cn = vgChild.getClass().getName();
                     if (cn.contains("CardHostView") || cn.contains("QuickCard") || cn.contains("AtomicWidget") || cn.contains("VivoCard")) {
-                        vgChild.post(() -> attachLiquidGlassToGenericContainer(vgChild, true));
+                        vgChild.post(() -> attachLiquidGlassToGenericContainer(vgChild, true, "com.vivo.musicwidgetmix"));
                     }
                 }
             });
@@ -577,17 +577,16 @@ public final class AgslLiquidGlassWidgetRenderer {
                     v.setBackground(null);
                 }
 
-                // Strip background ImageViews (full-bleed or half-card split panel ImageViews, never small icons)
-                if (v instanceof ImageView && isSplitOrBoxPanel) {
+                // ONLY strip full-bleed card canvas ImageViews (>= 92% width AND >= 92% height, e.g. Notes card bg);
+                // NEVER touch widget icons (like Device Battery phone/earbuds icons or Health rings)!
+                if (v instanceof ImageView && rootW > 0 && rootH > 0) {
                     ImageView iv = (ImageView) v;
-                    Drawable img = iv.getDrawable();
-                    // Keep actual content graphics like Health rings if width < 52% and height < 80% unless it's a pure rectangular fill
-                    boolean isFullOrSplitBgImage = (rootW <= 0 || rootH <= 0)
-                            || (vw >= rootW * 0.45f && vh >= rootH * 0.75f)
-                            || (vw >= rootW * 0.80f && vh >= rootH * 0.15f);
-                    if (img != null && isFullOrSplitBgImage && iv.getId() != android.R.id.icon) {
-                        STRIPPED_BG_IMAGES.add(iv);
-                        iv.setImageDrawable(null);
+                    if (vw >= rootW * 0.92f && vh >= rootH * 0.92f && iv.getId() != android.R.id.icon) {
+                        Drawable img = iv.getDrawable();
+                        if (img != null) {
+                            STRIPPED_BG_IMAGES.add(iv);
+                            iv.setImageDrawable(null);
+                        }
                     }
                 }
             }
@@ -643,7 +642,7 @@ public final class AgslLiquidGlassWidgetRenderer {
             return;
         }
 
-        attachLiquidGlassToGenericContainer(host, false);
+        attachLiquidGlassToGenericContainer(host, false, pkg);
     }
 
     private static void clearStockVivoBlurIfPresent(View rootCard) {
@@ -779,22 +778,29 @@ public final class AgslLiquidGlassWidgetRenderer {
                     src.getPixel(2, h - 3),
                     src.getPixel(w - 3, h - 3)
             };
-            int lightCorners = 0;
+            int validCorners = 0;
             int sumR = 0, sumG = 0, sumB = 0;
             for (int c : samples) {
                 if (Color.alpha(c) > 180) {
-                    int r = Color.red(c), g = Color.green(c), b = Color.blue(c);
-                    if (r >= 195 && g >= 195 && b >= 195) {
-                        lightCorners++;
-                        sumR += r; sumG += g; sumB += b;
-                    }
+                    validCorners++;
+                    sumR += Color.red(c);
+                    sumG += Color.green(c);
+                    sumB += Color.blue(c);
                 }
             }
-            if (lightCorners < 3) return null;
+            if (validCorners < 3) return null;
 
-            int bgR = sumR / lightCorners;
-            int bgG = sumG / lightCorners;
-            int bgB = sumB / lightCorners;
+            int bgR = sumR / validCorners;
+            int bgG = sumG / validCorners;
+            int bgB = sumB / validCorners;
+
+            // Verify all 4 corners share the same uniform square fill color (light or dark mode)
+            for (int c : samples) {
+                if (Color.alpha(c) > 180) {
+                    int diff = Math.abs(Color.red(c) - bgR) + Math.abs(Color.green(c) - bgG) + Math.abs(Color.blue(c) - bgB);
+                    if (diff > 30) return null;
+                }
+            }
 
             int[] pixels = new int[w * h];
             src.getPixels(pixels, 0, w, 0, 0, w, h);
@@ -882,7 +888,7 @@ public final class AgslLiquidGlassWidgetRenderer {
         }
     }
 
-    private static void attachLiquidGlassToGenericContainer(ViewGroup host, boolean isQuickCard) {
+    private static void attachLiquidGlassToGenericContainer(ViewGroup host, boolean isQuickCard, String pkgName) {
         try {
             if (host == null || host.getChildCount() == 0) return;
             if (!isWorkspaceWidgetView(host)) return;
@@ -903,7 +909,9 @@ public final class AgslLiquidGlassWidgetRenderer {
 
             clearStockVivoBlurIfPresent(card);
             stripAllInnerOpaquePanels(card);
-            keyOutWhiteSquareBitmaps(card);
+            if (pkgName != null && pkgName.contains("health")) {
+                keyOutWhiteSquareBitmaps(card);
+            }
             if (isQuickCard) {
                 softenOriginPlayerKeys(card);
             }
