@@ -14,12 +14,13 @@ import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.HardwareRenderer;
 import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
-import android.graphics.RectF;
+import android.graphics.RenderNode;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
@@ -28,6 +29,9 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.hardware.HardwareBuffer;
+import android.media.Image;
+import android.media.ImageReader;
 import android.os.Build;
 import android.provider.Settings;
 import android.view.View;
@@ -45,6 +49,15 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
+/**
+ * Android 16 (API 36) Dedicated Liquid Glass Widget Renderer:
+ * - G2 continuous-curvature Squircle SDF
+ * - Multi-ring 17-tap Gaussian-weighted Kawase frosted blur
+ * - Analytic meniscus lens refraction + RGB chromatic dispersion
+ * - Dual-edge Fresnel specular rim + secondary caustic bounce
+ * - Live 120Hz ViewTreeObserver.OnPreDrawListener coordinate sync on workspace AND during tap-and-hold drag
+ * - HardwareRenderer offscreen GPU pass when Launcher captures software DragShadow bitmaps
+ */
 public final class AgslLiquidGlassWidgetRenderer {
 
     private static final Set<View> MANAGED_CARDS =
@@ -55,6 +68,12 @@ public final class AgslLiquidGlassWidgetRenderer {
     private static volatile int sScreenW = 1080;
     private static volatile int sScreenH = 2400;
     private static volatile long sLastWallpaperAttemptMs = 0L;
+
+    // Tracks the last touched/dragged widget screen position & radius so floating DragView inherits live AGSL glass
+    private static volatile int sLastDragSourceX = 0;
+    private static volatile int sLastDragSourceY = 0;
+    private static volatile float sLastDragRadius = 64f;
+    private static volatile boolean sLastDragWasManaged = false;
 
     private static final String LIQUID_GLASS_A16_AGSL =
             "uniform shader uWallpaper;\n" +
@@ -170,6 +189,69 @@ public final class AgslLiquidGlassWidgetRenderer {
             });
         } catch (Throwable ignored) {}
 
+        // Capture source widget screen coordinates right when long-press / drag begins
+        try {
+            XposedBridge.hookAllMethods(View.class, "performLongClick", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!(param.thisObject instanceof View)) return;
+                    View v = (View) param.thisObject;
+                    AppWidgetHostView host = findParentHostView(v);
+                    if (host != null) {
+                        View card = findFullCardView(host);
+                        if (card != null && MANAGED_CARDS.contains(card)) {
+                            int[] loc = new int[2];
+                            card.getLocationOnScreen(loc);
+                            sLastDragSourceX = loc[0];
+                            sLastDragSourceY = loc[1];
+                            sLastDragWasManaged = true;
+                            Drawable bg = card.getBackground();
+                            if (bg instanceof LiquidGlassDrawable) {
+                                sLastDragRadius = ((LiquidGlassDrawable) bg).mRadius;
+                            }
+                        } else {
+                            sLastDragWasManaged = false;
+                        }
+                    }
+                }
+            });
+        } catch (Throwable ignored) {}
+
+        // Attach live AGSL LiquidGlassDrawable to Launcher's floating DragView inside DragLayer!
+        try {
+            Class<?> dragViewCls = XposedHelpers.findClassIfExists("com.android.launcher3.dragndrop.DragView", cl);
+            if (dragViewCls != null) {
+                XposedBridge.hookAllConstructors(dragViewCls, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!sLastDragWasManaged || !(param.thisObject instanceof View)) return;
+                        final View dragView = (View) param.thisObject;
+                        dragView.post(() -> attachLiquidGlassToFloatingDragView(dragView));
+                    }
+                });
+            }
+        } catch (Throwable ignored) {}
+
+        // Also catch any DragLayer child view added during widget drag (Vivo BBKLauncher2 DragView variants)
+        try {
+            Class<?> dragLayerCls = XposedHelpers.findClassIfExists("com.android.launcher3.dragndrop.DragLayer", cl);
+            if (dragLayerCls != null) {
+                XposedBridge.hookAllMethods(ViewGroup.class, "addView", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!sLastDragWasManaged) return;
+                        if (param.thisObject == null || !dragLayerCls.isInstance(param.thisObject)) return;
+                        if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof View)) return;
+                        final View child = (View) param.args[0];
+                        String clsName = child.getClass().getName();
+                        if (clsName.contains("DragView")) {
+                            child.post(() -> attachLiquidGlassToFloatingDragView(child));
+                        }
+                    }
+                });
+            }
+        } catch (Throwable ignored) {}
+
         try {
             XposedBridge.hookAllMethods(AppWidgetHostView.class, "updateAppWidget", new XC_MethodHook() {
                 @Override
@@ -183,10 +265,71 @@ public final class AgslLiquidGlassWidgetRenderer {
                     });
                 }
             });
-            XposedBridge.log("OriginFlagshipHook -> A16 AgslLiquidGlassWidgetRenderer installed (drag+picker safe)");
+            XposedBridge.log("OriginFlagshipHook -> A16 AgslLiquidGlassWidgetRenderer installed (live drag AGSL enabled)");
         } catch (Throwable t) {
             XposedBridge.log("OriginFlagshipHook -> AgslLiquidGlassWidgetRenderer hook err: " + t);
         }
+    }
+
+    private static AppWidgetHostView findParentHostView(View v) {
+        View cur = v;
+        int depth = 0;
+        while (cur != null && depth < 12) {
+            if (cur instanceof AppWidgetHostView) return (AppWidgetHostView) cur;
+            ViewParent p = cur.getParent();
+            cur = (p instanceof View) ? (View) p : null;
+            depth++;
+        }
+        return null;
+    }
+
+    private static void attachLiquidGlassToFloatingDragView(View dragView) {
+        try {
+            if (dragView == null) return;
+            ensureWallpaperShader(dragView.getContext());
+            if (sWallpaperShader == null) return;
+
+            // DragView in Launcher3 renders a hardware-accelerated Bitmap of the widget on top of its background
+            final float radius = sLastDragRadius;
+            final LiquidGlassDrawable glassDrawable = new LiquidGlassDrawable(dragView, radius);
+            glassDrawable.setFallbackPos(sLastDragSourceX, sLastDragSourceY);
+            MANAGED_CARDS.add(dragView);
+            dragView.setBackground(glassDrawable);
+
+            dragView.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    int w = view.getWidth();
+                    int h = view.getHeight();
+                    if (w > 0 && h > 0) {
+                        outline.setRoundRect(0, 0, w, h, radius);
+                    }
+                }
+            });
+            dragView.setClipToOutline(true);
+
+            // Live 120Hz coordinate update as user drags widget across screen
+            dragView.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                private float lastTx = Float.NaN;
+                private float lastTy = Float.NaN;
+                private final int[] loc = new int[2];
+
+                @Override
+                public boolean onPreDraw() {
+                    if (!dragView.isAttachedToWindow()) return true;
+                    dragView.getLocationOnScreen(loc);
+                    float tx = dragView.getTranslationX();
+                    float ty = dragView.getTranslationY();
+                    if (tx != lastTx || ty != lastTy) {
+                        lastTx = tx;
+                        lastTy = ty;
+                        glassDrawable.invalidateSelf();
+                    }
+                    return true;
+                }
+            });
+            dragView.invalidate();
+        } catch (Throwable ignored) {}
     }
 
     private static boolean isWorkspaceWidget(AppWidgetHostView host) {
@@ -196,7 +339,6 @@ public final class AgslLiquidGlassWidgetRenderer {
             AppWidgetProviderInfo info = host.getAppWidgetInfo();
             if (info == null || info.provider == null) return false;
 
-            // Walk ancestors: workspace widgets sit inside CellLayout / Workspace; widget picker previews sit inside RecyclerView / BottomSheet
             ViewParent p = host.getParent();
             int depth = 0;
             while (p != null && depth < 8) {
@@ -409,15 +551,78 @@ public final class AgslLiquidGlassWidgetRenderer {
         }
     }
 
+    /**
+     * Offscreen GPU HardwareRenderer pass:
+     * When Launcher captures a software Bitmap snapshot during tap-and-hold (DragShadow),
+     * RuntimeShader won't draw on a CPU Canvas—so we render the exact AGSL shader on an
+     * offscreen GPU RenderNode + ImageReader(GPU_COLOR_OUTPUT) and blit it into the software Canvas!
+     */
+    private static Bitmap renderAgslOffscreenGpu(int w, int h, float posX, float posY, float radius, boolean isDark) {
+        if (sWallpaperShader == null || w <= 0 || h <= 0) return null;
+        ImageReader reader = null;
+        HardwareRenderer renderer = null;
+        try {
+            reader = ImageReader.newInstance(
+                    w, h, PixelFormat.RGBA_8888, 1,
+                    HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
+            renderer = new HardwareRenderer();
+            renderer.setSurface(reader.getSurface());
+
+            RenderNode node = new RenderNode("LiquidGlassDragSnapshot");
+            node.setPosition(0, 0, w, h);
+
+            RuntimeShader shader = new RuntimeShader(LIQUID_GLASS_A16_AGSL);
+            shader.setInputShader("uWallpaper", sWallpaperShader);
+            shader.setFloatUniform("uViewPos", posX, posY);
+            shader.setFloatUniform("uViewSize", (float) w, (float) h);
+            shader.setFloatUniform("uRadius", radius);
+            shader.setFloatUniform("uBlurRadius", 28.0f);
+            shader.setFloatUniform("uRefraction", 16.0f);
+            shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
+
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setShader(shader);
+
+            android.graphics.RecordingCanvas rc = node.beginRecording(w, h);
+            rc.drawRect(0f, 0f, (float) w, (float) h, p);
+            node.endRecording();
+
+            renderer.setContentRoot(node);
+            renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
+
+            Image img = reader.acquireLatestImage();
+            if (img != null) {
+                HardwareBuffer hb = img.getHardwareBuffer();
+                if (hb != null) {
+                    Bitmap hwBmp = Bitmap.wrapHardwareBuffer(hb, null);
+                    Bitmap swBmp = hwBmp != null ? hwBmp.copy(Bitmap.Config.ARGB_8888, false) : null;
+                    if (hwBmp != null) hwBmp.recycle();
+                    hb.close();
+                    img.close();
+                    return swBmp;
+                }
+                img.close();
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (renderer != null) {
+                try { renderer.destroy(); } catch (Throwable ignored) {}
+            }
+            if (reader != null) {
+                try { reader.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
     private static final class LiquidGlassDrawable extends Drawable {
         private final View mHostView;
         private RuntimeShader mShader;
         private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint mSoftwareFallbackFill = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint mSoftwareFallbackStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF mBoundsF = new RectF();
         private final int[] mLoc = new int[2];
         private float mRadius;
+        private int mFallbackX = -1;
+        private int mFallbackY = -1;
 
         LiquidGlassDrawable(View hostView, float radius) {
             this.mHostView = hostView;
@@ -427,15 +632,17 @@ public final class AgslLiquidGlassWidgetRenderer {
                 this.mPaint.setShader(mShader);
             } catch (Throwable t) {
                 this.mShader = null;
-                XposedBridge.log("OriginFlagshipHook -> RuntimeShader compile err: " + t);
             }
-            mSoftwareFallbackStroke.setStyle(Paint.Style.STROKE);
-            mSoftwareFallbackStroke.setStrokeWidth(2.5f);
         }
 
         void setCornerRadius(float radius) {
             this.mRadius = radius;
             invalidateSelf();
+        }
+
+        void setFallbackPos(int x, int y) {
+            this.mFallbackX = x;
+            this.mFallbackY = y;
         }
 
         @Override
@@ -445,30 +652,37 @@ public final class AgslLiquidGlassWidgetRenderer {
             int h = b.height();
             if (w <= 0 || h <= 0) return;
 
+            if (sWallpaperShader == null) {
+                ensureWallpaperShader(mHostView.getContext());
+                if (sWallpaperShader == null) return;
+            }
+
             int uiMode = mHostView.getResources().getConfiguration().uiMode
                     & Configuration.UI_MODE_NIGHT_MASK;
             boolean isDark = (uiMode == Configuration.UI_MODE_NIGHT_YES);
 
-            // Software Canvas (e.g. Launcher DragShadow during tap-and-hold):
-            // RuntimeShader does not render on software bitmaps, so draw clean frosted glass fallback
-            if (!canvas.isHardwareAccelerated() || mShader == null || sWallpaperShader == null) {
-                if (sWallpaperShader == null) {
-                    ensureWallpaperShader(mHostView.getContext());
+            mHostView.getLocationOnScreen(mLoc);
+            float posX = mLoc[0];
+            float posY = mLoc[1];
+            if (posX == 0f && posY == 0f && mFallbackX >= 0) {
+                posX = mFallbackX;
+                posY = mFallbackY;
+            }
+
+            // Software Canvas (DragShadow capture during tap-and-hold):
+            // Render the exact same AGSL Liquid Glass shader offscreen on GPU HardwareRenderer and blit it!
+            if (!canvas.isHardwareAccelerated() || mShader == null) {
+                Bitmap gpuSnapshot = renderAgslOffscreenGpu(w, h, posX, posY, mRadius, isDark);
+                if (gpuSnapshot != null) {
+                    canvas.drawBitmap(gpuSnapshot, 0f, 0f, null);
+                    gpuSnapshot.recycle();
                 }
-                if (!canvas.isHardwareAccelerated() || mShader == null || sWallpaperShader == null) {
-                    mBoundsF.set(0f, 0f, (float) w, (float) h);
-                    mSoftwareFallbackFill.setColor(isDark ? 0x66181D26 : 0x66F5F9FF);
-                    mSoftwareFallbackStroke.setColor(isDark ? 0x44FFFFFF : 0x88FFFFFF);
-                    canvas.drawRoundRect(mBoundsF, mRadius, mRadius, mSoftwareFallbackFill);
-                    canvas.drawRoundRect(mBoundsF, mRadius, mRadius, mSoftwareFallbackStroke);
-                    return;
-                }
+                return;
             }
 
             try {
-                mHostView.getLocationOnScreen(mLoc);
                 mShader.setInputShader("uWallpaper", sWallpaperShader);
-                mShader.setFloatUniform("uViewPos", (float) mLoc[0], (float) mLoc[1]);
+                mShader.setFloatUniform("uViewPos", posX, posY);
                 mShader.setFloatUniform("uViewSize", (float) w, (float) h);
                 mShader.setFloatUniform("uRadius", mRadius);
                 mShader.setFloatUniform("uBlurRadius", 28.0f);
