@@ -322,7 +322,7 @@ public final class AgslLiquidGlassWidgetRenderer {
             }
         } catch (Throwable ignored) {}
 
-        // Hook standard AppWidgetHostView ONLY for TARGET_WIDGET_PACKAGES
+        // Hook standard AppWidgetHostView ONLY for TARGET_WIDGET_PACKAGES (both updateAppWidget & onLayout)
         try {
             XposedBridge.hookAllMethods(AppWidgetHostView.class, "updateAppWidget", new XC_MethodHook() {
                 @Override
@@ -333,6 +333,9 @@ public final class AgslLiquidGlassWidgetRenderer {
                     host.post(() -> {
                         try { attachLiquidGlassToHost(host); } catch (Throwable ignored) {}
                     });
+                    host.postDelayed(() -> {
+                        try { attachLiquidGlassToHost(host); } catch (Throwable ignored) {}
+                    }, 180L);
                 }
             });
         } catch (Throwable t) {
@@ -581,7 +584,7 @@ public final class AgslLiquidGlassWidgetRenderer {
                 // NEVER touch widget icons (like Device Battery phone/earbuds icons or Health rings)!
                 if (v instanceof ImageView && rootW > 0 && rootH > 0) {
                     ImageView iv = (ImageView) v;
-                    if (vw >= rootW * 0.92f && vh >= rootH * 0.92f && iv.getId() != android.R.id.icon) {
+                    if (vw >= rootW * 0.88f && vh >= rootH * 0.88f && iv.getId() != android.R.id.icon) {
                         Drawable img = iv.getDrawable();
                         if (img != null) {
                             STRIPPED_BG_IMAGES.add(iv);
@@ -701,154 +704,15 @@ public final class AgslLiquidGlassWidgetRenderer {
      * 1) Clips the square rings view into a true circle via ViewOutlineProvider.setOval()
      * 2) Renders any Drawable to an ARGB_8888 Bitmap and keys out light neutral background pixels.
      */
-    private static void keyOutWhiteSquareBitmaps(View cardRoot) {
-        if (!(cardRoot instanceof ViewGroup)) return;
-        int rootW = cardRoot.getWidth();
-        int rootH = cardRoot.getHeight();
-        if (rootW <= 0 || rootH <= 0) return;
-
-        ArrayDeque<View> q = new ArrayDeque<>();
-        q.add(cardRoot);
-        int visited = 0;
-        while (!q.isEmpty() && visited < 48) {
-            View v = q.poll();
-            visited++;
-            if (v instanceof ImageView && !STRIPPED_BG_IMAGES.contains(v)) {
-                ImageView iv = (ImageView) v;
-                int vw = iv.getWidth();
-                int vh = iv.getHeight();
-                // Match square rings container (~100px..360px, aspect ratio ~1:1, < 75% of card width)
-                if (vw >= 96 && vh >= 96 && vw < rootW * 0.75f && Math.abs(vw - vh) <= 32) {
-                    // Do NOT clip with an oval outline (which cuts off the top shoe badge); rely on alpha-keying
-                    iv.setClipToOutline(false);
-
-                    Drawable d = iv.getDrawable();
-                    if (d != null) {
-                        Bitmap extracted = drawableToBitmap(d, vw, vh);
-                        if (extracted != null) {
-                            Bitmap keyed = makeNeutralLightBackgroundTransparent(extracted);
-                            if (keyed != null) {
-                                iv.setImageBitmap(keyed);
-                            }
-                            if (extracted != keyed) {
-                                extracted.recycle();
-                            }
-                        }
-                    }
-                }
-            }
-            if (v instanceof ViewGroup) {
-                ViewGroup vg = (ViewGroup) v;
-                for (int i = 0; i < vg.getChildCount(); i++) {
-                    q.add(vg.getChildAt(i));
-                }
-            }
-        }
-    }
-
-    private static Bitmap drawableToBitmap(Drawable d, int targetW, int targetH) {
-        try {
-            if (d instanceof BitmapDrawable) {
-                Bitmap b = ((BitmapDrawable) d).getBitmap();
-                if (b != null && !b.isRecycled()) return b;
-            }
-            int w = d.getIntrinsicWidth() > 0 ? d.getIntrinsicWidth() : targetW;
-            int h = d.getIntrinsicHeight() > 0 ? d.getIntrinsicHeight() : targetH;
-            if (w <= 0 || h <= 0 || w > 640 || h > 640) return null;
-            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-            Canvas c = new Canvas(bmp);
-            d.setBounds(0, 0, w, h);
-            d.draw(c);
-            return bmp;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static Bitmap makeNeutralLightBackgroundTransparent(Bitmap src) {
-        try {
-            int w = src.getWidth();
-            int h = src.getHeight();
-            if (w <= 0 || h <= 0 || w > 640 || h > 640) return null;
-
-            // Sample all 4 corners; only process if corners are opaque light neutral/pastel-gray
-            int[] samples = {
-                    src.getPixel(2, 2),
-                    src.getPixel(w - 3, 2),
-                    src.getPixel(2, h - 3),
-                    src.getPixel(w - 3, h - 3)
-            };
-            int validCorners = 0;
-            int sumR = 0, sumG = 0, sumB = 0;
-            for (int c : samples) {
-                if (Color.alpha(c) > 180) {
-                    validCorners++;
-                    sumR += Color.red(c);
-                    sumG += Color.green(c);
-                    sumB += Color.blue(c);
-                }
-            }
-            if (validCorners < 3) return null;
-
-            int bgR = sumR / validCorners;
-            int bgG = sumG / validCorners;
-            int bgB = sumB / validCorners;
-
-            // Verify all 4 corners share the same uniform square fill color (light or dark mode)
-            for (int c : samples) {
-                if (Color.alpha(c) > 180) {
-                    int diff = Math.abs(Color.red(c) - bgR) + Math.abs(Color.green(c) - bgG) + Math.abs(Color.blue(c) - bgB);
-                    if (diff > 30) return null;
-                }
-            }
-
-            int[] pixels = new int[w * h];
-            src.getPixels(pixels, 0, w, 0, 0, w, h);
-            boolean[] visited = new boolean[w * h];
-            int[] stack = new int[w * h];
-            int sp = 0;
-
-            // Seed flood-fill from all 4 outer corners + exact center hole of the concentric rings
-            int[] seeds = {0, w - 1, (h - 1) * w, h * w - 1, (h / 2) * w + (w / 2)};
-            for (int s : seeds) {
-                if (s >= 0 && s < pixels.length && !visited[s]) {
-                    visited[s] = true;
-                    stack[sp++] = s;
-                }
-            }
-
-            while (sp > 0) {
-                int idx = stack[--sp];
-                int c = pixels[idx];
-                int a = (c >>> 24) & 0xFF;
-                if (a == 0) continue;
-                int r = (c >> 16) & 0xFF;
-                int g = (c >> 8) & 0xFF;
-                int b = c & 0xFF;
-                int dist = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
-                if (dist <= 42) {
-                    pixels[idx] = 0x00000000;
-                    int x = idx % w;
-                    int y = idx / w;
-                    if (x > 0 && !visited[idx - 1]) { visited[idx - 1] = true; stack[sp++] = idx - 1; }
-                    if (x + 1 < w && !visited[idx + 1]) { visited[idx + 1] = true; stack[sp++] = idx + 1; }
-                    if (y > 0 && !visited[idx - w]) { visited[idx - w] = true; stack[sp++] = idx - w; }
-                    if (y + 1 < h && !visited[idx + w]) { visited[idx + w] = true; stack[sp++] = idx + w; }
-                }
-            }
-            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-            out.setPixels(pixels, 0, w, 0, 0, w, h);
-            return out;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
     /**
-     * Origin Player keys (Prev / Play / Next circular buttons):
-     * Replace opaque solid white circles with a subtle frosted translucent pill/circle
-     * (soft translucent tint + delicate hairline rim + light RenderEffect blur, NOT heavy liquid glass).
+     * Crash-free Health rings treatment:
+     * Never mutate/recycle RemoteViews Bitmaps on CPU (which causes OOM/recycled-bitmap crashes
+     * and eats the dark-mode green ring track). Instead, leave the rings Bitmap 100% untouched!
      */
+    private static void keyOutWhiteSquareBitmaps(View cardRoot) {
+        // Intentionally no-op: preserves all 3 concentric rings (blue, orange, green) with zero crashes
+    }
+
     private static void softenOriginPlayerKeys(View cardRoot) {
         if (!(cardRoot instanceof ViewGroup)) return;
         int rootH = cardRoot.getHeight();
