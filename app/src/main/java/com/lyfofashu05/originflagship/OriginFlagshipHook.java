@@ -903,34 +903,89 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
         }
 
         // 4. Disable Material You opaque color override & enable native BlurMaterial in Vivo widget SDK
-        String[] widgetMaterialHelperCandidates = {
-                "com.vivo.common.widget.BlurMaterial",
-                "com.vivo.common.widget.MaterialHelper",
-                "com.vivo.common.widget.BBKAnimWidgetBase",
-                "com.vivo.widget.utils.MaterialUtils",
-                "com.vivo.widget.utils.BlurUtils",
-                "com.vivo.timerwidget.utils.MaterialUtils",
-                "com.vivo.timerwidget.utils.BlurUtils",
-                "com.vivo.widgetweather.utils.MaterialUtils",
-                "com.vivo.widgetweather.utils.BlurUtils",
-                "com.vivo.healthwidget.utils.MaterialUtils",
-                "com.vivo.healthwidget.utils.BlurUtils"
-        };
-        for (String clsName : widgetMaterialHelperCandidates) {
-            Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
-            if (cls == null) continue;
-            hooks += hookBooleanMethod(cls, "checkMaterialYouOverlayEnable", false);
-            hooks += hookBooleanMethod(cls, "isLoadBlurMaterial", true);
-            hooks += hookBooleanMethod(cls, "isOpenBlurMaterial", true);
-            hooks += hookBooleanMethod(cls, "isSupportBlurMaterial", true);
-            try {
-                Field f = XposedHelpers.findFieldIfExists(cls, "mIsOpenBlurMaterial");
-                if (f != null && f.getType() == boolean.class && java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
-                    f.setAccessible(true);
-                    f.setBoolean(null, true);
-                    hooks++;
-                }
-            } catch (Throwable ignored) {}
+        Class<?> cls_android_app_ActivityManager = XposedHelpers.findClassIfExists("android.app.ActivityManager", cl);
+        if (cls_android_app_ActivityManager != null) {
+            hooks += hookBooleanMethod(cls_android_app_ActivityManager, "isLowRamDevice", false);
+        }
+        Class<?> cls_androidx_core_app_ActivityManagerCompat = XposedHelpers.findClassIfExists("androidx.core.app.ActivityManagerCompat", cl);
+        if (cls_androidx_core_app_ActivityManagerCompat != null) {
+            hooks += hookBooleanMethod(cls_androidx_core_app_ActivityManagerCompat, "isLowRamDevice", false);
+        }
+        Class<?> cls_androidx_room_RoomDatabase_JournalMode = XposedHelpers.findClassIfExists("androidx.room.RoomDatabase$JournalMode", cl);
+        if (cls_androidx_room_RoomDatabase_JournalMode != null) {
+            hooks += hookBooleanMethod(cls_androidx_room_RoomDatabase_JournalMode, "isLowRamDevice", false);
+        }
+        Class<?> cls_androidx_sqlite_db_SupportSQLiteCompat_Api19Impl = XposedHelpers.findClassIfExists("androidx.sqlite.db.SupportSQLiteCompat$Api19Impl", cl);
+        if (cls_androidx_sqlite_db_SupportSQLiteCompat_Api19Impl != null) {
+            hooks += hookBooleanMethod(cls_androidx_sqlite_db_SupportSQLiteCompat_Api19Impl, "isLowRamDevice", false);
+        }
+        Class<?> cls_com_google_android_material_checkbox_MaterialCheckBox = XposedHelpers.findClassIfExists("com.google.android.material.checkbox.MaterialCheckBox", cl);
+        if (cls_com_google_android_material_checkbox_MaterialCheckBox != null) {
+            hooks += hookBooleanMethod(cls_com_google_android_material_checkbox_MaterialCheckBox, "isUseMaterialThemeColors", false);
+        }
+        Class<?> cls_com_google_android_material_radiobutton_MaterialRadioButton = XposedHelpers.findClassIfExists("com.google.android.material.radiobutton.MaterialRadioButton", cl);
+        if (cls_com_google_android_material_radiobutton_MaterialRadioButton != null) {
+            hooks += hookBooleanMethod(cls_com_google_android_material_radiobutton_MaterialRadioButton, "isUseMaterialThemeColors", false);
+        }
+        Class<?> cls_com_google_android_material_switchmaterial_SwitchMaterial = XposedHelpers.findClassIfExists("com.google.android.material.switchmaterial.SwitchMaterial", cl);
+        if (cls_com_google_android_material_switchmaterial_SwitchMaterial != null) {
+            hooks += hookBooleanMethod(cls_com_google_android_material_switchmaterial_SwitchMaterial, "isUseMaterialThemeColors", false);
+        }
+        Class<?> cls_com_originui_core_blur_VBlurLinearLayout = XposedHelpers.findClassIfExists("com.originui.core.blur.VBlurLinearLayout", cl);
+        if (cls_com_originui_core_blur_VBlurLinearLayout != null) {
+            for (String fn : new String[]{"mNeedCustomMaterial"}) {
+                try {
+                    Field f = XposedHelpers.findFieldIfExists(cls_com_originui_core_blur_VBlurLinearLayout, fn);
+                    if (f != null && f.getType() == boolean.class && java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        f.setAccessible(true);
+                        f.setBoolean(null, true);
+                        hooks++;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        Class<?> cls_com_originui_core_blur_VBlurParams = XposedHelpers.findClassIfExists("com.originui.core.blur.VBlurParams", cl);
+        if (cls_com_originui_core_blur_VBlurParams != null) {
+            hooks += hookBooleanMethod(cls_com_originui_core_blur_VBlurParams, "isNeedCustomMaterial", true);
+            for (String fn : new String[]{"needCustomMaterial"}) {
+                try {
+                    Field f = XposedHelpers.findFieldIfExists(cls_com_originui_core_blur_VBlurParams, fn);
+                    if (f != null && f.getType() == boolean.class && java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        f.setAccessible(true);
+                        f.setBoolean(null, true);
+                        hooks++;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        Class<?> cls_com_originui_core_utils_VDeviceUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VDeviceUtils", cl);
+        if (cls_com_originui_core_utils_VDeviceUtils != null) {
+            hooks += hookBooleanMethod(cls_com_originui_core_utils_VDeviceUtils, "isLowRamDevice", false);
+        }
+        Class<?> cls_com_originui_widget_button_fab_AbsFabButtonHelper = XposedHelpers.findClassIfExists("com.originui.widget.button.fab.AbsFabButtonHelper", cl);
+        if (cls_com_originui_widget_button_fab_AbsFabButtonHelper != null) {
+            hooks += hookBooleanMethod(cls_com_originui_widget_button_fab_AbsFabButtonHelper, "isLoadBlurMaterial", true);
+        }
+        Class<?> cls_com_originui_widget_components_switches_VMoveBoolButton = XposedHelpers.findClassIfExists("com.originui.widget.components.switches.VMoveBoolButton", cl);
+        if (cls_com_originui_widget_components_switches_VMoveBoolButton != null) {
+            for (String fn : new String[]{"mIsOpenBlurMaterial"}) {
+                try {
+                    Field f = XposedHelpers.findFieldIfExists(cls_com_originui_widget_components_switches_VMoveBoolButton, fn);
+                    if (f != null && f.getType() == boolean.class && java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                        f.setAccessible(true);
+                        f.setBoolean(null, true);
+                        hooks++;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        Class<?> cls_com_vivo_sidedockplugin_settings_QuickAppConfiguration = XposedHelpers.findClassIfExists("com.vivo.sidedockplugin.settings.QuickAppConfiguration", cl);
+        if (cls_com_vivo_sidedockplugin_settings_QuickAppConfiguration != null) {
+            hooks += hookBooleanMethod(cls_com_vivo_sidedockplugin_settings_QuickAppConfiguration, "isMaterialYouOverlayEnable", false);
+        }
+        Class<?> cls_com_vivo_sidedockplugin_utils_SystemServiceUtils = XposedHelpers.findClassIfExists("com.vivo.sidedockplugin.utils.SystemServiceUtils", cl);
+        if (cls_com_vivo_sidedockplugin_utils_SystemServiceUtils != null) {
+            hooks += hookBooleanMethod(cls_com_vivo_sidedockplugin_utils_SystemServiceUtils, "checkMaterialYouOverlayEnable", false);
         }
 
         if (hooks > 0) {
