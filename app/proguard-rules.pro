@@ -23,3 +23,7 @@
 -keep class * implements de.robv.android.xposed.IXposedHookLoadPackage { *; }
 -keepclassmembers class com.lyfofashu05.originflagship.** { *; }
 -dontwarn de.robv.android.xposed.**
+-keep class com.lyfofashu05.originflagship.ModuleStatus { *; }
+-keep class com.lyfofashu05.originflagship.ModuleStatus { *; }
+-keep class com.lyfofashu05.originflagship.FlagshipPrefs { *; }
+-keep class com.lyfofashu05.originflagship.*Hook { *; }

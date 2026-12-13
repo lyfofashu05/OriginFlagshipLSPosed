@@ -1079,6 +1079,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
+        if (!FlagshipPrefs.isEnabled(FlagshipPrefs.LS_CLOCK_WIDGETS_GLASS, true)) return;
         final String pkg = lpparam.packageName;
         final boolean isTarget = "com.android.systemui".equals(pkg)
                 || "com.vivo.systemuiplugin".equals(pkg)
