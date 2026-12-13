@@ -798,6 +798,63 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
 
 
+    private static void applyNativeVBlurToWidget(Class<?> vBlur, AppWidgetHostView host) {
+        try {
+            if (host.getChildCount() == 0) return;
+            View root = host.getChildAt(0);
+            if (root == null) return;
+
+            // Find the actual card container (e.g. TimeWidgetBlurBgRootView or first card ViewGroup)
+            View target = root;
+            if (root instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) root;
+                if (vg.getBackground() == null && vg.getChildCount() == 1 && vg.getChildAt(0) instanceof ViewGroup) {
+                    target = vg.getChildAt(0);
+                }
+            }
+
+            // Clear opaque solid background on the outer card shell so Vivo's native material layer is visible
+            if (target.getBackground() != null) {
+                target.setBackground(null);
+            }
+
+            // Read Vivo's stock widget corner radius (default 70f px)
+            float radius = 70f;
+            try {
+                radius = android.provider.Settings.System.getFloat(
+                        host.getContext().getContentResolver(), "launcher_widget_radius", 70f);
+            } catch (Throwable ignored) {}
+
+            // Apply Vivo's native VBlurUtils material glass (TYPE_M2 = 2, MATERIAL_DAY_NIGHT_AUTO = 0)
+            boolean applied = false;
+            try {
+                Object res = XposedHelpers.callStaticMethod(vBlur, "setMaterial", target, 2, 0);
+                if (res instanceof Boolean && (Boolean) res) applied = true;
+            } catch (Throwable ignored) {}
+
+            if (!applied) {
+                try {
+                    XposedHelpers.callStaticMethod(vBlur, "setMaterial", target, 1, 0);
+                } catch (Throwable ignored) {}
+            }
+
+            try {
+                XposedHelpers.callStaticMethod(vBlur, "setMaterialG2Style", target, true);
+            } catch (Throwable ignored) {}
+            try {
+                XposedHelpers.callStaticMethod(vBlur, "setMaterialCornerRadius", target, radius);
+            } catch (Throwable ignored) {}
+            try {
+                XposedHelpers.callStaticMethod(vBlur, "setMaterialForceUpdateBg", target, true);
+            } catch (Throwable ignored) {}
+
+            target.setClipToOutline(true);
+            target.invalidate();
+        } catch (Throwable t) {
+            XposedBridge.log("OriginFlagshipHook -> applyNativeVBlurToWidget err: " + t);
+        }
+    }
+
     private static void hookStockVivoWidgetBlurGates(String pkgName, ClassLoader cl) {
         int hooks = 0;
 
@@ -1044,6 +1101,28 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                                 });
                             }
                         }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+        }
+
+        // 7. Invoke Vivo's native VBlurUtils.setMaterial on every inflated AppWidgetHostView child in Launcher
+        if (("com.android.launcher3".equals(pkgName) || "com.bbk.launcher2".equals(pkgName)) && vBlur != null) {
+            final Class<?> finalVBlur = vBlur;
+            try {
+                XposedBridge.hookAllMethods(AppWidgetHostView.class, "updateAppWidget", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!(param.thisObject instanceof AppWidgetHostView)) return;
+                        final AppWidgetHostView host = (AppWidgetHostView) param.thisObject;
+                        AppWidgetProviderInfo info = host.getAppWidgetInfo();
+                        if (info != null && info.provider != null) {
+                            String provPkg = info.provider.getPackageName();
+                            // Skip DevicePower since it already applies native material blur cleanly
+                            if ("com.vivo.devicepower".equals(provPkg)) return;
+                        }
+                        host.post(() -> applyNativeVBlurToWidget(finalVBlur, host));
                     }
                 });
                 hooks++;
