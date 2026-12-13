@@ -27,7 +27,10 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.NinePatchDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.hardware.HardwareBuffer;
 import android.media.Image;
@@ -39,6 +42,7 @@ import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
+import android.widget.ImageView;
 
 import java.util.ArrayDeque;
 import java.util.Collections;
@@ -49,18 +53,11 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
-/**
- * Android 16 (API 36) Dedicated Liquid Glass Widget Renderer:
- * - G2 continuous-curvature Squircle SDF
- * - Multi-ring 17-tap Gaussian-weighted Kawase frosted blur
- * - Analytic meniscus lens refraction + RGB chromatic dispersion
- * - Dual-edge Fresnel specular rim + secondary caustic bounce
- * - Live 120Hz ViewTreeObserver.OnPreDrawListener coordinate sync on workspace AND during tap-and-hold drag
- * - HardwareRenderer offscreen GPU pass when Launcher captures software DragShadow bitmaps
- */
 public final class AgslLiquidGlassWidgetRenderer {
 
     private static final Set<View> MANAGED_CARDS =
+            Collections.newSetFromMap(new WeakHashMap<>());
+    private static final Set<ImageView> STRIPPED_BG_IMAGES =
             Collections.newSetFromMap(new WeakHashMap<>());
     private static volatile boolean sInstalled = false;
     private static volatile Bitmap sCachedWallpaper = null;
@@ -69,7 +66,6 @@ public final class AgslLiquidGlassWidgetRenderer {
     private static volatile int sScreenH = 2400;
     private static volatile long sLastWallpaperAttemptMs = 0L;
 
-    // Tracks the last touched/dragged widget screen position & radius so floating DragView inherits live AGSL glass
     private static volatile int sLastDragSourceX = 0;
     private static volatile int sLastDragSourceY = 0;
     private static volatile float sLastDragRadius = 64f;
@@ -168,6 +164,7 @@ public final class AgslLiquidGlassWidgetRenderer {
         sInstalled = true;
 
         try {
+            // Guard managed card containers against background resets on widget click / state update
             XposedHelpers.findAndHookMethod(View.class, "setBackgroundResource", int.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -187,37 +184,53 @@ public final class AgslLiquidGlassWidgetRenderer {
                     }
                 }
             });
+            // Guard full-bleed background ImageViews (e.g. Notes / Recorder) against re-setting opaque card bitmaps
+            XposedHelpers.findAndHookMethod(ImageView.class, "setImageDrawable", Drawable.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.thisObject instanceof ImageView && STRIPPED_BG_IMAGES.contains(param.thisObject)) {
+                        if (param.args != null && param.args.length > 0 && param.args[0] != null) {
+                            param.setResult(null);
+                        }
+                    }
+                }
+            });
+            XposedHelpers.findAndHookMethod(ImageView.class, "setImageResource", int.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.thisObject instanceof ImageView && STRIPPED_BG_IMAGES.contains(param.thisObject)) {
+                        param.setResult(null);
+                    }
+                }
+            });
         } catch (Throwable ignored) {}
 
-        // Capture source widget screen coordinates right when long-press / drag begins
+        // Capture source widget coordinates right when long-press begins
         try {
             XposedBridge.hookAllMethods(View.class, "performLongClick", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (!(param.thisObject instanceof View)) return;
                     View v = (View) param.thisObject;
-                    AppWidgetHostView host = findParentHostView(v);
-                    if (host != null) {
-                        View card = findFullCardView(host);
-                        if (card != null && MANAGED_CARDS.contains(card)) {
-                            int[] loc = new int[2];
-                            card.getLocationOnScreen(loc);
-                            sLastDragSourceX = loc[0];
-                            sLastDragSourceY = loc[1];
-                            sLastDragWasManaged = true;
-                            Drawable bg = card.getBackground();
-                            if (bg instanceof LiquidGlassDrawable) {
-                                sLastDragRadius = ((LiquidGlassDrawable) bg).mRadius;
-                            }
-                        } else {
-                            sLastDragWasManaged = false;
+                    View card = findAncestorManagedCard(v);
+                    if (card != null) {
+                        int[] loc = new int[2];
+                        card.getLocationOnScreen(loc);
+                        sLastDragSourceX = loc[0];
+                        sLastDragSourceY = loc[1];
+                        sLastDragWasManaged = true;
+                        Drawable bg = card.getBackground();
+                        if (bg instanceof LiquidGlassDrawable) {
+                            sLastDragRadius = ((LiquidGlassDrawable) bg).mRadius;
                         }
+                    } else {
+                        sLastDragWasManaged = false;
                     }
                 }
             });
         } catch (Throwable ignored) {}
 
-        // Attach live AGSL LiquidGlassDrawable to Launcher's floating DragView inside DragLayer!
+        // Attach live AGSL LiquidGlassDrawable to Launcher's floating DragView inside DragLayer
         try {
             Class<?> dragViewCls = XposedHelpers.findClassIfExists("com.android.launcher3.dragndrop.DragView", cl);
             if (dragViewCls != null) {
@@ -232,7 +245,6 @@ public final class AgslLiquidGlassWidgetRenderer {
             }
         } catch (Throwable ignored) {}
 
-        // Also catch any DragLayer child view added during widget drag (Vivo BBKLauncher2 DragView variants)
         try {
             Class<?> dragLayerCls = XposedHelpers.findClassIfExists("com.android.launcher3.dragndrop.DragLayer", cl);
             if (dragLayerCls != null) {
@@ -243,8 +255,7 @@ public final class AgslLiquidGlassWidgetRenderer {
                         if (param.thisObject == null || !dragLayerCls.isInstance(param.thisObject)) return;
                         if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof View)) return;
                         final View child = (View) param.args[0];
-                        String clsName = child.getClass().getName();
-                        if (clsName.contains("DragView")) {
+                        if (child.getClass().getName().contains("DragView")) {
                             child.post(() -> attachLiquidGlassToFloatingDragView(child));
                         }
                     }
@@ -252,30 +263,70 @@ public final class AgslLiquidGlassWidgetRenderer {
             }
         } catch (Throwable ignored) {}
 
+        // Hook standard AppWidgetHostView (Clock, Weather, Recorder, Notes, Health, etc.)
         try {
             XposedBridge.hookAllMethods(AppWidgetHostView.class, "updateAppWidget", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (!(param.thisObject instanceof AppWidgetHostView)) return;
                     final AppWidgetHostView host = (AppWidgetHostView) param.thisObject;
+                    // Apply immediately (prevents solid 1-frame flash on Recorder tap) AND after layout pass
+                    try { attachLiquidGlassToHost(host); } catch (Throwable ignored) {}
                     host.post(() -> {
-                        try {
-                            attachLiquidGlass(host);
-                        } catch (Throwable ignored) {}
+                        try { attachLiquidGlassToHost(host); } catch (Throwable ignored) {}
                     });
                 }
             });
-            XposedBridge.log("OriginFlagshipHook -> A16 AgslLiquidGlassWidgetRenderer installed (live drag AGSL enabled)");
         } catch (Throwable t) {
-            XposedBridge.log("OriginFlagshipHook -> AgslLiquidGlassWidgetRenderer hook err: " + t);
+            XposedBridge.log("OriginFlagshipHook -> AppWidgetHostView hook err: " + t);
         }
+
+        // Hook Vivo QuickCards / Atomic Cards (Origin Player, Atomic Battery/Weather cards) inside Launcher
+        String[] quickCardHosts = {
+                "com.vivo.card.engine.sdk.widget.CardHostView",
+                "com.vivo.card.engine.sdk.widget.VivoCardHostView",
+                "com.android.launcher3.widget.LauncherQuickCardHostView",
+                "com.android.launcher3.uioverrides.QuickCardHostView"
+        };
+        for (String qcName : quickCardHosts) {
+            Class<?> qcCls = XposedHelpers.findClassIfExists(qcName, cl);
+            if (qcCls == null) continue;
+            try {
+                XposedBridge.hookAllMethods(qcCls, "onAttachedToWindow", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof View) {
+                            final View v = (View) param.thisObject;
+                            v.post(() -> attachLiquidGlassToGenericContainer(v, true));
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // Catch any Vivo QuickCard container added into CellLayout / Workspace (e.g. Origin Player)
+        try {
+            XposedBridge.hookAllMethods(ViewGroup.class, "addView", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof View)) return;
+                    final View child = (View) param.args[0];
+                    String cn = child.getClass().getName();
+                    if (cn.contains("CardHostView") || cn.contains("QuickCard") || cn.contains("AtomicWidget")) {
+                        child.post(() -> attachLiquidGlassToGenericContainer(child, true));
+                    }
+                }
+            });
+        } catch (Throwable ignored) {}
+
+        XposedBridge.log("OriginFlagshipHook -> A16 Universal AGSL Liquid Glass Renderer installed");
     }
 
-    private static AppWidgetHostView findParentHostView(View v) {
+    private static View findAncestorManagedCard(View v) {
         View cur = v;
         int depth = 0;
-        while (cur != null && depth < 12) {
-            if (cur instanceof AppWidgetHostView) return (AppWidgetHostView) cur;
+        while (cur != null && depth < 14) {
+            if (MANAGED_CARDS.contains(cur)) return cur;
             ViewParent p = cur.getParent();
             cur = (p instanceof View) ? (View) p : null;
             depth++;
@@ -289,7 +340,6 @@ public final class AgslLiquidGlassWidgetRenderer {
             ensureWallpaperShader(dragView.getContext());
             if (sWallpaperShader == null) return;
 
-            // DragView in Launcher3 renders a hardware-accelerated Bitmap of the widget on top of its background
             final float radius = sLastDragRadius;
             final LiquidGlassDrawable glassDrawable = new LiquidGlassDrawable(dragView, radius);
             glassDrawable.setFallbackPos(sLastDragSourceX, sLastDragSourceY);
@@ -308,16 +358,13 @@ public final class AgslLiquidGlassWidgetRenderer {
             });
             dragView.setClipToOutline(true);
 
-            // Live 120Hz coordinate update as user drags widget across screen
             dragView.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
                 private float lastTx = Float.NaN;
                 private float lastTy = Float.NaN;
-                private final int[] loc = new int[2];
 
                 @Override
                 public boolean onPreDraw() {
                     if (!dragView.isAttachedToWindow()) return true;
-                    dragView.getLocationOnScreen(loc);
                     float tx = dragView.getTranslationX();
                     float ty = dragView.getTranslationY();
                     if (tx != lastTx || ty != lastTy) {
@@ -332,14 +379,10 @@ public final class AgslLiquidGlassWidgetRenderer {
         } catch (Throwable ignored) {}
     }
 
-    private static boolean isWorkspaceWidget(AppWidgetHostView host) {
+    private static boolean isWorkspaceWidgetView(View widgetHost) {
         try {
-            if (!host.isAttachedToWindow()) return false;
-            if (host.getAppWidgetId() <= 0) return false;
-            AppWidgetProviderInfo info = host.getAppWidgetInfo();
-            if (info == null || info.provider == null) return false;
-
-            ViewParent p = host.getParent();
+            if (!widgetHost.isAttachedToWindow()) return false;
+            ViewParent p = widgetHost.getParent();
             int depth = 0;
             while (p != null && depth < 8) {
                 String cls = p.getClass().getName();
@@ -352,7 +395,7 @@ public final class AgslLiquidGlassWidgetRenderer {
                 p = p.getParent();
                 depth++;
             }
-            return host.getWidth() > 0 && host.getHeight() > 0;
+            return widgetHost.getWidth() > 0 && widgetHost.getHeight() > 0;
         } catch (Throwable ignored) {
             return false;
         }
@@ -423,7 +466,7 @@ public final class AgslLiquidGlassWidgetRenderer {
         }
     }
 
-    private static View findFullCardView(AppWidgetHostView host) {
+    private static View findFullCardView(ViewGroup host) {
         if (host.getChildCount() == 0) return null;
         View root = host.getChildAt(0);
         if (root == null) return null;
@@ -436,14 +479,14 @@ public final class AgslLiquidGlassWidgetRenderer {
         int visited = 0;
         View bestFallback = root;
 
-        while (!q.isEmpty() && visited < 24) {
+        while (!q.isEmpty() && visited < 28) {
             View v = q.poll();
             visited++;
             Drawable bg = v.getBackground();
             int vw = v.getWidth();
             int vh = v.getHeight();
             boolean fullBounds = (hostW <= 0 || hostH <= 0) || (vw >= hostW * 0.80f && vh >= hostH * 0.80f);
-            if (bg != null && fullBounds) {
+            if (bg != null && fullBounds && !(v instanceof ImageView)) {
                 return v;
             }
             if (fullBounds && v instanceof ViewGroup) {
@@ -459,52 +502,103 @@ public final class AgslLiquidGlassWidgetRenderer {
         return bestFallback;
     }
 
-    private static void stripInnerOpaqueCardSurfaces(View cardRoot) {
+    private static void stripOpaqueWidgetShells(View cardRoot) {
         if (!(cardRoot instanceof ViewGroup)) return;
         int rootW = cardRoot.getWidth();
         int rootH = cardRoot.getHeight();
-        ViewGroup vg = (ViewGroup) cardRoot;
-        for (int i = 0; i < vg.getChildCount(); i++) {
-            View child = vg.getChildAt(i);
-            Drawable bg = child.getBackground();
-            if (bg != null && isOpaqueCardSurface(bg)) {
-                if (rootW <= 0 || child.getWidth() >= rootW * 0.75f || child.getHeight() >= rootH * 0.75f) {
-                    child.setBackground(null);
+
+        ArrayDeque<View> q = new ArrayDeque<>();
+        q.add(cardRoot);
+        int visited = 0;
+
+        while (!q.isEmpty() && visited < 36) {
+            View v = q.poll();
+            visited++;
+
+            if (v != cardRoot) {
+                int vw = v.getWidth();
+                int vh = v.getHeight();
+                boolean isLargePanel = (rootW <= 0 || rootH <= 0)
+                        || (vw >= rootW * 0.72f && vh >= rootH * 0.50f);
+                // Also detect full-width horizontal dark bars (like Recorder's black waveform strip)
+                boolean isFullWidthDarkStrip = (rootW > 0 && vw >= rootW * 0.85f && vh >= rootH * 0.18f && isVeryDarkBackground(v.getBackground()));
+
+                Drawable bg = v.getBackground();
+                if (bg != null && (isLargePanel || isFullWidthDarkStrip) && isOpaqueCardSurface(bg)) {
+                    v.setBackground(null);
+                }
+
+                // Strip full-bleed background ImageViews used by Notes / Recorder as card canvases
+                if (v instanceof ImageView && isLargePanel) {
+                    ImageView iv = (ImageView) v;
+                    Drawable img = iv.getDrawable();
+                    if (img != null && iv.getId() != android.R.id.icon) {
+                        STRIPPED_BG_IMAGES.add(iv);
+                        iv.setImageDrawable(null);
+                    }
+                }
+            }
+
+            if (v instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) v;
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    q.add(vg.getChildAt(i));
                 }
             }
         }
     }
 
-    private static boolean isOpaqueCardSurface(Drawable d) {
+    private static boolean isVeryDarkBackground(Drawable d) {
         if (d instanceof ColorDrawable) {
-            return Color.alpha(((ColorDrawable) d).getColor()) > 200;
+            int c = ((ColorDrawable) d).getColor();
+            return Color.alpha(c) > 180 && Color.red(c) < 45 && Color.green(c) < 45 && Color.blue(c) < 45;
         }
-        return d instanceof GradientDrawable || d instanceof StateListDrawable || d instanceof LayerDrawable;
+        return false;
     }
 
-    private static void attachLiquidGlass(AppWidgetHostView host) {
+    private static boolean isOpaqueCardSurface(Drawable d) {
+        if (d instanceof ColorDrawable) {
+            return Color.alpha(((ColorDrawable) d).getColor()) > 160;
+        }
+        return d instanceof GradientDrawable
+                || d instanceof StateListDrawable
+                || d instanceof LayerDrawable
+                || d instanceof NinePatchDrawable
+                || d instanceof RippleDrawable
+                || d instanceof InsetDrawable
+                || d instanceof BitmapDrawable;
+    }
+
+    private static void attachLiquidGlassToHost(AppWidgetHostView host) {
+        if (host == null || host.getChildCount() == 0) return;
+        if (host.getAppWidgetId() <= 0) return;
+        AppWidgetProviderInfo info = host.getAppWidgetInfo();
+        if (info == null || info.provider == null) return;
+        if ("com.vivo.devicepower".equals(info.provider.getPackageName())) return;
+        attachLiquidGlassToGenericContainer(host, false);
+    }
+
+    private static void attachLiquidGlassToGenericContainer(ViewGroup host, boolean isQuickCard) {
         try {
             if (host == null || host.getChildCount() == 0) return;
-            if (!isWorkspaceWidget(host)) return;
-
-            AppWidgetProviderInfo info = host.getAppWidgetInfo();
-            if (info != null && info.provider != null
-                    && "com.vivo.devicepower".equals(info.provider.getPackageName())) {
-                return;
-            }
+            if (!isWorkspaceWidgetView(host)) return;
 
             ensureWallpaperShader(host.getContext());
 
             View card = findFullCardView(host);
             if (card == null) return;
 
+            // Origin Player / 4x1 pill cards use capsule radius when height < 180px
             float radius = 64f;
             try {
                 radius = Settings.System.getFloat(
                         host.getContext().getContentResolver(), "launcher_widget_radius", 64f);
             } catch (Throwable ignored) {}
+            if (isQuickCard && card.getHeight() > 0 && card.getHeight() <= 190) {
+                radius = card.getHeight() * 0.5f;
+            }
 
-            stripInnerOpaqueCardSurfaces(card);
+            stripOpaqueWidgetShells(card);
 
             Drawable existing = card.getBackground();
             if (!(existing instanceof LiquidGlassDrawable)) {
@@ -540,7 +634,7 @@ public final class AgslLiquidGlassWidgetRenderer {
                     int w = view.getWidth();
                     int h = view.getHeight();
                     if (w > 0 && h > 0) {
-                        outline.setRoundRect(0, 0, w, h, finalRadius);
+                        outline.setRoundRect(0, 0, w, h, Math.min(finalRadius, Math.min(w, h) * 0.5f));
                     }
                 }
             });
@@ -551,12 +645,6 @@ public final class AgslLiquidGlassWidgetRenderer {
         }
     }
 
-    /**
-     * Offscreen GPU HardwareRenderer pass:
-     * When Launcher captures a software Bitmap snapshot during tap-and-hold (DragShadow),
-     * RuntimeShader won't draw on a CPU Canvas—so we render the exact AGSL shader on an
-     * offscreen GPU RenderNode + ImageReader(GPU_COLOR_OUTPUT) and blit it into the software Canvas!
-     */
     private static Bitmap renderAgslOffscreenGpu(int w, int h, float posX, float posY, float radius, boolean isDark) {
         if (sWallpaperShader == null || w <= 0 || h <= 0) return null;
         ImageReader reader = null;
@@ -669,8 +757,6 @@ public final class AgslLiquidGlassWidgetRenderer {
                 posY = mFallbackY;
             }
 
-            // Software Canvas (DragShadow capture during tap-and-hold):
-            // Render the exact same AGSL Liquid Glass shader offscreen on GPU HardwareRenderer and blit it!
             if (!canvas.isHardwareAccelerated() || mShader == null) {
                 Bitmap gpuSnapshot = renderAgslOffscreenGpu(w, h, posX, posY, mRadius, isDark);
                 if (gpuSnapshot != null) {
