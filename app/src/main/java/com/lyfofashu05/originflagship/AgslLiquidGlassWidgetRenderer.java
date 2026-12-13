@@ -81,6 +81,8 @@ public final class AgslLiquidGlassWidgetRenderer {
             Collections.newSetFromMap(new WeakHashMap<>());
     private static final Set<ImageView> STRIPPED_BG_IMAGES =
             Collections.newSetFromMap(new WeakHashMap<>());
+    private static final java.util.Map<Bitmap, Bitmap> KEYED_RING_CACHE =
+            Collections.synchronizedMap(new WeakHashMap<>());
 
     private static volatile boolean sInstalled = false;
     private static volatile ClassLoader sLauncherCl = null;
@@ -650,9 +652,12 @@ public final class AgslLiquidGlassWidgetRenderer {
 
     private static void clearStockVivoBlurIfPresent(View rootCard) {
         ArrayDeque<View> q = new ArrayDeque<>();
+        if (rootCard.getParent() instanceof View) {
+            q.add((View) rootCard.getParent());
+        }
         q.add(rootCard);
         int visited = 0;
-        while (!q.isEmpty() && visited < 32) {
+        while (!q.isEmpty() && visited < 40) {
             View target = q.poll();
             visited++;
             try {
@@ -710,7 +715,129 @@ public final class AgslLiquidGlassWidgetRenderer {
      * and eats the dark-mode green ring track). Instead, leave the rings Bitmap 100% untouched!
      */
     private static void keyOutWhiteSquareBitmaps(View cardRoot) {
-        // Intentionally no-op: preserves all 3 concentric rings (blue, orange, green) with zero crashes
+        if (!(cardRoot instanceof ViewGroup)) return;
+        int rootW = cardRoot.getWidth();
+        int rootH = cardRoot.getHeight();
+        if (rootW <= 0 || rootH <= 0) return;
+
+        ArrayDeque<View> q = new ArrayDeque<>();
+        q.add(cardRoot);
+        int visited = 0;
+        while (!q.isEmpty() && visited < 48) {
+            View v = q.poll();
+            visited++;
+            if (v instanceof ImageView && !STRIPPED_BG_IMAGES.contains(v)) {
+                ImageView iv = (ImageView) v;
+                int vw = iv.getWidth();
+                int vh = iv.getHeight();
+                // Target the square rings graphic (~96..380px, aspect ratio ~1:1, < 75% of card width)
+                if (vw >= 96 && vh >= 96 && vw < rootW * 0.75f && Math.abs(vw - vh) <= 32) {
+                    iv.setClipToOutline(false);
+                    Drawable d = iv.getDrawable();
+                    if (d instanceof BitmapDrawable) {
+                        Bitmap srcBmp = ((BitmapDrawable) d).getBitmap();
+                        if (srcBmp != null && !srcBmp.isRecycled()) {
+                            Bitmap cached = KEYED_RING_CACHE.get(srcBmp);
+                            if (cached != null && !cached.isRecycled()) {
+                                iv.setImageBitmap(cached);
+                            } else {
+                                Bitmap keyed = makeNeutralSquareTransparent(srcBmp);
+                                if (keyed != null) {
+                                    KEYED_RING_CACHE.put(srcBmp, keyed);
+                                    iv.setImageBitmap(keyed);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (v instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) v;
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    q.add(vg.getChildAt(i));
+                }
+            }
+        }
+    }
+
+    /**
+     * Flood-fills ONLY neutral low-chroma grey/white square corners (#EFF0F7 light or #1F2735 dark)
+     * and the center hole, while strictly protecting chromatic green/orange/blue ring tracks!
+     * Never recycles srcBmp so RemoteViews never crashes.
+     */
+    private static Bitmap makeNeutralSquareTransparent(Bitmap src) {
+        try {
+            int w = src.getWidth();
+            int h = src.getHeight();
+            if (w <= 16 || h <= 16 || w > 640 || h > 640) return null;
+
+            int[] samples = {
+                    src.getPixel(2, 2),
+                    src.getPixel(w - 3, 2),
+                    src.getPixel(2, h - 3),
+                    src.getPixel(w - 3, h - 3)
+            };
+            int valid = 0;
+            int sumR = 0, sumG = 0, sumB = 0;
+            for (int c : samples) {
+                if (Color.alpha(c) > 200) {
+                    int r = Color.red(c), g = Color.green(c), b = Color.blue(c);
+                    int chroma = Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b));
+                    // Corner square fill is always low-chroma neutral white/grey/slate (chroma <= 26)
+                    if (chroma <= 26) {
+                        valid++;
+                        sumR += r; sumG += g; sumB += b;
+                    }
+                }
+            }
+            if (valid < 3) return null;
+
+            int bgR = sumR / valid;
+            int bgG = sumG / valid;
+            int bgB = sumB / valid;
+
+            int[] pixels = new int[w * h];
+            src.getPixels(pixels, 0, w, 0, 0, w, h);
+            boolean[] seen = new boolean[w * h];
+            int[] stack = new int[w * h];
+            int sp = 0;
+
+            int[] seeds = {0, w - 1, (h - 1) * w, h * w - 1, (h / 2) * w + (w / 2)};
+            for (int s : seeds) {
+                if (s >= 0 && s < pixels.length && !seen[s]) {
+                    seen[s] = true;
+                    stack[sp++] = s;
+                }
+            }
+
+            while (sp > 0) {
+                int idx = stack[--sp];
+                int c = pixels[idx];
+                int a = (c >>> 24) & 0xFF;
+                if (a == 0) continue;
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                int chroma = Math.max(r, Math.max(g, b)) - Math.min(r, Math.min(g, b));
+                int dist = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+                // Strict chroma <= 22 & dist <= 28 ensures green (#203B34, chroma=27) & orange/blue rings are NEVER eaten
+                if (dist <= 28 && chroma <= 22) {
+                    pixels[idx] = 0x00000000;
+                    int x = idx % w;
+                    int y = idx / w;
+                    if (x > 0 && !seen[idx - 1]) { seen[idx - 1] = true; stack[sp++] = idx - 1; }
+                    if (x + 1 < w && !seen[idx + 1]) { seen[idx + 1] = true; stack[sp++] = idx + 1; }
+                    if (y > 0 && !seen[idx - w]) { seen[idx - w] = true; stack[sp++] = idx - w; }
+                    if (y + 1 < h && !seen[idx + w]) { seen[idx + w] = true; stack[sp++] = idx + 1; }
+                }
+            }
+
+            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            out.setPixels(pixels, 0, w, 0, 0, w, h);
+            return out;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static void softenOriginPlayerKeys(View cardRoot) {
@@ -771,8 +898,19 @@ public final class AgslLiquidGlassWidgetRenderer {
                 radius = card.getHeight() * 0.5f;
             }
 
+            clearStockVivoBlurIfPresent(host);
             clearStockVivoBlurIfPresent(card);
             stripAllInnerOpaquePanels(card);
+            // If card is nested inside host's child(0), ensure host & intermediate wrapper don't hold Vivo stock blur/bg
+            if (host.getChildCount() > 0) {
+                View hChild = host.getChildAt(0);
+                if (hChild != null && hChild != card) {
+                    MANAGED_CARDS.add(hChild);
+                    if (hChild.getBackground() != null && !(hChild.getBackground() instanceof LiquidGlassDrawable)) {
+                        hChild.setBackground(null);
+                    }
+                }
+            }
             if (pkgName != null && pkgName.contains("health")) {
                 keyOutWhiteSquareBitmaps(card);
             }
