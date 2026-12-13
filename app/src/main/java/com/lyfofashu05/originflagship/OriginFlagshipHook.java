@@ -594,8 +594,18 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
-        if (lpparam != null && ("com.android.launcher3".equals(lpparam.packageName) || "com.bbk.launcher2".equals(lpparam.packageName))) {
-            hookStockVivoWidgetBlurGates(lpparam.classLoader);
+        if (lpparam != null && (lpparam.packageName != null) && (
+                "com.android.launcher3".equals(lpparam.packageName)
+                || "com.bbk.launcher2".equals(lpparam.packageName)
+                || "com.me.originclock".equals(lpparam.packageName)
+                || (lpparam.packageName.startsWith("com.vivo.") && (
+                        lpparam.packageName.contains("widget")
+                        || lpparam.packageName.contains("card")
+                        || lpparam.packageName.contains("hiboard")
+                        || lpparam.packageName.contains("musicmix")
+                ))
+        )) {
+            hookStockVivoWidgetBlurGates(lpparam.packageName, lpparam.classLoader);
         }
         if (lpparam != null && lpparam.packageName != null) {
             if ("com.vivo.musicwidgetmix".equals(lpparam.packageName)) {
@@ -792,10 +802,85 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
 
 
-    private static void hookStockVivoWidgetBlurGates(ClassLoader cl) {
+    private static void hookStockVivoWidgetBlurGates(String pkgName, ClassLoader cl) {
         int hooks = 0;
 
-        // 1. Hook R8-obfuscated boolean support methods & cached static boolean fields on VBlurUtils
+        // 1. Hook FtFeature.isFeatureSupport for Vivo's exact stock widget material & blur features
+        Class<?> ftCls = XposedHelpers.findClassIfExists("android.util.FtFeature", cl);
+        if (ftCls != null) {
+            try {
+                XposedBridge.hookAllMethods(ftCls, "isFeatureSupport", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length >= 1 && param.args[0] instanceof String) {
+                            String feat = (String) param.args[0];
+                            if ("vivo.support.material.widget".equals(feat)
+                                    || "vivo.support.motionblur.widget".equals(feat)
+                                    || "vivo.software.realtimeblur".equals(feat)
+                                    || "vivo.software.motionblur".equals(feat)
+                                    || "vivo.software.windowdeformblur".equals(feat)
+                                    || "vivo.software.g2support".equals(feat)
+                                    || "vivo.systemblur.server".equals(feat)
+                                    || "vivo.support.widget".equals(feat)
+                                    || "vivo.widget.material.launcher.alpha".equals(feat)) {
+                                param.setResult(true);
+                            }
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+        }
+
+        // 2. Spoof ro.vivo.product.platform=SM8650 & persist.vivo.support.widget=1 in Launcher & widget processes
+        Class<?> spCls = XposedHelpers.findClassIfExists("android.os.SystemProperties", cl);
+        if (spCls != null) {
+            try {
+                XposedBridge.hookAllMethods(spCls, "get", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length >= 1 && param.args[0] instanceof String) {
+                            String key = (String) param.args[0];
+                            if ("ro.vivo.product.platform".equals(key)) {
+                                param.setResult("SM8650");
+                            } else if ("ro.vivo.product.series".equals(key)) {
+                                param.setResult("X");
+                            } else if ("persist.vivo.support.widget".equals(key)
+                                    || "persist.anim.support.frame_blur".equals(key)
+                                    || "persist.island.support.dyblur".equals(key)) {
+                                param.setResult("1");
+                            } else if ("persist.vivo.recents.blur.no".equals(key)
+                                    || "ro.vivo.oem.lowram4".equals(key)) {
+                                param.setResult("false");
+                            }
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+
+            try {
+                XposedBridge.hookAllMethods(spCls, "getBoolean", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length >= 1 && param.args[0] instanceof String) {
+                            String key = (String) param.args[0];
+                            if ("persist.vivo.support.widget".equals(key)
+                                    || "persist.anim.support.frame_blur".equals(key)
+                                    || "persist.island.support.dyblur".equals(key)) {
+                                param.setResult(true);
+                            } else if ("persist.vivo.recents.blur.no".equals(key)
+                                    || "ro.vivo.oem.lowram4".equals(key)) {
+                                param.setResult(false);
+                            }
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+        }
+
+        // 3. Enable R8-obfuscated boolean support methods & cached static booleans on VBlurUtils
         Class<?> vBlur = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
         if (vBlur != null) {
             String[] r8BoolMethods = {
@@ -808,7 +893,6 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                 hooks += hookBooleanMethod(vBlur, mName, true);
             }
 
-            // Force cached static support booleans on VBlurUtils to true
             String[] boolFields = {"a", "b", "gdb", "gdg", "gdh", "gdi", "gdj", "gdz"};
             for (String fName : boolFields) {
                 try {
@@ -822,58 +906,8 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             }
         }
 
-        // 2. Enable G2 material style & force-update background in RemoteViewsUtils
-        Class<?> rvUtils = XposedHelpers.findClassIfExists("com.vivo.card.engine.sdk.widget.property.RemoteViewsUtils", cl);
-        if (rvUtils != null) {
-            try {
-                XposedBridge.hookAllMethods(rvUtils, "enableMaterialG2Style", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.args != null && param.args.length >= 2 && param.args[1] instanceof Boolean) {
-                            param.args[1] = true;
-                        }
-                    }
-                });
-                hooks++;
-            } catch (Throwable ignored) {}
-
-            try {
-                XposedBridge.hookAllMethods(rvUtils, "setMaterialForceUpdateBg", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.args != null && param.args.length >= 2 && param.args[1] instanceof Boolean) {
-                            param.args[1] = true;
-                        }
-                    }
-                });
-                hooks++;
-            } catch (Throwable ignored) {}
-        }
-
-        // 3. Hook VivoBlurViewFactory & VivoBlurView support gates in Launcher
-        String[] blurViewClasses = {
-                "com.android.quickstep.views.VivoBlurViewFactory",
-                "com.vivo.blur.VivoBlurView",
-                "com.vivo.blur.VivoBlurSurfaceView"
-        };
-        for (String clsName : blurViewClasses) {
-            Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
-            if (cls == null) continue;
-            for (Method m : cls.getDeclaredMethods()) {
-                if (m.getReturnType() == boolean.class && m.getParameterCount() <= 1) {
-                    String mn = m.getName().toLowerCase();
-                    if (mn.contains("support") || mn.contains("enable") || mn.contains("blur") || mn.contains("g2")) {
-                        try {
-                            XposedBridge.hookMethod(m, XC_MethodReplacement.returnConstant(true));
-                            hooks++;
-                        } catch (Throwable ignored) {}
-                    }
-                }
-            }
-        }
-
         if (hooks > 0) {
-            XposedBridge.log("OriginFlagshipHook -> stockVivoWidgetBlur(hooks=" + hooks + ")");
+            XposedBridge.log("OriginFlagshipHook -> stockVivoWidgetBlur:" + pkgName + "(hooks=" + hooks + ")");
         }
     }
 }
