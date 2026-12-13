@@ -1,5 +1,6 @@
 package com.lyfofashu05.originflagship;
 
+import android.app.Application;
 import android.app.WallpaperManager;
 import android.appwidget.AppWidgetHostView;
 import android.appwidget.AppWidgetProviderInfo;
@@ -18,7 +19,7 @@ import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
-import android.graphics.RenderEffect;
+import android.graphics.RectF;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
@@ -32,6 +33,7 @@ import android.provider.Settings;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 
 import java.util.ArrayDeque;
@@ -43,14 +45,6 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
-/**
- * Android 16 (API 36) Dedicated Liquid Glass Widget Renderer:
- * - G2 continuous-curvature Squircle SDF
- * - Multi-ring 17-tap Gaussian-weighted Kawase frosted blur
- * - Analytic meniscus lens refraction (Snell's Law approximation) + RGB chromatic dispersion
- * - Dual-edge Fresnel specular rim + secondary caustic bounce
- * - Live 120Hz ViewTreeObserver.OnPreDrawListener coordinate sync
- */
 public final class AgslLiquidGlassWidgetRenderer {
 
     private static final Set<View> MANAGED_CARDS =
@@ -60,6 +54,7 @@ public final class AgslLiquidGlassWidgetRenderer {
     private static volatile BitmapShader sWallpaperShader = null;
     private static volatile int sScreenW = 1080;
     private static volatile int sScreenH = 2400;
+    private static volatile long sLastWallpaperAttemptMs = 0L;
 
     private static final String LIQUID_GLASS_A16_AGSL =
             "uniform shader uWallpaper;\n" +
@@ -70,23 +65,19 @@ public final class AgslLiquidGlassWidgetRenderer {
             "uniform float uRefraction;\n" +
             "uniform float uIsDark;\n" +
             "\n" +
-            "// G2 continuous-curvature squircle SDF\n" +
             "float sdSquircle(float2 p, float2 halfSize, float r) {\n" +
             "    float cr = min(r * 1.18, min(halfSize.x, halfSize.y));\n" +
             "    float2 q = abs(p) - halfSize + float2(cr);\n" +
             "    float2 mq = max(q, 0.0);\n" +
-            "    // p-norm n=3.6 gives smooth Apple/OriginOS G2 corner continuity\n" +
             "    float n = 3.6;\n" +
             "    float pNorm = pow(pow(mq.x, n) + pow(mq.y, n), 1.0 / n);\n" +
             "    return min(max(q.x, q.y), 0.0) + pNorm - cr;\n" +
             "}\n" +
             "\n" +
-            "// 17-tap 2-ring golden-angle Gaussian-weighted frosted sampler\n" +
             "half4 sampleFrosted17(float2 uv, float radius) {\n" +
             "    half4 sum = uWallpaper.eval(uv) * 0.16;\n" +
             "    float r1 = radius * 0.48;\n" +
             "    float r2 = radius;\n" +
-            "    // Inner ring (8 taps)\n" +
             "    sum += uWallpaper.eval(uv + float2( r1,  0.0)) * 0.065;\n" +
             "    sum += uWallpaper.eval(uv + float2(-r1,  0.0)) * 0.065;\n" +
             "    sum += uWallpaper.eval(uv + float2( 0.0,  r1)) * 0.065;\n" +
@@ -96,7 +87,6 @@ public final class AgslLiquidGlassWidgetRenderer {
             "    sum += uWallpaper.eval(uv + float2(-d1,  d1)) * 0.055;\n" +
             "    sum += uWallpaper.eval(uv + float2( d1, -d1)) * 0.055;\n" +
             "    sum += uWallpaper.eval(uv + float2(-d1, -d1)) * 0.055;\n" +
-            "    // Outer ring (8 taps)\n" +
             "    sum += uWallpaper.eval(uv + float2( r2,  0.0)) * 0.045;\n" +
             "    sum += uWallpaper.eval(uv + float2(-r2,  0.0)) * 0.045;\n" +
             "    sum += uWallpaper.eval(uv + float2( 0.0,  r2)) * 0.045;\n" +
@@ -117,15 +107,12 @@ public final class AgslLiquidGlassWidgetRenderer {
             "        return half4(0.0);\n" +
             "    }\n" +
             "\n" +
-            "    // Analytic meniscus thickness & optical surface normal near rim (-30px..0px)\n" +
             "    float rimWidth = 30.0;\n" +
             "    float edgeT = clamp(1.0 + dist / rimWidth, 0.0, 1.0);\n" +
-            "    // Circular meniscus slope derivative: x / sqrt(1 - x^2) clamped\n" +
             "    float lensProfile = edgeT * edgeT * (3.0 - 2.0 * edgeT);\n" +
             "    float2 gradDir = length(p) > 0.001 ? normalize(p) : float2(0.0);\n" +
             "    float2 refractVec = -gradDir * (lensProfile * uRefraction);\n" +
             "\n" +
-            "    // Chromatic dispersion along the curved glass bezel\n" +
             "    float2 baseUv = uViewPos + fragCoord + refractVec;\n" +
             "    float disp = lensProfile * 2.1;\n" +
             "    half4 cR = sampleFrosted17(baseUv + gradDir * disp, uBlurRadius);\n" +
@@ -133,16 +120,13 @@ public final class AgslLiquidGlassWidgetRenderer {
             "    half4 cB = sampleFrosted17(baseUv - gradDir * disp, uBlurRadius);\n" +
             "    half3 glass = half3(cR.r, cG.g, cB.b);\n" +
             "\n" +
-            "    // Perceptual vibrancy boost so wallpaper colors glow through the frosted glass\n" +
             "    float luma = dot(glass, half3(0.299, 0.587, 0.114));\n" +
             "    glass = mix(half3(luma), glass, 1.26);\n" +
             "\n" +
-            "    // Adaptive translucent milk/obsidian body tint\n" +
             "    half3 bodyTint = uIsDark > 0.5 ? half3(0.09, 0.11, 0.15) : half3(0.97, 0.985, 1.0);\n" +
             "    float bodyAlpha = uIsDark > 0.5 ? 0.32 : 0.24;\n" +
             "    glass = mix(glass, bodyTint, bodyAlpha);\n" +
             "\n" +
-            "    // Primary top-left directional specular rim highlight + secondary bottom-right caustic\n" +
             "    float outerRim = smoothstep(-2.8, -0.35, dist) * (1.0 - smoothstep(-0.35, 0.65, dist));\n" +
             "    float innerCaustic = smoothstep(-7.5, -2.5, dist) * (1.0 - smoothstep(-2.5, -0.5, dist));\n" +
             "    float2 lightDir = normalize(float2(-0.62, -0.78));\n" +
@@ -153,7 +137,6 @@ public final class AgslLiquidGlassWidgetRenderer {
             "    float rimLight = outerRim * mix(0.16, 0.72, primarySpec) + innerCaustic * (0.22 * bounceSpec);\n" +
             "    glass += half3(1.0) * rimLight;\n" +
             "\n" +
-            "    // Subtle top-surface vertical reflection gradient\n" +
             "    float vertSheen = pow(clamp(1.0 - fragCoord.y / max(uViewSize.y, 1.0), 0.0, 1.0), 1.8);\n" +
             "    glass += half3(1.0) * (vertSheen * (uIsDark > 0.5 ? 0.05 : 0.08));\n" +
             "\n" +
@@ -166,7 +149,6 @@ public final class AgslLiquidGlassWidgetRenderer {
         sInstalled = true;
 
         try {
-            // Prevent widget views from overwriting our LiquidGlassDrawable with opaque resources
             XposedHelpers.findAndHookMethod(View.class, "setBackgroundResource", int.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -194,19 +176,60 @@ public final class AgslLiquidGlassWidgetRenderer {
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (!(param.thisObject instanceof AppWidgetHostView)) return;
                     final AppWidgetHostView host = (AppWidgetHostView) param.thisObject;
-                    host.post(() -> attachLiquidGlass(host));
+                    host.post(() -> {
+                        try {
+                            attachLiquidGlass(host);
+                        } catch (Throwable ignored) {}
+                    });
                 }
             });
-            XposedBridge.log("OriginFlagshipHook -> A16 AgslLiquidGlassWidgetRenderer installed");
+            XposedBridge.log("OriginFlagshipHook -> A16 AgslLiquidGlassWidgetRenderer installed (drag+picker safe)");
         } catch (Throwable t) {
             XposedBridge.log("OriginFlagshipHook -> AgslLiquidGlassWidgetRenderer hook err: " + t);
         }
     }
 
+    private static boolean isWorkspaceWidget(AppWidgetHostView host) {
+        try {
+            if (!host.isAttachedToWindow()) return false;
+            if (host.getAppWidgetId() <= 0) return false;
+            AppWidgetProviderInfo info = host.getAppWidgetInfo();
+            if (info == null || info.provider == null) return false;
+
+            // Walk ancestors: workspace widgets sit inside CellLayout / Workspace; widget picker previews sit inside RecyclerView / BottomSheet
+            ViewParent p = host.getParent();
+            int depth = 0;
+            while (p != null && depth < 8) {
+                String cls = p.getClass().getName();
+                if (cls.contains("RecyclerView") || cls.contains("Sheet") || cls.contains("Picker") || cls.contains("Preview")) {
+                    return false;
+                }
+                if (cls.contains("CellLayout") || cls.contains("Workspace")) {
+                    return true;
+                }
+                p = p.getParent();
+                depth++;
+            }
+            return host.getWidth() > 0 && host.getHeight() > 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static synchronized void ensureWallpaperShader(Context ctx) {
         if (sWallpaperShader != null) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - sLastWallpaperAttemptMs < 3000L) return;
+        sLastWallpaperAttemptMs = now;
+
         try {
-            Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            Context appCtx = ctx != null ? ctx.getApplicationContext() : null;
+            if (appCtx == null) {
+                appCtx = (Application) XposedHelpers.callStaticMethod(
+                        Class.forName("android.app.ActivityThread"), "currentApplication");
+            }
+            if (appCtx == null) return;
+
             sScreenW = Math.max(1, appCtx.getResources().getDisplayMetrics().widthPixels);
             sScreenH = Math.max(1, appCtx.getResources().getDisplayMetrics().heightPixels);
 
@@ -218,6 +241,7 @@ public final class AgslLiquidGlassWidgetRenderer {
                         synchronized (AgslLiquidGlassWidgetRenderer.class) {
                             sCachedWallpaper = null;
                             sWallpaperShader = null;
+                            sLastWallpaperAttemptMs = 0L;
                         }
                     }
                 }, filter);
@@ -318,9 +342,9 @@ public final class AgslLiquidGlassWidgetRenderer {
 
     private static void attachLiquidGlass(AppWidgetHostView host) {
         try {
-            if (host.getChildCount() == 0) return;
+            if (host == null || host.getChildCount() == 0) return;
+            if (!isWorkspaceWidget(host)) return;
 
-            // Leave DevicePower untouched if it already renders native glass cleanly
             AppWidgetProviderInfo info = host.getAppWidgetInfo();
             if (info != null && info.provider != null
                     && "com.vivo.devicepower".equals(info.provider.getPackageName())) {
@@ -328,7 +352,6 @@ public final class AgslLiquidGlassWidgetRenderer {
             }
 
             ensureWallpaperShader(host.getContext());
-            if (sWallpaperShader == null) return;
 
             View card = findFullCardView(host);
             if (card == null) return;
@@ -347,7 +370,6 @@ public final class AgslLiquidGlassWidgetRenderer {
                 MANAGED_CARDS.add(card);
                 card.setBackground(glassDrawable);
 
-                // Live 120Hz position sync during Home Screen page swipes & folder transitions
                 card.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
                     private int lastX = Integer.MIN_VALUE;
                     private int lastY = Integer.MIN_VALUE;
@@ -373,7 +395,11 @@ public final class AgslLiquidGlassWidgetRenderer {
             card.setOutlineProvider(new ViewOutlineProvider() {
                 @Override
                 public void getOutline(View view, Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), finalRadius);
+                    int w = view.getWidth();
+                    int h = view.getHeight();
+                    if (w > 0 && h > 0) {
+                        outline.setRoundRect(0, 0, w, h, finalRadius);
+                    }
                 }
             });
             card.setClipToOutline(true);
@@ -385,16 +411,26 @@ public final class AgslLiquidGlassWidgetRenderer {
 
     private static final class LiquidGlassDrawable extends Drawable {
         private final View mHostView;
-        private final RuntimeShader mShader;
+        private RuntimeShader mShader;
         private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mSoftwareFallbackFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint mSoftwareFallbackStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF mBoundsF = new RectF();
         private final int[] mLoc = new int[2];
         private float mRadius;
 
         LiquidGlassDrawable(View hostView, float radius) {
             this.mHostView = hostView;
             this.mRadius = radius;
-            this.mShader = new RuntimeShader(LIQUID_GLASS_A16_AGSL);
-            this.mPaint.setShader(mShader);
+            try {
+                this.mShader = new RuntimeShader(LIQUID_GLASS_A16_AGSL);
+                this.mPaint.setShader(mShader);
+            } catch (Throwable t) {
+                this.mShader = null;
+                XposedBridge.log("OriginFlagshipHook -> RuntimeShader compile err: " + t);
+            }
+            mSoftwareFallbackStroke.setStyle(Paint.Style.STROKE);
+            mSoftwareFallbackStroke.setStrokeWidth(2.5f);
         }
 
         void setCornerRadius(float radius) {
@@ -409,25 +445,38 @@ public final class AgslLiquidGlassWidgetRenderer {
             int h = b.height();
             if (w <= 0 || h <= 0) return;
 
-            if (sWallpaperShader == null) {
-                ensureWallpaperShader(mHostView.getContext());
-                if (sWallpaperShader == null) return;
-            }
-
-            mHostView.getLocationOnScreen(mLoc);
             int uiMode = mHostView.getResources().getConfiguration().uiMode
                     & Configuration.UI_MODE_NIGHT_MASK;
             boolean isDark = (uiMode == Configuration.UI_MODE_NIGHT_YES);
 
-            mShader.setInputShader("uWallpaper", sWallpaperShader);
-            mShader.setFloatUniform("uViewPos", (float) mLoc[0], (float) mLoc[1]);
-            mShader.setFloatUniform("uViewSize", (float) w, (float) h);
-            mShader.setFloatUniform("uRadius", mRadius);
-            mShader.setFloatUniform("uBlurRadius", 28.0f);
-            mShader.setFloatUniform("uRefraction", 16.0f);
-            mShader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
+            // Software Canvas (e.g. Launcher DragShadow during tap-and-hold):
+            // RuntimeShader does not render on software bitmaps, so draw clean frosted glass fallback
+            if (!canvas.isHardwareAccelerated() || mShader == null || sWallpaperShader == null) {
+                if (sWallpaperShader == null) {
+                    ensureWallpaperShader(mHostView.getContext());
+                }
+                if (!canvas.isHardwareAccelerated() || mShader == null || sWallpaperShader == null) {
+                    mBoundsF.set(0f, 0f, (float) w, (float) h);
+                    mSoftwareFallbackFill.setColor(isDark ? 0x66181D26 : 0x66F5F9FF);
+                    mSoftwareFallbackStroke.setColor(isDark ? 0x44FFFFFF : 0x88FFFFFF);
+                    canvas.drawRoundRect(mBoundsF, mRadius, mRadius, mSoftwareFallbackFill);
+                    canvas.drawRoundRect(mBoundsF, mRadius, mRadius, mSoftwareFallbackStroke);
+                    return;
+                }
+            }
 
-            canvas.drawRect(0f, 0f, (float) w, (float) h, mPaint);
+            try {
+                mHostView.getLocationOnScreen(mLoc);
+                mShader.setInputShader("uWallpaper", sWallpaperShader);
+                mShader.setFloatUniform("uViewPos", (float) mLoc[0], (float) mLoc[1]);
+                mShader.setFloatUniform("uViewSize", (float) w, (float) h);
+                mShader.setFloatUniform("uRadius", mRadius);
+                mShader.setFloatUniform("uBlurRadius", 28.0f);
+                mShader.setFloatUniform("uRefraction", 16.0f);
+                mShader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
+
+                canvas.drawRect(0f, 0f, (float) w, (float) h, mPaint);
+            } catch (Throwable ignored) {}
         }
 
         @Override
