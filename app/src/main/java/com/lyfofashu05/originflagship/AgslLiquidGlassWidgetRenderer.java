@@ -43,9 +43,12 @@ import android.view.ViewOutlineProvider;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.widget.ImageView;
+import android.widget.TextView;
 
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.WeakHashMap;
 
@@ -55,10 +58,30 @@ import de.robv.android.xposed.XposedHelpers;
 
 public final class AgslLiquidGlassWidgetRenderer {
 
+    // Strictly target ONLY the requested Vivo system widget packages; leave all other widgets stock
+    private static final Set<String> TARGET_WIDGET_PACKAGES = new HashSet<>(Arrays.asList(
+            "com.vivo.timerwidget",          // Clock & Time+Weather
+            "com.me.originclock",            // Origin Clock
+            "com.vivo.deskclock",            // DeskClock
+            "com.vivo.widgetweather",        // Weather
+            "com.vivo.weather",              // Weather alt
+            "com.vivo.healthwidget",         // Health / Daily activities
+            "com.vivo.devicepower",          // Device management / Battery
+            "com.vivo.notes",                // Notes / Memo
+            "com.vivo.recorder",             // Recorder
+            "com.android.bbksoundrecorder",  // Recorder system pkg
+            "com.vivo.recorderwidget",       // Recorder widget pkg
+            "com.vivo.musicwidgetmix",       // Origin Player
+            "com.vivo.musicmixcard"          // Origin Player card
+    ));
+
     private static final Set<View> MANAGED_CARDS =
+            Collections.newSetFromMap(new WeakHashMap<>());
+    private static final Set<View> STRIPPED_INNER_VIEWS =
             Collections.newSetFromMap(new WeakHashMap<>());
     private static final Set<ImageView> STRIPPED_BG_IMAGES =
             Collections.newSetFromMap(new WeakHashMap<>());
+
     private static volatile boolean sInstalled = false;
     private static volatile Bitmap sCachedWallpaper = null;
     private static volatile BitmapShader sWallpaperShader = null;
@@ -167,17 +190,23 @@ public final class AgslLiquidGlassWidgetRenderer {
             XposedHelpers.findAndHookMethod(View.class, "setBackgroundResource", int.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.thisObject instanceof View && MANAGED_CARDS.contains(param.thisObject)) {
-                        param.setResult(null);
+                    if (param.thisObject instanceof View) {
+                        View v = (View) param.thisObject;
+                        if (MANAGED_CARDS.contains(v) || STRIPPED_INNER_VIEWS.contains(v)) {
+                            param.setResult(null);
+                        }
                     }
                 }
             });
             XposedHelpers.findAndHookMethod(View.class, "setBackground", Drawable.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.thisObject instanceof View && MANAGED_CARDS.contains(param.thisObject)) {
+                    if (param.thisObject instanceof View) {
+                        View v = (View) param.thisObject;
                         Object bg = (param.args != null && param.args.length > 0) ? param.args[0] : null;
-                        if (!(bg instanceof LiquidGlassDrawable)) {
+                        if (MANAGED_CARDS.contains(v) && !(bg instanceof LiquidGlassDrawable)) {
+                            param.setResult(null);
+                        } else if (STRIPPED_INNER_VIEWS.contains(v) && bg != null) {
                             param.setResult(null);
                         }
                     }
@@ -259,6 +288,7 @@ public final class AgslLiquidGlassWidgetRenderer {
             }
         } catch (Throwable ignored) {}
 
+        // Hook standard AppWidgetHostView ONLY for TARGET_WIDGET_PACKAGES
         try {
             XposedBridge.hookAllMethods(AppWidgetHostView.class, "updateAppWidget", new XC_MethodHook() {
                 @Override
@@ -275,28 +305,7 @@ public final class AgslLiquidGlassWidgetRenderer {
             XposedBridge.log("OriginFlagshipHook -> AppWidgetHostView hook err: " + t);
         }
 
-        String[] quickCardHosts = {
-                "com.vivo.card.engine.sdk.widget.CardHostView",
-                "com.vivo.card.engine.sdk.widget.VivoCardHostView",
-                "com.android.launcher3.widget.LauncherQuickCardHostView",
-                "com.android.launcher3.uioverrides.QuickCardHostView"
-        };
-        for (String qcName : quickCardHosts) {
-            Class<?> qcCls = XposedHelpers.findClassIfExists(qcName, cl);
-            if (qcCls == null) continue;
-            try {
-                XposedBridge.hookAllMethods(qcCls, "onAttachedToWindow", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (param.thisObject instanceof ViewGroup) {
-                            final ViewGroup v = (ViewGroup) param.thisObject;
-                            v.post(() -> attachLiquidGlassToGenericContainer(v, true));
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
-        }
-
+        // Hook Vivo QuickCards / Atomic Cards (Origin Player) added into workspace
         try {
             XposedBridge.hookAllMethods(ViewGroup.class, "addView", new XC_MethodHook() {
                 @Override
@@ -304,14 +313,14 @@ public final class AgslLiquidGlassWidgetRenderer {
                     if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof ViewGroup)) return;
                     final ViewGroup vgChild = (ViewGroup) param.args[0];
                     String cn = vgChild.getClass().getName();
-                    if (cn.contains("CardHostView") || cn.contains("QuickCard") || cn.contains("AtomicWidget")) {
+                    if (cn.contains("CardHostView") || cn.contains("QuickCard") || cn.contains("AtomicWidget") || cn.contains("VivoCard")) {
                         vgChild.post(() -> attachLiquidGlassToGenericContainer(vgChild, true));
                     }
                 }
             });
         } catch (Throwable ignored) {}
 
-        XposedBridge.log("OriginFlagshipHook -> A16 Universal AGSL Liquid Glass Renderer installed");
+        XposedBridge.log("OriginFlagshipHook -> A16 Targeted System-Widget AGSL Liquid Glass Renderer installed");
     }
 
     private static View findAncestorManagedCard(View v) {
@@ -494,7 +503,15 @@ public final class AgslLiquidGlassWidgetRenderer {
         return bestFallback;
     }
 
-    private static void stripOpaqueWidgetShells(View cardRoot) {
+    /**
+     * Deep-strips opaque sub-panels inside target system widgets:
+     * - Clock left/right split backgrounds
+     * - Recorder white/black full-width waveform band
+     * - Health square activity-rings backdrop box
+     * - Notes full-bleed background ImageView
+     * Preserves small badges/pills (like "Distance 0 km"), icons, and text.
+     */
+    private static void stripAllInnerOpaquePanels(View cardRoot) {
         if (!(cardRoot instanceof ViewGroup)) return;
         int rootW = cardRoot.getWidth();
         int rootH = cardRoot.getHeight();
@@ -503,26 +520,38 @@ public final class AgslLiquidGlassWidgetRenderer {
         q.add(cardRoot);
         int visited = 0;
 
-        while (!q.isEmpty() && visited < 36) {
+        while (!q.isEmpty() && visited < 48) {
             View v = q.poll();
             visited++;
 
             if (v != cardRoot) {
                 int vw = v.getWidth();
                 int vh = v.getHeight();
-                boolean isLargePanel = (rootW <= 0 || rootH <= 0)
-                        || (vw >= rootW * 0.72f && vh >= rootH * 0.50f);
-                boolean isFullWidthDarkStrip = (rootW > 0 && vw >= rootW * 0.85f && vh >= rootH * 0.18f && isVeryDarkBackground(v.getBackground()));
+
+                // Match:
+                // 1) Half-card split panels (e.g. Clock left/right halves >= 38% width & >= 70% height)
+                // 2) Full-width horizontal strips (e.g. Recorder waveform bar >= 80% width & >= 15% height)
+                // 3) Large square inner boxes (e.g. Health rings box >= 35% width & >= 55% height)
+                // 4) Full-card containers (>= 70% width & >= 50% height)
+                boolean isSplitOrBoxPanel = (rootW <= 0 || rootH <= 0)
+                        || (vw >= rootW * 0.35f && vh >= rootH * 0.55f)
+                        || (vw >= rootW * 0.80f && vh >= rootH * 0.15f);
 
                 Drawable bg = v.getBackground();
-                if (bg != null && (isLargePanel || isFullWidthDarkStrip) && isOpaqueCardSurface(bg)) {
+                if (bg != null && isSplitOrBoxPanel && !(v instanceof TextView) && isOpaqueCardSurface(bg)) {
+                    STRIPPED_INNER_VIEWS.add(v);
                     v.setBackground(null);
                 }
 
-                if (v instanceof ImageView && isLargePanel) {
+                // Strip background ImageViews (full-bleed or half-card split panel ImageViews, never small icons)
+                if (v instanceof ImageView && isSplitOrBoxPanel) {
                     ImageView iv = (ImageView) v;
                     Drawable img = iv.getDrawable();
-                    if (img != null && iv.getId() != android.R.id.icon) {
+                    // Keep actual content graphics like Health rings if width < 52% and height < 80% unless it's a pure rectangular fill
+                    boolean isFullOrSplitBgImage = (rootW <= 0 || rootH <= 0)
+                            || (vw >= rootW * 0.45f && vh >= rootH * 0.75f)
+                            || (vw >= rootW * 0.80f && vh >= rootH * 0.15f);
+                    if (img != null && isFullOrSplitBgImage && iv.getId() != android.R.id.icon) {
                         STRIPPED_BG_IMAGES.add(iv);
                         iv.setImageDrawable(null);
                     }
@@ -538,17 +567,9 @@ public final class AgslLiquidGlassWidgetRenderer {
         }
     }
 
-    private static boolean isVeryDarkBackground(Drawable d) {
-        if (d instanceof ColorDrawable) {
-            int c = ((ColorDrawable) d).getColor();
-            return Color.alpha(c) > 180 && Color.red(c) < 45 && Color.green(c) < 45 && Color.blue(c) < 45;
-        }
-        return false;
-    }
-
     private static boolean isOpaqueCardSurface(Drawable d) {
         if (d instanceof ColorDrawable) {
-            return Color.alpha(((ColorDrawable) d).getColor()) > 160;
+            return Color.alpha(((ColorDrawable) d).getColor()) > 120;
         }
         return d instanceof GradientDrawable
                 || d instanceof StateListDrawable
@@ -564,7 +585,13 @@ public final class AgslLiquidGlassWidgetRenderer {
         if (host.getAppWidgetId() <= 0) return;
         AppWidgetProviderInfo info = host.getAppWidgetInfo();
         if (info == null || info.provider == null) return;
-        if ("com.vivo.devicepower".equals(info.provider.getPackageName())) return;
+
+        // Strictly apply ONLY to our target Vivo system widget packages; leave all other widgets stock
+        String pkg = info.provider.getPackageName();
+        if (pkg == null || !TARGET_WIDGET_PACKAGES.contains(pkg)) {
+            return;
+        }
+
         attachLiquidGlassToGenericContainer(host, false);
     }
 
@@ -587,7 +614,7 @@ public final class AgslLiquidGlassWidgetRenderer {
                 radius = card.getHeight() * 0.5f;
             }
 
-            stripOpaqueWidgetShells(card);
+            stripAllInnerOpaquePanels(card);
 
             Drawable existing = card.getBackground();
             if (!(existing instanceof LiquidGlassDrawable)) {
