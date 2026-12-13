@@ -21,5 +21,11 @@
         <item>com.vivo.countdownwidget</item>
         <item>com.vivo.widget.cleanspeed</item>
         <item>com.vivo.widget.gallery</item>
+        <item>com.vivo.devicepower</item>
+        <item>com.vivo.weather</item>
+        <item>com.vivo.calendar</item>
+        <item>com.vivo.notes</item>
+        <item>com.vivo.wallet</item>
+        <item>com.vivo.deskclock</item>
     </string-array>
 </resources>

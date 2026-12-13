@@ -594,17 +594,13 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
-        if (lpparam != null && (lpparam.packageName != null) && (
-                "com.android.launcher3".equals(lpparam.packageName)
-                || "com.bbk.launcher2".equals(lpparam.packageName)
-                || "com.me.originclock".equals(lpparam.packageName)
-                || (lpparam.packageName.startsWith("com.vivo.") && (
-                        lpparam.packageName.contains("widget")
-                        || lpparam.packageName.contains("card")
-                        || lpparam.packageName.contains("hiboard")
-                        || lpparam.packageName.contains("musicmix")
-                ))
-        )) {
+        if (lpparam != null && lpparam.packageName != null
+                && !"com.vivo.musicwidgetmix".equals(lpparam.packageName)
+                && ("com.android.launcher3".equals(lpparam.packageName)
+                        || "com.bbk.launcher2".equals(lpparam.packageName)
+                        || "com.me.originclock".equals(lpparam.packageName)
+                        || lpparam.packageName.startsWith("com.vivo.")
+                        || lpparam.packageName.startsWith("com.bbk."))) {
             hookStockVivoWidgetBlurGates(lpparam.packageName, lpparam.classLoader);
         }
         if (lpparam != null && lpparam.packageName != null) {
@@ -904,6 +900,37 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                     }
                 } catch (Throwable ignored) {}
             }
+        }
+
+        // 4. Disable Material You opaque color override & enable native BlurMaterial in Vivo widget SDK
+        String[] widgetMaterialHelperCandidates = {
+                "com.vivo.common.widget.BlurMaterial",
+                "com.vivo.common.widget.MaterialHelper",
+                "com.vivo.common.widget.BBKAnimWidgetBase",
+                "com.vivo.widget.utils.MaterialUtils",
+                "com.vivo.widget.utils.BlurUtils",
+                "com.vivo.timerwidget.utils.MaterialUtils",
+                "com.vivo.timerwidget.utils.BlurUtils",
+                "com.vivo.widgetweather.utils.MaterialUtils",
+                "com.vivo.widgetweather.utils.BlurUtils",
+                "com.vivo.healthwidget.utils.MaterialUtils",
+                "com.vivo.healthwidget.utils.BlurUtils"
+        };
+        for (String clsName : widgetMaterialHelperCandidates) {
+            Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
+            if (cls == null) continue;
+            hooks += hookBooleanMethod(cls, "checkMaterialYouOverlayEnable", false);
+            hooks += hookBooleanMethod(cls, "isLoadBlurMaterial", true);
+            hooks += hookBooleanMethod(cls, "isOpenBlurMaterial", true);
+            hooks += hookBooleanMethod(cls, "isSupportBlurMaterial", true);
+            try {
+                Field f = XposedHelpers.findFieldIfExists(cls, "mIsOpenBlurMaterial");
+                if (f != null && f.getType() == boolean.class && java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                    f.setAccessible(true);
+                    f.setBoolean(null, true);
+                    hooks++;
+                }
+            } catch (Throwable ignored) {}
         }
 
         if (hooks > 0) {
