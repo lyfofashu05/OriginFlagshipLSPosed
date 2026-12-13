@@ -83,6 +83,7 @@ public final class AgslLiquidGlassWidgetRenderer {
             Collections.newSetFromMap(new WeakHashMap<>());
 
     private static volatile boolean sInstalled = false;
+    private static volatile ClassLoader sLauncherCl = null;
     private static volatile Bitmap sCachedWallpaper = null;
     private static volatile BitmapShader sWallpaperShader = null;
     private static volatile int sScreenW = 1080;
@@ -185,6 +186,34 @@ public final class AgslLiquidGlassWidgetRenderer {
     public static void install(ClassLoader cl) {
         if (sInstalled || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
         sInstalled = true;
+        sLauncherCl = cl;
+
+        // Block Vivo's VBlurUtils from re-applying stock material blur on cards managed by our AGSL renderer
+        try {
+            Class<?> vBlur = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
+            if (vBlur != null) {
+                for (java.lang.reflect.Method m : vBlur.getDeclaredMethods()) {
+                    String mn = m.getName();
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length >= 1 && pts[0] == View.class && (mn.startsWith("setMaterial") || mn.startsWith("setBlur"))) {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (param.args != null && param.args.length > 0 && param.args[0] instanceof View) {
+                                    if (MANAGED_CARDS.contains(param.args[0])) {
+                                        if (m.getReturnType() == boolean.class) {
+                                            param.setResult(false);
+                                        } else {
+                                            param.setResult(null);
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
 
         try {
             XposedHelpers.findAndHookMethod(View.class, "setBackgroundResource", int.class, new XC_MethodHook() {
@@ -614,19 +643,24 @@ public final class AgslLiquidGlassWidgetRenderer {
 
     private static void clearStockVivoBlurIfPresent(View target) {
         try {
-            ClassLoader cl = target.getClass().getClassLoader();
+            ClassLoader cl = sLauncherCl != null ? sLauncherCl : target.getClass().getClassLoader();
             if (cl == null) return;
             Class<?> vBlur = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
             if (vBlur != null) {
                 XposedHelpers.callStaticMethod(vBlur, "clearMaterial", target);
             }
+            // Also clear Vivo RenderNode backdrop blur if exposed on View/RenderNode
+            try {
+                target.setRenderEffect(null);
+            } catch (Throwable ignored) {}
         } catch (Throwable ignored) {}
     }
 
     /**
-     * Health / Daily activities renders its circular rings inside an ImageView Bitmap whose
-     * corners are filled with opaque off-white (#EFF0F7 / #FFFFFF). Key out near-white low-chroma
-     * pixels on square non-full-bleed ImageViews so the rings float directly on Liquid Glass.
+     * Health / Daily activities renders circular rings inside a square ImageView (often wrapped
+     * in LayerDrawable / StateListDrawable or tinted off-white #E8ECF6).
+     * 1) Clips the square rings view into a true circle via ViewOutlineProvider.setOval()
+     * 2) Renders any Drawable to an ARGB_8888 Bitmap and keys out light neutral background pixels.
      */
     private static void keyOutWhiteSquareBitmaps(View cardRoot) {
         if (!(cardRoot instanceof ViewGroup)) return;
@@ -644,15 +678,32 @@ public final class AgslLiquidGlassWidgetRenderer {
                 ImageView iv = (ImageView) v;
                 int vw = iv.getWidth();
                 int vh = iv.getHeight();
-                // Target medium-to-large square graphics (like Health rings ~180..320px) that are not tiny icons
-                if (vw >= 120 && vh >= 120 && vw < rootW * 0.75f && Math.abs(vw - vh) <= 24) {
+                // Match square rings container (~100px..360px, aspect ratio ~1:1, < 75% of card width)
+                if (vw >= 96 && vh >= 96 && vw < rootW * 0.75f && Math.abs(vw - vh) <= 32) {
+                    // Clip outer square corners to a clean circle immediately
+                    iv.setOutlineProvider(new ViewOutlineProvider() {
+                        @Override
+                        public void getOutline(View view, Outline outline) {
+                            int w = view.getWidth();
+                            int h = view.getHeight();
+                            if (w > 0 && h > 0) {
+                                int pad = Math.max(0, (int) (Math.min(w, h) * 0.04f));
+                                outline.setOval(pad, pad, w - pad, h - pad);
+                            }
+                        }
+                    });
+                    iv.setClipToOutline(true);
+
                     Drawable d = iv.getDrawable();
-                    if (d instanceof BitmapDrawable) {
-                        Bitmap srcBmp = ((BitmapDrawable) d).getBitmap();
-                        if (srcBmp != null && !srcBmp.isRecycled()) {
-                            Bitmap keyed = makeWhiteTransparent(srcBmp);
+                    if (d != null) {
+                        Bitmap extracted = drawableToBitmap(d, vw, vh);
+                        if (extracted != null) {
+                            Bitmap keyed = makeNeutralLightBackgroundTransparent(extracted);
                             if (keyed != null) {
                                 iv.setImageBitmap(keyed);
+                            }
+                            if (extracted != keyed) {
+                                extracted.recycle();
                             }
                         }
                     }
@@ -667,16 +718,54 @@ public final class AgslLiquidGlassWidgetRenderer {
         }
     }
 
-    private static Bitmap makeWhiteTransparent(Bitmap src) {
+    private static Bitmap drawableToBitmap(Drawable d, int targetW, int targetH) {
+        try {
+            if (d instanceof BitmapDrawable) {
+                Bitmap b = ((BitmapDrawable) d).getBitmap();
+                if (b != null && !b.isRecycled()) return b;
+            }
+            int w = d.getIntrinsicWidth() > 0 ? d.getIntrinsicWidth() : targetW;
+            int h = d.getIntrinsicHeight() > 0 ? d.getIntrinsicHeight() : targetH;
+            if (w <= 0 || h <= 0 || w > 640 || h > 640) return null;
+            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bmp);
+            d.setBounds(0, 0, w, h);
+            d.draw(c);
+            return bmp;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Bitmap makeNeutralLightBackgroundTransparent(Bitmap src) {
         try {
             int w = src.getWidth();
             int h = src.getHeight();
-            if (w <= 0 || h <= 0 || w > 600 || h > 600) return null;
-            // Check corner pixel first; only process if corners are opaque light/white
-            int corner = src.getPixel(2, 2);
-            if (Color.alpha(corner) < 200) return null;
-            int cr = Color.red(corner), cg = Color.green(corner), cb = Color.blue(corner);
-            if (cr < 220 || cg < 220 || cb < 220) return null;
+            if (w <= 0 || h <= 0 || w > 640 || h > 640) return null;
+
+            // Sample all 4 corners; only process if corners are opaque light neutral/pastel-gray
+            int[] samples = {
+                    src.getPixel(2, 2),
+                    src.getPixel(w - 3, 2),
+                    src.getPixel(2, h - 3),
+                    src.getPixel(w - 3, h - 3)
+            };
+            int lightCorners = 0;
+            int sumR = 0, sumG = 0, sumB = 0;
+            for (int c : samples) {
+                if (Color.alpha(c) > 180) {
+                    int r = Color.red(c), g = Color.green(c), b = Color.blue(c);
+                    if (r >= 195 && g >= 195 && b >= 195) {
+                        lightCorners++;
+                        sumR += r; sumG += g; sumB += b;
+                    }
+                }
+            }
+            if (lightCorners < 3) return null;
+
+            int bgR = sumR / lightCorners;
+            int bgG = sumG / lightCorners;
+            int bgB = sumB / lightCorners;
 
             int[] pixels = new int[w * h];
             src.getPixels(pixels, 0, w, 0, 0, w, h);
@@ -687,10 +776,9 @@ public final class AgslLiquidGlassWidgetRenderer {
                 int r = (c >> 16) & 0xFF;
                 int g = (c >> 8) & 0xFF;
                 int b = c & 0xFF;
-                int max = Math.max(r, Math.max(g, b));
-                int min = Math.min(r, Math.min(g, b));
-                // Near-white / light neutral gray background fill -> transparent
-                if (min >= 225 && (max - min) <= 24) {
+                int dist = Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB);
+                // Key out pixels matching the sampled square corner background color
+                if (dist <= 36) {
                     pixels[i] = 0x00000000;
                 }
             }
@@ -699,6 +787,50 @@ public final class AgslLiquidGlassWidgetRenderer {
             return out;
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    /**
+     * Origin Player keys (Prev / Play / Next circular buttons):
+     * Replace opaque solid white circles with a subtle frosted translucent pill/circle
+     * (soft translucent tint + delicate hairline rim + light RenderEffect blur, NOT heavy liquid glass).
+     */
+    private static void softenOriginPlayerKeys(View cardRoot) {
+        if (!(cardRoot instanceof ViewGroup)) return;
+        int rootH = cardRoot.getHeight();
+        if (rootH <= 0) return;
+
+        int uiMode = cardRoot.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        boolean isDark = (uiMode == Configuration.UI_MODE_NIGHT_YES);
+
+        ArrayDeque<View> q = new ArrayDeque<>();
+        q.add(cardRoot);
+        int visited = 0;
+        while (!q.isEmpty() && visited < 48) {
+            View v = q.poll();
+            visited++;
+            if (v != cardRoot) {
+                int vw = v.getWidth();
+                int vh = v.getHeight();
+                // Circular media control buttons inside 4x1 Origin Player (~45%..88% of pill height, roughly square)
+                if (vw >= rootH * 0.42f && vw <= rootH * 0.92f && Math.abs(vw - vh) <= 18) {
+                    Drawable bg = v.getBackground();
+                    if (bg != null && !(bg instanceof LiquidGlassDrawable) && isOpaqueCardSurface(bg)) {
+                        GradientDrawable softFrost = new GradientDrawable();
+                        softFrost.setShape(GradientDrawable.OVAL);
+                        softFrost.setColor(isDark ? 0x33FFFFFF : 0x48FFFFFF);
+                        softFrost.setStroke(2, isDark ? 0x2EFFFFFF : 0x66FFFFFF);
+                        STRIPPED_INNER_VIEWS.remove(v);
+                        v.setBackground(softFrost);
+                    }
+                }
+            }
+            if (v instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) v;
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    q.add(vg.getChildAt(i));
+                }
+            }
         }
     }
 
@@ -724,6 +856,9 @@ public final class AgslLiquidGlassWidgetRenderer {
             clearStockVivoBlurIfPresent(card);
             stripAllInnerOpaquePanels(card);
             keyOutWhiteSquareBitmaps(card);
+            if (isQuickCard) {
+                softenOriginPlayerKeys(card);
+            }
 
             Drawable existing = card.getBackground();
             if (!(existing instanceof LiquidGlassDrawable)) {
