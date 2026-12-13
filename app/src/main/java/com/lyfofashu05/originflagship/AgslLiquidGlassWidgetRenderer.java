@@ -580,19 +580,126 @@ public final class AgslLiquidGlassWidgetRenderer {
                 || d instanceof BitmapDrawable;
     }
 
+    private static boolean isTargetSystemWidgetPackage(String pkg) {
+        if (pkg == null) return false;
+        if (TARGET_WIDGET_PACKAGES.contains(pkg)) return true;
+        String p = pkg.toLowerCase();
+        if (!p.startsWith("com.vivo.") && !p.startsWith("com.android.bbk") && !p.startsWith("com.me.origin")) {
+            return false;
+        }
+        return p.contains("recorder")
+                || p.contains("soundrecorder")
+                || p.contains("timerwidget")
+                || p.contains("clock")
+                || p.contains("weather")
+                || p.contains("health")
+                || p.contains("devicepower")
+                || p.contains("notes")
+                || p.contains("music");
+    }
+
     private static void attachLiquidGlassToHost(AppWidgetHostView host) {
         if (host == null || host.getChildCount() == 0) return;
         if (host.getAppWidgetId() <= 0) return;
         AppWidgetProviderInfo info = host.getAppWidgetInfo();
         if (info == null || info.provider == null) return;
 
-        // Strictly apply ONLY to our target Vivo system widget packages; leave all other widgets stock
         String pkg = info.provider.getPackageName();
-        if (pkg == null || !TARGET_WIDGET_PACKAGES.contains(pkg)) {
+        if (!isTargetSystemWidgetPackage(pkg)) {
             return;
         }
 
         attachLiquidGlassToGenericContainer(host, false);
+    }
+
+    private static void clearStockVivoBlurIfPresent(View target) {
+        try {
+            ClassLoader cl = target.getClass().getClassLoader();
+            if (cl == null) return;
+            Class<?> vBlur = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
+            if (vBlur != null) {
+                XposedHelpers.callStaticMethod(vBlur, "clearMaterial", target);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Health / Daily activities renders its circular rings inside an ImageView Bitmap whose
+     * corners are filled with opaque off-white (#EFF0F7 / #FFFFFF). Key out near-white low-chroma
+     * pixels on square non-full-bleed ImageViews so the rings float directly on Liquid Glass.
+     */
+    private static void keyOutWhiteSquareBitmaps(View cardRoot) {
+        if (!(cardRoot instanceof ViewGroup)) return;
+        int rootW = cardRoot.getWidth();
+        int rootH = cardRoot.getHeight();
+        if (rootW <= 0 || rootH <= 0) return;
+
+        ArrayDeque<View> q = new ArrayDeque<>();
+        q.add(cardRoot);
+        int visited = 0;
+        while (!q.isEmpty() && visited < 48) {
+            View v = q.poll();
+            visited++;
+            if (v instanceof ImageView && !STRIPPED_BG_IMAGES.contains(v)) {
+                ImageView iv = (ImageView) v;
+                int vw = iv.getWidth();
+                int vh = iv.getHeight();
+                // Target medium-to-large square graphics (like Health rings ~180..320px) that are not tiny icons
+                if (vw >= 120 && vh >= 120 && vw < rootW * 0.75f && Math.abs(vw - vh) <= 24) {
+                    Drawable d = iv.getDrawable();
+                    if (d instanceof BitmapDrawable) {
+                        Bitmap srcBmp = ((BitmapDrawable) d).getBitmap();
+                        if (srcBmp != null && !srcBmp.isRecycled()) {
+                            Bitmap keyed = makeWhiteTransparent(srcBmp);
+                            if (keyed != null) {
+                                iv.setImageBitmap(keyed);
+                            }
+                        }
+                    }
+                }
+            }
+            if (v instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) v;
+                for (int i = 0; i < vg.getChildCount(); i++) {
+                    q.add(vg.getChildAt(i));
+                }
+            }
+        }
+    }
+
+    private static Bitmap makeWhiteTransparent(Bitmap src) {
+        try {
+            int w = src.getWidth();
+            int h = src.getHeight();
+            if (w <= 0 || h <= 0 || w > 600 || h > 600) return null;
+            // Check corner pixel first; only process if corners are opaque light/white
+            int corner = src.getPixel(2, 2);
+            if (Color.alpha(corner) < 200) return null;
+            int cr = Color.red(corner), cg = Color.green(corner), cb = Color.blue(corner);
+            if (cr < 220 || cg < 220 || cb < 220) return null;
+
+            int[] pixels = new int[w * h];
+            src.getPixels(pixels, 0, w, 0, 0, w, h);
+            for (int i = 0; i < pixels.length; i++) {
+                int c = pixels[i];
+                int a = (c >>> 24) & 0xFF;
+                if (a == 0) continue;
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                int max = Math.max(r, Math.max(g, b));
+                int min = Math.min(r, Math.min(g, b));
+                // Near-white / light neutral gray background fill -> transparent
+                if (min >= 225 && (max - min) <= 24) {
+                    pixels[i] = 0x00000000;
+                }
+            }
+            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            out.setPixels(pixels, 0, w, 0, 0, w, h);
+            return out;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static void attachLiquidGlassToGenericContainer(ViewGroup host, boolean isQuickCard) {
@@ -614,7 +721,9 @@ public final class AgslLiquidGlassWidgetRenderer {
                 radius = card.getHeight() * 0.5f;
             }
 
+            clearStockVivoBlurIfPresent(card);
             stripAllInnerOpaquePanels(card);
+            keyOutWhiteSquareBitmaps(card);
 
             Drawable existing = card.getBackground();
             if (!(existing instanceof LiquidGlassDrawable)) {
