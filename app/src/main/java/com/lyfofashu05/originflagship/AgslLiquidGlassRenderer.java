@@ -1,6 +1,10 @@
 package com.lyfofashu05.originflagship;
 
 import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RenderEffect;
@@ -268,5 +272,35 @@ public final class AgslLiquidGlassRenderer {
         }
         Object aObj = param.getObjectExtra("agsl_alpha");
         if (aObj instanceof Integer) p.setAlpha((Integer) aObj);
+    }
+
+    /**
+     * Attaches a zero-overhead Foreground Drawable that draws the unified TL/BR refracted rim
+     * and applies live optical refraction RenderEffect on every frame — works on ANY View/ViewGroup
+     * even if it does not override onDraw() or dispatchDraw().
+     */
+    public static void attachForegroundRim(final View target, final float radDp) {
+        if (target == null) return;
+        if (Boolean.TRUE.equals(target.getTag(0x7F0A1609))) return;
+        target.setTag(0x7F0A1609, Boolean.TRUE);
+        target.setForeground(new Drawable() {
+            @Override
+            public void draw(Canvas canvas) {
+                if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                if (target.getVisibility() != View.VISIBLE || target.getAlpha() <= 0.05f) return;
+                Rect b = getBounds();
+                int w = b.width() > 0 ? b.width() : target.getWidth();
+                int h = b.height() > 0 ? b.height() : target.getHeight();
+                if (w > 20 && h > 16) {
+                    float rad = dp(target, radDp);
+                    applyLiveRefractionEffect(target, rad);
+                    drawSoftRefractedRim(canvas, target, 0f, 0f, w, h, rad, target.getAlpha());
+                }
+            }
+
+            @Override public void setAlpha(int alpha) {}
+            @Override public void setColorFilter(ColorFilter colorFilter) {}
+            @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+        });
     }
 }
