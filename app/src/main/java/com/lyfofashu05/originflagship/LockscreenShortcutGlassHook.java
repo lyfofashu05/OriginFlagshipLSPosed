@@ -3,19 +3,28 @@ package com.lyfofashu05.originflagship;
 import android.animation.ValueAnimator;
 import android.app.WallpaperManager;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.HardwareRenderer;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
+import android.graphics.RenderNode;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
+import android.hardware.HardwareBuffer;
+import android.media.Image;
+import android.media.ImageReader;
+import android.view.ViewTreeObserver;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
@@ -52,45 +61,82 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float SWIPE_GAIN = 4.20f;
     private static final float TOUCH_TAP_DAMP_DP = 12f;
 
-    // Plain smooth frosted glass interior (1.22 sat) + gentle convex refraction + thick TL/BR rim (0.6 sat)
+    // Android 16-17 Dedicated Liquid Glass Disc Shader:
+    // - 17-tap 2-ring golden-angle Gaussian frosted sampler directly over live wallpaper coordinates
+    // - Analytic curved dome meniscus refraction + press-responsive lensing (uTouchBend)
+    // - RGB chromatic dispersion along the curved bevel
+    // - Dual-edge top-left directional specular rim + bottom-right internal caustic bounce
     private static final String AGSL_PLAIN_REFRACTION =
-            "uniform shader uBg;\n" +
-            "uniform vec2 uSize;\n" +
-            "half4 main(vec2 fragCoord) {\n" +
-            "    vec2 maxCoord = max(uSize - vec2(1.0), vec2(1.0));\n" +
-            "    vec2 center = uSize * 0.5;\n" +
-            "    float radius = min(uSize.x, uSize.y) * 0.5;\n" +
-            "    vec2 p = (fragCoord - center) / max(radius, 1.0);\n" +
+            "uniform shader uWallpaper;\n" +
+            "uniform float2 uViewPos;\n" +
+            "uniform float2 uSize;\n" +
+            "uniform float uBlurRadius;\n" +
+            "uniform float uTouchBend;\n" +
+            "uniform float uIsDark;\n" +
+            "\n" +
+            "half4 sampleFrosted17(float2 uv, float radius) {\n" +
+            "    half4 sum = uWallpaper.eval(uv) * 0.16;\n" +
+            "    float r1 = radius * 0.48;\n" +
+            "    float r2 = radius;\n" +
+            "    sum += uWallpaper.eval(uv + float2( r1,  0.0)) * 0.065;\n" +
+            "    sum += uWallpaper.eval(uv + float2(-r1,  0.0)) * 0.065;\n" +
+            "    sum += uWallpaper.eval(uv + float2( 0.0,  r1)) * 0.065;\n" +
+            "    sum += uWallpaper.eval(uv + float2( 0.0, -r1)) * 0.065;\n" +
+            "    float d1 = r1 * 0.7071;\n" +
+            "    sum += uWallpaper.eval(uv + float2( d1,  d1)) * 0.055;\n" +
+            "    sum += uWallpaper.eval(uv + float2(-d1,  d1)) * 0.055;\n" +
+            "    sum += uWallpaper.eval(uv + float2( d1, -d1)) * 0.055;\n" +
+            "    sum += uWallpaper.eval(uv + float2(-d1, -d1)) * 0.055;\n" +
+            "    sum += uWallpaper.eval(uv + float2( r2,  0.0)) * 0.045;\n" +
+            "    sum += uWallpaper.eval(uv + float2(-r2,  0.0)) * 0.045;\n" +
+            "    sum += uWallpaper.eval(uv + float2( 0.0,  r2)) * 0.045;\n" +
+            "    sum += uWallpaper.eval(uv + float2( 0.0, -r2)) * 0.045;\n" +
+            "    float d2 = r2 * 0.7071;\n" +
+            "    sum += uWallpaper.eval(uv + float2( d2,  d2)) * 0.045;\n" +
+            "    sum += uWallpaper.eval(uv + float2(-d2,  d2)) * 0.045;\n" +
+            "    sum += uWallpaper.eval(uv + float2( d2, -d2)) * 0.045;\n" +
+            "    sum += uWallpaper.eval(uv + float2(-d2, -d2)) * 0.045;\n" +
+            "    return sum;\n" +
+            "}\n" +
+            "\n" +
+            "half4 main(float2 fragCoord) {\n" +
+            "    float2 center = uSize * 0.5;\n" +
+            "    float radius = max(min(uSize.x, uSize.y) * 0.5, 1.0);\n" +
+            "    float2 p = (fragCoord - center) / radius;\n" +
             "    float dist = length(p);\n" +
-            "    float aa = 1.0 - smoothstep(0.985, 1.0, dist);\n" +
+            "    float aa = 1.0 - smoothstep(0.982, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
-            "    vec2 dir = dist > 0.0001 ? normalize(p) : vec2(0.0, -1.0);\n" +
-            "    float domeCurve = pow(clamp(dist, 0.0, 1.0), 1.35);\n" +
-            "    float bendAmount = domeCurve * 0.34;\n" +
-            "    vec2 refractedCoord = clamp(fragCoord - dir * (bendAmount * radius), vec2(0.0), maxCoord);\n" +
-            "    float caShift = smoothstep(0.45, 0.98, dist) * 2.4;\n" +
-            "    half rCh = uBg.eval(clamp(refractedCoord + dir * caShift, vec2(0.0), maxCoord)).r;\n" +
-            "    half gCh = uBg.eval(refractedCoord).g;\n" +
-            "    half bCh = uBg.eval(clamp(refractedCoord - dir * caShift, vec2(0.0), maxCoord)).b;\n" +
-            "    half3 baseRgb = half3(rCh, gCh, bCh);\n" +
-            "    half luma = dot(baseRgb, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    half3 cleanRgb = clamp(mix(half3(luma), baseRgb, half(1.22)), half3(0.0), half3(1.0));\n" +
-            "    half3 interiorRgb = mix(cleanRgb, half3(0.95, 0.975, 1.0), half(0.15));\n" +
-            "    half3 vividRimTint = clamp(mix(half3(luma), baseRgb, half(0.6)) * half(1.48) + half3(0.14), half3(0.0), half3(1.0));\n" +
-            "    float pixelDistFromEdge = (1.0 - dist) * radius;\n" +
-            "    float thickOuterBand = smoothstep(4.8, 0.0, pixelDistFromEdge);\n" +
-            "    float wideInnerThickness = smoothstep(13.0, 1.5, pixelDistFromEdge);\n" +
-            "    vec2 tlDir = normalize(vec2(-0.707, -0.707));\n" +
-            "    vec2 brDir = normalize(vec2(0.707, 0.707));\n" +
-            "    float tlArc = pow(max(0.0, dot(dir, tlDir)), 1.65);\n" +
-            "    float brArc = pow(max(0.0, dot(dir, brDir)), 1.80);\n" +
-            "    float directionalWeight = tlArc * 0.85 + brArc * 0.68;\n" +
-            "    float rimMask = clamp((thickOuterBand * 0.65 + wideInnerThickness * 0.45) * directionalWeight, 0.0, 0.92);\n" +
-            "    half3 outRgb = mix(interiorRgb, vividRimTint, half(rimMask));\n" +
-            "    return half4(outRgb * aa, half(aa));\n" +
-            "}\n";
-
-    // Subtle edge refraction shader for the icon itself when disc is touched/pressed
+            "\n" +
+            "    float2 dir = dist > 0.0001 ? normalize(p) : float2(0.0, -1.0);\n" +
+            "    float domeCurve = pow(clamp(dist, 0.0, 1.0), 1.45);\n" +
+            "    float bendStrength = (0.34 + 0.14 * uTouchBend) * radius;\n" +
+            "    float2 baseUv = uViewPos + fragCoord - dir * (domeCurve * bendStrength);\n" +
+            "\n" +
+            "    float caShift = smoothstep(0.42, 0.98, dist) * (2.3 + 0.9 * uTouchBend);\n" +
+            "    half rCh = sampleFrosted17(baseUv + dir * caShift, uBlurRadius).r;\n" +
+            "    half gCh = sampleFrosted17(baseUv, uBlurRadius).g;\n" +
+            "    half bCh = sampleFrosted17(baseUv - dir * caShift, uBlurRadius).b;\n" +
+            "    half3 glass = half3(rCh, gCh, bCh);\n" +
+            "\n" +
+            "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
+            "    glass = clamp(mix(half3(luma), glass, half(1.25)), half3(0.0), half3(1.0));\n" +
+            "\n" +
+            "    half3 bodyTint = uIsDark > 0.5 ? half3(0.10, 0.12, 0.17) : half3(0.96, 0.98, 1.0);\n" +
+            "    float bodyAlpha = uIsDark > 0.5 ? 0.22 : 0.16;\n" +
+            "    glass = mix(glass, bodyTint, half(bodyAlpha));\n" +
+            "\n" +
+            "    float pxFromEdge = (1.0 - dist) * radius;\n" +
+            "    float outerRim = smoothstep(3.6, 0.0, pxFromEdge);\n" +
+            "    float innerCaustic = smoothstep(11.5, 1.8, pxFromEdge);\n" +
+            "    float2 tlDir = normalize(float2(-0.68, -0.73));\n" +
+            "    float facing = dot(dir, tlDir);\n" +
+            "    float primarySpec = pow(clamp(facing * 0.5 + 0.5, 0.0, 1.0), 2.1);\n" +
+            "    float bounceSpec = pow(clamp(-facing * 0.5 + 0.5, 0.0, 1.0), 2.6);\n" +
+            "    float rimLight = outerRim * mix(0.18, 0.76, primarySpec) + innerCaustic * (0.24 * bounceSpec);\n" +
+            "    glass += half3(1.0) * half(rimLight);\n" +
+            "\n" +
+            "    return half4(clamp(glass, 0.0, 1.0) * half(aa), half(aa));\n" +
+            "}\n\n    // Subtle edge refraction shader for the icon itself when disc is touched/pressed
     private static final String AGSL_ICON_TOUCH_BEND =
             "uniform shader uIcon;\n" +
             "uniform vec2 uSize;\n" +
@@ -149,6 +195,10 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
 
     private static volatile Bitmap sWallpaperBitmap = null;
+    private static volatile Bitmap sScaledWallpaperBitmap = null;
+    private static volatile BitmapShader sWallpaperShader = null;
+    private static volatile int sScaledW = 0;
+    private static volatile int sScaledH = 0;
     private static volatile boolean sWallpaperFromRootView = false;
     private static volatile RuntimeShader sRefractionShader = null;
     private static volatile RuntimeShader sIconTouchShader = null;
@@ -220,6 +270,10 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
     public static void invalidateAllCachesAndRedraw() {
         sWallpaperBitmap = null;
+        sScaledWallpaperBitmap = null;
+        sWallpaperShader = null;
+        sScaledW = 0;
+        sScaledH = 0;
         sWallpaperFromRootView = false;
         PATCH_CACHE.clear();
         synchronized (TRACKED_SHORTCUTS) {
@@ -619,6 +673,26 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             }
         }
         enforcePlainDiscState(v);
+        if (v.getTag(0x5F4C5347) == null) {
+            v.setTag(0x5F4C5347, Boolean.TRUE);
+            v.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                private int lastX = Integer.MIN_VALUE;
+                private int lastY = Integer.MIN_VALUE;
+                private final int[] loc = new int[2];
+
+                @Override
+                public boolean onPreDraw() {
+                    if (!v.isAttachedToWindow()) return true;
+                    v.getLocationOnScreen(loc);
+                    if (loc[0] != lastX || loc[1] != lastY) {
+                        lastX = loc[0];
+                        lastY = loc[1];
+                        v.invalidate();
+                    }
+                    return true;
+                }
+            });
+        }
         v.invalidate();
     }
 
@@ -677,6 +751,101 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         setupShortcutView(rightSc, false);
     }
 
+    private static synchronized BitmapShader ensureScreenWallpaperShader(View anchorView) {
+        if (anchorView == null) return null;
+        int screenW = anchorView.getResources() != null ? anchorView.getResources().getDisplayMetrics().widthPixels : 1080;
+        int screenH = anchorView.getResources() != null ? anchorView.getResources().getDisplayMetrics().heightPixels : 2400;
+        if (screenW <= 0) screenW = 1080;
+        if (screenH <= 0) screenH = 2400;
+
+        if (sWallpaperShader != null && sScaledWallpaperBitmap != null
+                && !sScaledWallpaperBitmap.isRecycled()
+                && sScaledW == screenW && sScaledH == screenH) {
+            return sWallpaperShader;
+        }
+
+        Bitmap wp = ensureWallpaperBitmap(anchorView);
+        if (wp == null || wp.isRecycled()) return null;
+
+        try {
+            Bitmap scaled = Bitmap.createBitmap(screenW, screenH, Bitmap.Config.ARGB_8888);
+            Canvas sc = new Canvas(scaled);
+            float scale = Math.max((float) screenW / wp.getWidth(), (float) screenH / wp.getHeight());
+            float dx = (screenW - wp.getWidth() * scale) * 0.5f;
+            float dy = (screenH - wp.getHeight() * scale) * 0.5f;
+            Matrix m = new Matrix();
+            m.setScale(scale, scale);
+            m.postTranslate(dx, dy);
+            sc.drawBitmap(wp, m, BLUR_PAINT);
+
+            sScaledWallpaperBitmap = scaled;
+            sScaledW = screenW;
+            sScaledH = screenH;
+            sWallpaperShader = new BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            return sWallpaperShader;
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": ensureScreenWallpaperShader err: " + t);
+            return null;
+        }
+    }
+
+    private static Bitmap renderShortcutGlassOffscreenGpu(BitmapShader wpShader, int sizePx, float posX, float posY, float touchBend, boolean isDark) {
+        if (wpShader == null || sizePx <= 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null;
+        ImageReader reader = null;
+        HardwareRenderer renderer = null;
+        try {
+            reader = ImageReader.newInstance(
+                    sizePx, sizePx, PixelFormat.RGBA_8888, 1,
+                    HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
+            renderer = new HardwareRenderer();
+            renderer.setSurface(reader.getSurface());
+
+            RenderNode node = new RenderNode("ShortcutLiquidGlassSnapshot");
+            node.setPosition(0, 0, sizePx, sizePx);
+
+            RuntimeShader shader = new RuntimeShader(AGSL_PLAIN_REFRACTION);
+            shader.setInputShader("uWallpaper", wpShader);
+            shader.setFloatUniform("uViewPos", posX, posY);
+            shader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
+            shader.setFloatUniform("uBlurRadius", 18.0f);
+            shader.setFloatUniform("uTouchBend", touchBend);
+            shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
+
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setShader(shader);
+
+            android.graphics.RecordingCanvas rc = node.beginRecording(sizePx, sizePx);
+            rc.drawRect(0f, 0f, (float) sizePx, (float) sizePx, p);
+            node.endRecording();
+
+            renderer.setContentRoot(node);
+            renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
+
+            Image img = reader.acquireLatestImage();
+            if (img != null) {
+                HardwareBuffer hb = img.getHardwareBuffer();
+                if (hb != null) {
+                    Bitmap hwBmp = Bitmap.wrapHardwareBuffer(hb, null);
+                    Bitmap swBmp = hwBmp != null ? hwBmp.copy(Bitmap.Config.ARGB_8888, false) : null;
+                    if (hwBmp != null) hwBmp.recycle();
+                    hb.close();
+                    img.close();
+                    return swBmp;
+                }
+                img.close();
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (renderer != null) {
+                try { renderer.destroy(); } catch (Throwable ignored) {}
+            }
+            if (reader != null) {
+                try { reader.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
     private static void drawShortcutContent(View v, Canvas canvas) {
         if (v == null || canvas == null) return;
         int w = v.getWidth();
@@ -697,25 +866,53 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         circlePath.addCircle(radius, radius, radius, Path.Direction.CW);
         canvas.clipPath(circlePath);
 
-        Bitmap blurredPatch = getOrRenderBlurredPatch(v, sizePx);
+        TouchState tsForGlass = TOUCH_STATES.get(v);
+        float touchBend = (tsForGlass != null) ? tsForGlass.bendProgress : 0f;
+        int uiMode = v.getResources() != null
+                ? (v.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                : Configuration.UI_MODE_NIGHT_YES;
+        boolean isDark = (uiMode == Configuration.UI_MODE_NIGHT_YES);
+
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        float posX = loc[0] + left;
+        float posY = loc[1] + top;
+
+        BitmapShader wpShader = ensureScreenWallpaperShader(v);
         RuntimeShader shader = getRefractionShader();
 
-        if (blurredPatch != null && !blurredPatch.isRecycled()) {
-            if (shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                BitmapShader bgShader = new BitmapShader(blurredPatch, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-                shader.setInputShader("uBg", bgShader);
+        if (wpShader != null && shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (canvas.isHardwareAccelerated()) {
+                shader.setInputShader("uWallpaper", wpShader);
+                shader.setFloatUniform("uViewPos", posX, posY);
                 shader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
+                shader.setFloatUniform("uBlurRadius", 18.0f);
+                shader.setFloatUniform("uTouchBend", touchBend);
+                shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
                 GLASS_PAINT.setShader(shader);
                 canvas.drawRect(0f, 0f, (float) sizePx, (float) sizePx, GLASS_PAINT);
                 GLASS_PAINT.setShader(null);
             } else {
-                canvas.drawBitmap(blurredPatch, null, new Rect(0, 0, sizePx, sizePx), BLUR_PAINT);
+                Bitmap gpuSnap = renderShortcutGlassOffscreenGpu(wpShader, sizePx, posX, posY, touchBend, isDark);
+                if (gpuSnap != null) {
+                    canvas.drawBitmap(gpuSnap, 0f, 0f, null);
+                    gpuSnap.recycle();
+                } else {
+                    Bitmap blurredPatch = getOrRenderBlurredPatch(v, sizePx);
+                    if (blurredPatch != null && !blurredPatch.isRecycled()) {
+                        canvas.drawBitmap(blurredPatch, null, new Rect(0, 0, sizePx, sizePx), BLUR_PAINT);
+                    }
+                }
             }
         } else {
-            // Clean frosted glass fallback if wallpaper bitmap is unavailable
-            GLASS_PAINT.setShader(null);
-            GLASS_PAINT.setColor(0x38FFFFFF);
-            canvas.drawCircle(radius, radius, radius, GLASS_PAINT);
+            Bitmap blurredPatch = getOrRenderBlurredPatch(v, sizePx);
+            if (blurredPatch != null && !blurredPatch.isRecycled()) {
+                canvas.drawBitmap(blurredPatch, null, new Rect(0, 0, sizePx, sizePx), BLUR_PAINT);
+            } else {
+                GLASS_PAINT.setShader(null);
+                GLASS_PAINT.setColor(0x38FFFFFF);
+                canvas.drawCircle(radius, radius, radius, GLASS_PAINT);
+            }
         }
 
         if (v instanceof ImageView) {
