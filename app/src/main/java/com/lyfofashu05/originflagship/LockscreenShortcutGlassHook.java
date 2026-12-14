@@ -109,32 +109,50 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "\n" +
             "    float2 dir = dist > 0.0001 ? normalize(p) : float2(0.0, -1.0);\n" +
-            "    float lensZoom = mix(0.66, 1.0, pow(clamp(dist, 0.0, 1.0), 1.8));\n" +
-            "    float meniscusCurve = pow(clamp(dist, 0.0, 1.0), 2.35);\n" +
-            "    float edgePull = (0.58 + 0.18 * uTouchBend) * radius * meniscusCurve;\n" +
+            "    // Max convex droplet lens magnification + steep meniscus edge refraction\n" +
+            "    float lensZoom = mix(0.64, 1.0, pow(clamp(dist, 0.0, 1.0), 1.75));\n" +
+            "    float meniscusCurve = pow(clamp(dist, 0.0, 1.0), 2.30);\n" +
+            "    float edgePull = (0.60 + 0.18 * uTouchBend) * radius * meniscusCurve;\n" +
             "    float2 baseUv = uViewPos + center + rel * lensZoom - dir * edgePull;\n" +
             "\n" +
-            "    float caShift = smoothstep(0.45, 0.99, dist) * (4.4 + 1.4 * uTouchBend);\n" +
+            "    // Rich RGB chromatic dispersion along curved glass bevel\n" +
+            "    float caShift = smoothstep(0.40, 0.99, dist) * (5.2 + 1.6 * uTouchBend);\n" +
             "    half rCh = sampleCrystal17(baseUv + dir * caShift, uBlurRadius).r;\n" +
             "    half gCh = sampleCrystal17(baseUv, uBlurRadius).g;\n" +
             "    half bCh = sampleCrystal17(baseUv - dir * caShift, uBlurRadius).b;\n" +
             "    half3 glass = half3(rCh, gCh, bCh);\n" +
             "\n" +
+            "    // Vibrant crystal clarity\n" +
             "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    glass = clamp(mix(half3(luma), glass, half(1.32)), half3(0.0), half3(1.0));\n" +
-            "    half3 bodyTint = uIsDark > 0.5 ? half3(0.08, 0.11, 0.16) : half3(0.97, 0.99, 1.0);\n" +
-            "    glass = mix(glass, bodyTint, half(0.07));\n" +
+            "    glass = clamp(mix(half3(luma), glass, half(1.36)), half3(0.0), half3(1.0));\n" +
+            "    half3 bodyTint = uIsDark > 0.5 ? half3(0.09, 0.12, 0.18) : half3(0.97, 0.99, 1.0);\n" +
+            "    glass = mix(glass, bodyTint, half(0.09));\n" +
             "\n" +
-            "    float pxFromEdge = (1.0 - dist) * radius;\n" +
-            "    float sharpOuter = smoothstep(1.65, 0.0, pxFromEdge);\n" +
-            "    float softInner  = smoothstep(11.5, 1.4, pxFromEdge) * (1.0 - smoothstep(1.4, 0.0, pxFromEdge));\n" +
+            "    // 1) Internal diagonal glass dome shimmer (top-left light sweep + subtle lower caustic reflection)\n" +
             "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
             "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
-            "    float tlArc = pow(max(0.0, dot(dir, tlDir)), 4.6);\n" +
-            "    float brArc = pow(max(0.0, dot(dir, brDir)), 5.2);\n" +
-            "    float arcWeight = tlArc * 0.52 + brArc * 0.34;\n" +
-            "    float rimHighlight = (sharpOuter * 0.68 + softInner * 0.22) * arcWeight;\n" +
-            "    glass += half3(1.0) * half(rimHighlight);\n" +
+            "    float diagProj = dot(p, tlDir);\n" +
+            "    float upperSheen = pow(clamp(diagProj * 0.65 + 0.35, 0.0, 1.0), 2.8) * (1.0 - smoothstep(0.55, 0.98, dist));\n" +
+            "    float specularBand = exp(-pow((diagProj - 0.36) * 4.4, 2.0)) * (1.0 - smoothstep(0.65, 0.98, dist));\n" +
+            "    float lowerCausticGlow = pow(clamp(dot(p, brDir), 0.0, 1.0), 2.4) * smoothstep(0.35, 0.92, dist);\n" +
+            "\n" +
+            "    float interiorShimmer = upperSheen * 0.14 + specularBand * (0.16 + 0.08 * uTouchBend) + lowerCausticGlow * 0.13;\n" +
+            "    glass += half3(0.96, 0.985, 1.0) * half(interiorShimmer);\n" +
+            "\n" +
+            "    // 2) Top-Left & Bottom-Right ONLY Rim: sharp outer glint + soft inner feather (no 360 uniform ring)\n" +
+            "    float pxFromEdge = (1.0 - dist) * radius;\n" +
+            "    float sharpOuter = smoothstep(2.1, 0.0, pxFromEdge);\n" +
+            "    float softInner  = smoothstep(13.5, 1.6, pxFromEdge) * (1.0 - smoothstep(1.6, 0.0, pxFromEdge));\n" +
+            "    float tlArc = pow(max(0.0, dot(dir, tlDir)), 3.2);\n" +
+            "    float brArc = pow(max(0.0, dot(dir, brDir)), 3.8);\n" +
+            "    float boost = 1.0 + 0.35 * uTouchBend;\n" +
+            "    float arcWeight = (tlArc * 0.88 + brArc * 0.62) * boost;\n" +
+            "\n" +
+            "    // Prismatic tint on the outer specular rim\n" +
+            "    half3 prismRim = half3(1.0, 0.99, 0.98) * tlArc + half3(0.88, 0.96, 1.0) * brArc;\n" +
+            "    prismRim = normalize(max(prismRim, half3(0.001))) * 1.65;\n" +
+            "    float rimIntensity = (sharpOuter * 0.92 + softInner * 0.34) * arcWeight;\n" +
+            "    glass += clamp(prismRim, half3(0.85), half3(1.15)) * half(rimIntensity);\n" +
             "\n" +
             "    return half4(clamp(glass, 0.0, 1.0) * half(aa), half(aa));\n" +
             "}\n";
