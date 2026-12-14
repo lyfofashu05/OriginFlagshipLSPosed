@@ -342,6 +342,13 @@ public final class AgslLiquidGlassRenderer {
         return sTinyWp;
     }
 
+    private static float sampleLumaAt(Bitmap wp, int sw, int sh, int x, int y) {
+        int px = Math.max(0, Math.min(wp.getWidth() - 1, (int) ((x / (float) sw) * wp.getWidth())));
+        int py = Math.max(0, Math.min(wp.getHeight() - 1, (int) ((y / (float) sh) * wp.getHeight())));
+        int c = wp.getPixel(px, py);
+        return (0.2126f * Color.red(c) + 0.7152f * Color.green(c) + 0.0722f * Color.blue(c)) / 255f;
+    }
+
     private static boolean isDarkBehindView(View v) {
         if (v == null || v.getResources() == null) return true;
         int sw = v.getResources().getDisplayMetrics().widthPixels;
@@ -349,20 +356,31 @@ public final class AgslLiquidGlassRenderer {
         if (sw <= 0) sw = 1080;
         if (sh <= 0) sh = 2400;
 
+        // Higher sensitivity threshold (0.68f): dark & mid-tone/blue backgrounds flip to white;
+        // only genuinely bright/white areas stay dark.
+        final float DARK_THRESHOLD = 0.68f;
+
         Bitmap wp = getTinyWallpaper(v);
         if (wp != null && !wp.isRecycled()) {
             int[] loc = new int[2];
             v.getLocationOnScreen(loc);
-            int cx = loc[0] + v.getWidth() / 2;
-            int cy = loc[1] + v.getHeight() / 2;
-            int px = Math.max(0, Math.min(wp.getWidth() - 1, (int) ((cx / (float) sw) * wp.getWidth())));
-            int py = Math.max(0, Math.min(wp.getHeight() - 1, (int) ((cy / (float) sh) * wp.getHeight())));
-            int c = wp.getPixel(px, py);
-            float luma = (0.2126f * Color.red(c) + 0.7152f * Color.green(c) + 0.0722f * Color.blue(c)) / 255f;
-            return luma < 0.52f;
+            int w = Math.max(v.getWidth(), 1);
+            int h = Math.max(v.getHeight(), 1);
+            int cx = loc[0] + w / 2;
+            int cy = loc[1] + h / 2;
+            int dx = Math.max(w / 4, 8);
+            int dy = Math.max(h / 4, 8);
+
+            float avgLuma = (
+                    sampleLumaAt(wp, sw, sh, cx, cy) * 2f +
+                    sampleLumaAt(wp, sw, sh, cx - dx, cy - dy) +
+                    sampleLumaAt(wp, sw, sh, cx + dx, cy - dy) +
+                    sampleLumaAt(wp, sw, sh, cx - dx, cy + dy) +
+                    sampleLumaAt(wp, sw, sh, cx + dx, cy + dy)
+            ) / 6f;
+            return avgLuma < DARK_THRESHOLD;
         }
 
-        // Fallback to WallpaperColors / Night Mode
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && v.getContext() != null) {
                 WallpaperManager wm = WallpaperManager.getInstance(v.getContext().getApplicationContext());
@@ -373,7 +391,7 @@ public final class AgslLiquidGlassRenderer {
                     }
                     int pc = wc.getPrimaryColor().toArgb();
                     float luma = (0.2126f * Color.red(pc) + 0.7152f * Color.green(pc) + 0.0722f * Color.blue(pc)) / 255f;
-                    return luma < 0.52f;
+                    return luma < DARK_THRESHOLD;
                 }
             }
         } catch (Throwable ignored) {}
@@ -382,36 +400,61 @@ public final class AgslLiquidGlassRenderer {
         return mode == Configuration.UI_MODE_NIGHT_YES;
     }
 
+    private static boolean isColorPickerDot(View v) {
+        if (v == null) return false;
+        String cn = v.getClass().getName().toLowerCase();
+        if (cn.contains("color") || cn.contains("palette") || cn.contains("dot")) return true;
+        try {
+            if (v.getId() != View.NO_ID && v.getResources() != null) {
+                String idName = v.getResources().getResourceEntryName(v.getId()).toLowerCase();
+                if (idName.contains("color") || idName.contains("palette")) return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static void tintDrawables(Drawable[] drawables, int fg) {
+        if (drawables == null) return;
+        for (Drawable d : drawables) {
+            if (d != null) {
+                d.mutate().setColorFilter(fg, PorterDuff.Mode.SRC_IN);
+            }
+        }
+    }
+
     private static void applyAdaptiveMenuColors(View root, boolean isFunctionBar) {
         if (root == null || root.getVisibility() != View.VISIBLE) return;
+
         if (root instanceof TextView) {
             TextView tv = (TextView) root;
             boolean darkBg = isDarkBehindView(tv);
-            int fg = darkBg ? 0xF2FFFFFF : 0xEA121212;
+            int fg = darkBg ? 0xF5FFFFFF : 0xEA121212;
             tv.setTextColor(fg);
             if (darkBg) {
                 tv.setShadowLayer(2.5f, 0f, 1f, 0x38000000);
             } else {
                 tv.setShadowLayer(0f, 0f, 0f, 0);
             }
-            // Tint monochrome compound drawables on local menu items (skip colorful app shortcuts)
-            String cn = tv.getClass().getName();
-            if (!cn.contains("AppShortcut")) {
-                Drawable[] rel = tv.getCompoundDrawablesRelative();
-                for (Drawable d : rel) {
-                    if (d != null) d.mutate().setColorFilter(fg, PorterDuff.Mode.SRC_IN);
-                }
-            }
+            tintDrawables(tv.getCompoundDrawables(), fg);
+            tintDrawables(tv.getCompoundDrawablesRelative(), fg);
         } else if (root instanceof ImageView) {
-            // Only tint monochrome action icons (top function bar or local menu icons), never colorful app shortcuts or color dots
-            String cn = root.getClass().getName();
-            if (isFunctionBar || cn.contains("Function") || cn.contains("LocalShortcut")) {
+            if (!isColorPickerDot(root)) {
                 ImageView iv = (ImageView) root;
                 boolean darkBg = isDarkBehindView(iv);
-                int fg = darkBg ? 0xF2FFFFFF : 0xEA121212;
+                int fg = darkBg ? 0xF5FFFFFF : 0xEA121212;
                 iv.setImageTintList(ColorStateList.valueOf(fg));
+                iv.setColorFilter(fg, PorterDuff.Mode.SRC_IN);
+            }
+        } else if (!(root instanceof ViewGroup)) {
+            // Adapt thin separator / divider lines inside grouped context menu cards
+            int w = root.getWidth();
+            int h = root.getHeight();
+            if ((h > 0 && h <= 6 && w > 40) || (w > 0 && w <= 6 && h > 24)) {
+                boolean darkBg = isDarkBehindView(root);
+                root.setBackgroundColor(darkBg ? 0x30FFFFFF : 0x20000000);
             }
         }
+
         if (root instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) root;
             for (int i = 0; i < vg.getChildCount(); i++) {
