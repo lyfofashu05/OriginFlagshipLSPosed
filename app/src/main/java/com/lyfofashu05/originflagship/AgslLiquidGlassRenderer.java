@@ -1,7 +1,10 @@
 package com.lyfofashu05.originflagship;
 
+import android.app.WallpaperManager;
+import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -13,8 +16,10 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
@@ -27,8 +32,10 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
 /**
- * Kyant0/AndroidLiquidGlass AGSL Engine ported to native Android Views.
- * Uses a cycle-free offscreen Bitmap backdrop (no RenderNode DAG cycles) fed into Kyant0's AGSL RuntimeShader.
+ * Kyant0/AndroidLiquidGlass AGSL Engine for native Android Views:
+ * - Composites live Wallpaper + underlying Workspace (widgets/icons) into a cycle-free backdrop
+ * - Never captures Dock's or Folder's own icons
+ * - Subtle, compact TL & BR corner-only specular arcs (no harsh 360-degree white border)
  */
 public final class AgslLiquidGlassRenderer {
 
@@ -36,7 +43,7 @@ public final class AgslLiquidGlassRenderer {
     private static final float CAPTURE_SCALE = 0.5f;
     private static final long CAPTURE_INTERVAL_MS = 32L;
 
-    // Exact Kyant0 AGSL Lens + 7-Path ROYGCBP Chromatic Dispersion + Vibrancy + SDF Rim Highlight
+    // Kyant0 AGSL Lens + 7-Path ROYGCBP Chromatic Dispersion + Subtle Compact TL/BR Corner Rim
     private static final String KYANT0_LENS_AGSL =
             "uniform shader content;\n" +
             "uniform float2 size;\n" +
@@ -85,50 +92,55 @@ public final class AgslLiquidGlassRenderer {
             "    float rh = max(refractionHeight, 1.0);\n" +
             "    float edgeRatio = clamp(1.0 + d / rh, 0.0, 1.0);\n" +
             "    float2 grad = gradSdRoundedRectangle(centered, halfSize, r);\n" +
-            "    if (depthEffect > 0.5) {\n" +
-            "        float2 radial = normalize(centered + float2(1e-5));\n" +
-            "        grad = normalize(mix(grad, radial, 0.35));\n" +
-            "    }\n" +
+            "    float2 nSmooth = normalize(mix(grad, normalize(centered + float2(1e-5)), 0.35));\n" +
+            "    float2 refractDir = (depthEffect > 0.5) ? nSmooth : grad;\n" +
             "\n" +
             "    float dispMag = circleMap(edgeRatio) * refractionAmount;\n" +
-            "    float2 baseUv = coord + grad * dispMag;\n" +
+            "    float2 baseUv = coord + refractDir * dispMag;\n" +
             "\n" +
             "    float ca = chromaticAberration * circleMap(edgeRatio);\n" +
-            "    half4 cR = sampleClamped(baseUv + grad * (ca *  1.00));\n" +
-            "    half4 cO = sampleClamped(baseUv + grad * (ca *  0.66));\n" +
-            "    half4 cY = sampleClamped(baseUv + grad * (ca *  0.33));\n" +
+            "    half4 cR = sampleClamped(baseUv + refractDir * (ca *  1.00));\n" +
+            "    half4 cO = sampleClamped(baseUv + refractDir * (ca *  0.66));\n" +
+            "    half4 cY = sampleClamped(baseUv + refractDir * (ca *  0.33));\n" +
             "    half4 cG = sampleClamped(baseUv);\n" +
-            "    half4 cC = sampleClamped(baseUv + grad * (ca * -0.33));\n" +
-            "    half4 cB = sampleClamped(baseUv + grad * (ca * -0.66));\n" +
-            "    half4 cP = sampleClamped(baseUv + grad * (ca * -1.00));\n" +
+            "    half4 cC = sampleClamped(baseUv + refractDir * (ca * -0.33));\n" +
+            "    half4 cB = sampleClamped(baseUv + refractDir * (ca * -0.66));\n" +
+            "    half4 cP = sampleClamped(baseUv + refractDir * (ca * -1.00));\n" +
             "\n" +
             "    half3 rgb = half3(\n" +
             "        (cR.r * 0.45 + cO.r * 0.35 + cY.r * 0.20),\n" +
             "        (cY.g * 0.20 + cG.g * 0.55 + cC.g * 0.25),\n" +
             "        (cC.b * 0.20 + cB.b * 0.45 + cP.b * 0.35)\n" +
             "    );\n" +
-            "    half alpha = max(cG.a, half(0.0));\n" +
             "\n" +
             "    half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    rgb = clamp(mix(half3(luma), rgb, half(1.38)), half3(0.0), half3(1.0));\n" +
+            "    rgb = clamp(mix(half3(luma), rgb, half(1.32)), half3(0.0), half3(1.0));\n" +
             "\n" +
-            "    half3 tintRgb = mix(half3(1.0, 1.0, 1.0), half3(0.06, 0.08, 0.12), half(darkMode));\n" +
-            "    float tintAmt = mix(0.12, 0.18, darkMode);\n" +
+            "    // Subtle Light/Dark glass tint\n" +
+            "    half3 tintRgb = mix(half3(1.0, 1.0, 1.0), half3(0.05, 0.07, 0.11), half(darkMode));\n" +
+            "    float tintAmt = mix(0.11, 0.16, darkMode);\n" +
             "    rgb = mix(rgb, tintRgb, half(tintAmt));\n" +
-            "    alpha = max(alpha, half(tintAmt));\n" +
             "\n" +
-            "    float2 lightDir = normalize(float2(-0.7071, -0.7071));\n" +
-            "    float tlSpec = pow(max(dot(grad, lightDir), 0.0), 2.2);\n" +
-            "    float brSpec = pow(max(dot(grad, -lightDir), 0.0), 2.6) * 0.72;\n" +
-            "    float rimBand = smoothstep(-3.2, -0.4, d);\n" +
-            "    float innerGlow = exp(-max(-d, 0.0) / 10.0) * 0.22;\n" +
-            "    float highlight = (rimBand * 0.72 + innerGlow) * (0.14 + tlSpec * 0.86 + brSpec);\n" +
+            "    // Compact, subtle TL & BR corner-only refracted rim (zero 360-degree harsh white outline)\n" +
+            "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
+            "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
+            "    float tlArc = pow(smoothstep(0.42, 0.98, dot(nSmooth, tlDir)), 2.3);\n" +
+            "    float brArc = pow(smoothstep(0.46, 0.98, dot(nSmooth, brDir)), 2.5);\n" +
+            "    float arcWeight = tlArc * 0.95 + brArc * 0.75;\n" +
             "\n" +
-            "    rgb = clamp(rgb + half3(highlight), half3(0.0), half3(1.0));\n" +
-            "    alpha = clamp(max(alpha, half(highlight)), half(0.0), half(1.0)) * half(edgeAlpha * clamp(alphaScale, 0.0, 1.0));\n" +
-            "    return half4(rgb * alpha, alpha);\n" +
+            "    float inward = max(-d, 0.0);\n" +
+            "    float rimCore = exp(-pow(inward / 4.6, 1.75));\n" +
+            "    float rimFeather = exp(-pow(inward / 11.5, 1.6)) * 0.32;\n" +
+            "    float rimGain = clamp((rimCore + rimFeather) * arcWeight * 0.46, 0.0, 0.56);\n" +
+            "\n" +
+            "    half3 rimColor = clamp(rgb * half(1.32) + half3(0.14, 0.17, 0.20), half3(0.0), half3(1.0));\n" +
+            "    rgb = mix(rgb, rimColor, half(rimGain));\n" +
+            "\n" +
+            "    float outAlpha = edgeAlpha * clamp(alphaScale, 0.0, 1.0);\n" +
+            "    return half4(clamp(rgb, half3(0.0), half3(1.0)) * half(outAlpha), half(outAlpha));\n" +
             "}\n";
 
+    // Subtle, compact TL & BR corner-only rim overlay (for Paint-injection & folder top rim)
     private static final String KYANT0_RIM_AGSL =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -140,12 +152,17 @@ public final class AgslLiquidGlassRenderer {
             "    return length(max(cornerCoord, 0.0)) + min(max(cornerCoord.x, cornerCoord.y), 0.0) - radius;\n" +
             "}\n" +
             "\n" +
-            "float2 gradSdRoundedRectangle(float2 coord, float2 halfSize, float radius) {\n" +
-            "    float2 inner = halfSize - float2(radius);\n" +
-            "    float2 q = abs(coord) - inner;\n" +
-            "    float2 s = float2(coord.x >= 0.0 ? 1.0 : -1.0, coord.y >= 0.0 ? 1.0 : -1.0);\n" +
-            "    if (q.x >= 0.0 && q.y >= 0.0) return normalize(q + float2(1e-5)) * s;\n" +
-            "    return (q.x > q.y) ? float2(s.x, 0.0) : float2(0.0, s.y);\n" +
+            "float2 smoothGlassNormal(float2 rel, float2 halfSize, float r) {\n" +
+            "    float2 inner = max(halfSize - float2(r), float2(0.001));\n" +
+            "    float2 q = abs(rel) - inner;\n" +
+            "    float2 s = float2(rel.x >= 0.0 ? 1.0 : -1.0, rel.y >= 0.0 ? 1.0 : -1.0);\n" +
+            "    float2 grad = (max(q.x, q.y) > 0.0)\n" +
+            "        ? s * max(q, float2(0.0))\n" +
+            "        : (q.x > q.y ? float2(s.x, 0.0) : float2(0.0, s.y));\n" +
+            "    float len = length(grad);\n" +
+            "    float2 nBox = len > 0.0001 ? (grad / len) : float2(0.0, -1.0);\n" +
+            "    float2 nRad = normalize(rel + float2(0.0001));\n" +
+            "    return normalize(mix(nBox, nRad, 0.36));\n" +
             "}\n" +
             "\n" +
             "half4 main(float2 fragCoord) {\n" +
@@ -153,19 +170,24 @@ public final class AgslLiquidGlassRenderer {
             "    float2 center = (uRect.xy + uRect.zw) * 0.5;\n" +
             "    float2 halfSize = size * 0.5;\n" +
             "    float r = clamp(uRadius, 1.0, min(halfSize.x, halfSize.y));\n" +
-            "    float2 centered = fragCoord - center;\n" +
-            "    float d = sdRoundedRectangle(centered, halfSize, r);\n" +
-            "    float aa = smoothstep(0.5, -0.5, d);\n" +
-            "    if (aa <= 0.001) return half4(0.0);\n" +
+            "    float2 rel = fragCoord - center;\n" +
+            "    float d = sdRoundedRectangle(rel, halfSize, r);\n" +
+            "    float aa = smoothstep(0.75, -0.75, d);\n" +
+            "    if (aa <= 0.001 || d < -22.0) return half4(0.0);\n" +
             "\n" +
-            "    float2 grad = gradSdRoundedRectangle(centered, halfSize, r);\n" +
-            "    float2 lightDir = normalize(float2(-0.7071, -0.7071));\n" +
-            "    float tlSpec = pow(max(dot(grad, lightDir), 0.0), 2.2);\n" +
-            "    float brSpec = pow(max(dot(grad, -lightDir), 0.0), 2.6) * 0.72;\n" +
-            "    float rimBand = smoothstep(-3.2, -0.4, d);\n" +
-            "    float innerGlow = exp(-max(-d, 0.0) / 10.0) * 0.20;\n" +
-            "    float highlight = (rimBand * 0.68 + innerGlow) * (0.12 + tlSpec * 0.88 + brSpec) * aa * clamp(uAlphaScale, 0.0, 1.0);\n" +
-            "    return half4(half3(highlight), half(highlight));\n" +
+            "    float2 n2 = smoothGlassNormal(rel, halfSize, r);\n" +
+            "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
+            "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
+            "    float tlArc = pow(smoothstep(0.42, 0.98, dot(n2, tlDir)), 2.3);\n" +
+            "    float brArc = pow(smoothstep(0.46, 0.98, dot(n2, brDir)), 2.5);\n" +
+            "    float arcWeight = tlArc * 0.95 + brArc * 0.75;\n" +
+            "\n" +
+            "    float inward = max(-d, 0.0);\n" +
+            "    float rimCore = exp(-pow(inward / 4.6, 1.75));\n" +
+            "    float rimFeather = exp(-pow(inward / 11.5, 1.6)) * 0.32;\n" +
+            "    float alpha = clamp((rimCore + rimFeather) * arcWeight * 0.44, 0.0, 0.54) * aa * clamp(uAlphaScale, 0.0, 1.0);\n" +
+            "    half3 rimColor = half3(0.90, 0.96, 1.0);\n" +
+            "    return half4(rimColor * half(alpha), half(alpha));\n" +
             "}\n";
 
     private static final class BackdropHolder {
@@ -177,16 +199,24 @@ public final class AgslLiquidGlassRenderer {
         int lastH = 0;
         long lastCaptureMs = 0L;
         boolean hookedPreDraw = false;
+        boolean includeWorkspace = false;
     }
 
     private static volatile RuntimeShader sLensShader = null;
     private static volatile RuntimeShader sRimShader = null;
     private static volatile boolean sFailed = false;
     private static final Paint sPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint sWpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private static final WeakHashMap<View, BackdropHolder> sHolders = new WeakHashMap<>();
     private static final ThreadLocal<Boolean> sCapturingBackdrop = new ThreadLocal<Boolean>() {
         @Override protected Boolean initialValue() { return Boolean.FALSE; }
     };
+
+    private static volatile Bitmap sScaledWp = null;
+    private static volatile int sWpW = 0;
+    private static volatile int sWpH = 0;
+    private static volatile int sWpId = -1;
+    private static volatile long sLastWpCheckMs = 0L;
 
     private AgslLiquidGlassRenderer() {}
 
@@ -231,12 +261,115 @@ public final class AgslLiquidGlassRenderer {
         return sRimShader;
     }
 
+    private static synchronized Bitmap ensureWallpaperBitmap(View anchor) {
+        if (anchor == null || anchor.getContext() == null) return sScaledWp;
+        int sw = anchor.getResources() != null ? anchor.getResources().getDisplayMetrics().widthPixels : 1080;
+        int sh = anchor.getResources() != null ? anchor.getResources().getDisplayMetrics().heightPixels : 2400;
+        if (sw <= 0) sw = 1080;
+        if (sh <= 0) sh = 2400;
+
+        Context appCtx = anchor.getContext().getApplicationContext();
+        int curId = sWpId;
+        long now = SystemClock.uptimeMillis();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && (now - sLastWpCheckMs > 1500L || sScaledWp == null)) {
+            sLastWpCheckMs = now;
+            try {
+                curId = WallpaperManager.getInstance(appCtx).getWallpaperId(WallpaperManager.FLAG_SYSTEM);
+            } catch (Throwable ignored) {}
+        }
+
+        if (sScaledWp != null && !sScaledWp.isRecycled() && sWpW == sw && sWpH == sh && curId == sWpId) {
+            return sScaledWp;
+        }
+
+        Bitmap raw = null;
+        try {
+            WallpaperManager wm = WallpaperManager.getInstance(appCtx);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                ParcelFileDescriptor pfd = null;
+                try {
+                    pfd = wm.getWallpaperFile(WallpaperManager.FLAG_SYSTEM);
+                    if (pfd != null) {
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                        raw = BitmapFactory.decodeFileDescriptor(pfd.getFileDescriptor(), null, opts);
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (pfd != null) try { pfd.close(); } catch (Throwable ignored) {}
+                }
+            }
+            if (raw == null) {
+                Drawable d = null;
+                try { d = wm.peekDrawable(); } catch (Throwable ignored) {}
+                if (d == null) try { d = wm.getDrawable(); } catch (Throwable ignored) {}
+                if (d instanceof BitmapDrawable) {
+                    Bitmap b = ((BitmapDrawable) d).getBitmap();
+                    if (b != null && !b.isRecycled()) raw = b.copy(Bitmap.Config.ARGB_8888, false);
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        if (raw == null || raw.isRecycled() || raw.getWidth() <= 16 || raw.getHeight() <= 16) {
+            return sScaledWp;
+        }
+
+        try {
+            int tw = Math.max(16, Math.round(sw * CAPTURE_SCALE));
+            int th = Math.max(16, Math.round(sh * CAPTURE_SCALE));
+            Bitmap scaled = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
+            Canvas sc = new Canvas(scaled);
+            float scale = Math.max((float) tw / raw.getWidth(), (float) th / raw.getHeight());
+            float dx = (tw - raw.getWidth() * scale) * 0.5f;
+            float dy = (th - raw.getHeight() * scale) * 0.5f;
+            Matrix m = new Matrix();
+            m.setScale(scale, scale);
+            m.postTranslate(dx, dy);
+            sc.drawBitmap(raw, m, sWpPaint);
+            raw.recycle();
+
+            sScaledWp = scaled;
+            sWpW = sw;
+            sWpH = sh;
+            sWpId = curId;
+        } catch (Throwable ignored) {}
+
+        return sScaledWp;
+    }
+
+    private static View findPopupRoot(View v) {
+        View cur = v;
+        while (cur != null) {
+            String cn = cur.getClass().getName();
+            if (cn.contains("PopupContainerWithArrow") || cn.contains("ArrowPopup")) {
+                return cur;
+            }
+            if (cur.getParent() instanceof View) {
+                cur = (View) cur.getParent();
+            } else {
+                break;
+            }
+        }
+        return null;
+    }
+
+    private static boolean shouldCaptureWorkspace(View host) {
+        if (host == null) return false;
+        String cn = host.getClass().getName();
+        // Dock & Folder blur views sit directly over the wallpaper (capturing root.draw() would capture their own icons!)
+        if (cn.contains("NinePatchInsideBlurView") || cn.contains("OriginFolderIconBlurView")) {
+            return false;
+        }
+        return true;
+    }
+
     private static BackdropHolder ensurePreDrawCapture(final View host) {
         BackdropHolder holder;
         synchronized (sHolders) {
             holder = sHolders.get(host);
             if (holder == null) {
                 holder = new BackdropHolder();
+                holder.includeWorkspace = shouldCaptureWorkspace(host);
                 sHolders.put(host, holder);
             }
         }
@@ -257,8 +390,6 @@ public final class AgslLiquidGlassRenderer {
                     int w = host.getWidth();
                     int h = host.getHeight();
                     if (w <= 8 || h <= 8) return true;
-                    View root = host.getRootView();
-                    if (root == null || root == host) return true;
 
                     try {
                         int bw = Math.max(4, Math.round(w * CAPTURE_SCALE));
@@ -274,24 +405,47 @@ public final class AgslLiquidGlassRenderer {
                         hRef.lastH = h;
                         hRef.lastCaptureMs = now;
 
-                        int[] hostLoc = new int[2];
-                        int[] rootLoc = new int[2];
-                        host.getLocationInWindow(hostLoc);
-                        root.getLocationInWindow(rootLoc);
-                        float dx = hostLoc[0] - rootLoc[0];
-                        float dy = hostLoc[1] - rootLoc[1];
+                        int[] screenLoc = new int[2];
+                        host.getLocationOnScreen(screenLoc);
 
-                        hRef.bitmap.eraseColor(Color.TRANSPARENT);
-                        int save = hRef.canvas.save();
-                        hRef.canvas.scale(CAPTURE_SCALE, CAPTURE_SCALE);
-                        hRef.canvas.translate(-dx, -dy);
+                        hRef.bitmap.eraseColor(isDarkTheme(host) ? 0xFF101824 : 0xFFE8F0F8);
 
-                        sCapturingBackdrop.set(Boolean.TRUE);
-                        try {
-                            root.draw(hRef.canvas);
-                        } finally {
-                            sCapturingBackdrop.set(Boolean.FALSE);
-                            hRef.canvas.restoreToCount(save);
+                        // 1. Base layer: exact screen-aligned Wallpaper (SurfaceFlinger layer)
+                        Bitmap wp = ensureWallpaperBitmap(host);
+                        if (wp != null && !wp.isRecycled()) {
+                            int saveWp = hRef.canvas.save();
+                            hRef.canvas.translate(-screenLoc[0] * CAPTURE_SCALE, -screenLoc[1] * CAPTURE_SCALE);
+                            hRef.canvas.drawBitmap(wp, 0f, 0f, sWpPaint);
+                            hRef.canvas.restoreToCount(saveWp);
+                        }
+
+                        // 2. Live Workspace layer (ONLY for floating overlays like Context Menu, never Dock/Folder!)
+                        if (hRef.includeWorkspace) {
+                            View root = host.getRootView();
+                            if (root != null && root != host) {
+                                int[] hostWin = new int[2];
+                                int[] rootWin = new int[2];
+                                host.getLocationInWindow(hostWin);
+                                root.getLocationInWindow(rootWin);
+                                float dx = hostWin[0] - rootWin[0];
+                                float dy = hostWin[1] - rootWin[1];
+
+                                View popupRoot = findPopupRoot(host);
+                                int prevVis = popupRoot != null ? popupRoot.getVisibility() : View.VISIBLE;
+                                int saveRoot = hRef.canvas.save();
+                                hRef.canvas.scale(CAPTURE_SCALE, CAPTURE_SCALE);
+                                hRef.canvas.translate(-dx, -dy);
+
+                                sCapturingBackdrop.set(Boolean.TRUE);
+                                try {
+                                    if (popupRoot != null) popupRoot.setVisibility(View.INVISIBLE);
+                                    root.draw(hRef.canvas);
+                                } finally {
+                                    if (popupRoot != null) popupRoot.setVisibility(prevVis);
+                                    sCapturingBackdrop.set(Boolean.FALSE);
+                                    hRef.canvas.restoreToCount(saveRoot);
+                                }
+                            }
                         }
                     } catch (Throwable t) {
                         sCapturingBackdrop.set(Boolean.FALSE);
@@ -356,7 +510,7 @@ public final class AgslLiquidGlassRenderer {
     }
 
     public static void applyLiveRefractionEffect(View target, float radiusPx) {
-        // No-op: handled via cycle-free Bitmap backdrop + Kyant0 AGSL RuntimeShader
+        // Handled via composite backdrop + Kyant0 AGSL RuntimeShader
     }
 
     public static boolean injectRimIntoPaintBefore(
