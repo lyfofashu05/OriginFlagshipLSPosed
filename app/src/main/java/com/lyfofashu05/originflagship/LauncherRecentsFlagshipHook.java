@@ -833,6 +833,48 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
+        // 3b) Exact Vivo Long-Press Context Menu Cards (confirmed from BBKLauncher2 DEX):
+        //     - PopupContainerFunctionView: standalone top action pill ([Uninstall | App Info | Share])
+        //     - PopupContainerBubbleView: each grouped card block ([Remove/App clone/Widgets], [New Private tab/New tab], or Folder menu cards)
+        for (String exactPopupCardClsName : new String[]{
+                "com.bbk.launcher2.launcherBasic.shortcut.PopupContainerFunctionView",
+                "com.bbk.launcher2.launcherBasic.shortcut.PopupContainerBubbleView"
+        }) {
+            Class<?> pcCls = XposedHelpers.findClassIfExists(exactPopupCardClsName, cl);
+            if (pcCls == null) continue;
+            final float radDp = exactPopupCardClsName.endsWith("PopupContainerFunctionView") ? 18f : 20f;
+            try {
+                XposedBridge.hookAllConstructors(pcCls, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof View) {
+                            ((View) param.thisObject).setWillNotDraw(false);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+
+            try {
+                XposedBridge.hookAllMethods(pcCls, "dispatchDraw", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                        if (!(param.thisObject instanceof View) || param.args == null || !(param.args[0] instanceof Canvas)) return;
+                        View card = (View) param.thisObject;
+                        if (card.getVisibility() != View.VISIBLE || card.getAlpha() <= 0.05f) return;
+                        int w = card.getWidth();
+                        int h = card.getHeight();
+                        if (w > 24 && h > 20) {
+                            float rad = AgslLiquidGlassRenderer.dp(card, radDp);
+                            AgslLiquidGlassRenderer.applyLiveRefractionEffect(card, rad);
+                            AgslLiquidGlassRenderer.drawSoftRefractedRim(
+                                    (Canvas) param.args[0], card, 0f, 0f, w, h, rad, card.getAlpha());
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
         Class<?> folderIconCls = XposedHelpers.findClassIfExists(
                 "com.bbk.launcher2.ui.folder.FolderIcon", cl);
         if (folderIconCls != null) {
