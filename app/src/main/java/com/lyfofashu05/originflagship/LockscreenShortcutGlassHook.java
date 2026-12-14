@@ -136,7 +136,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    glass += half3(1.0) * half(rimLight);\n" +
             "\n" +
             "    return half4(clamp(glass, 0.0, 1.0) * half(aa), half(aa));\n" +
-            "}\n\n    // Subtle edge refraction shader for the icon itself when disc is touched/pressed
+            "}\n";
+
+    // Subtle edge refraction shader for the icon itself when disc is touched/pressed
     private static final String AGSL_ICON_TOUCH_BEND =
             "uniform shader uIcon;\n" +
             "uniform vec2 uSize;\n" +
