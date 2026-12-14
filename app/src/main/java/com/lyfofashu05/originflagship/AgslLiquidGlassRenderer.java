@@ -1,23 +1,25 @@
 package com.lyfofashu05.originflagship;
 
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
-import android.graphics.RecordingCanvas;
 import android.graphics.Rect;
-import android.graphics.RenderEffect;
-import android.graphics.RenderNode;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewTreeObserver;
 
 import java.util.WeakHashMap;
 
@@ -25,12 +27,14 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
 /**
- * Kyant0/AndroidLiquidGlass AGSL Engine ported to native Android Views via live GPU RenderNode backdrop.
- * Reusable across BBKLauncher2 (Dock, Folders, Context Menus) and SystemUI (QS, Notifications).
+ * Kyant0/AndroidLiquidGlass AGSL Engine ported to native Android Views.
+ * Uses a cycle-free offscreen Bitmap backdrop (no RenderNode DAG cycles) fed into Kyant0's AGSL RuntimeShader.
  */
 public final class AgslLiquidGlassRenderer {
 
     private static final String TAG = "AgslLiquidGlassRenderer";
+    private static final float CAPTURE_SCALE = 0.5f;
+    private static final long CAPTURE_INTERVAL_MS = 32L;
 
     // Exact Kyant0 AGSL Lens + 7-Path ROYGCBP Chromatic Dispersion + Vibrancy + SDF Rim Highlight
     private static final String KYANT0_LENS_AGSL =
@@ -42,6 +46,7 @@ public final class AgslLiquidGlassRenderer {
             "uniform float depthEffect;\n" +
             "uniform float chromaticAberration;\n" +
             "uniform float darkMode;\n" +
+            "uniform float alphaScale;\n" +
             "\n" +
             "float sdRoundedRectangle(float2 coord, float2 halfSize, float radius) {\n" +
             "    float2 cornerCoord = abs(coord) - (halfSize - float2(radius));\n" +
@@ -74,7 +79,6 @@ public final class AgslLiquidGlassRenderer {
             "    float2 centered = coord - halfSize;\n" +
             "    float d = sdRoundedRectangle(centered, halfSize, r);\n" +
             "\n" +
-            "    // +/- 0.5px SDF anti-aliased boundary (Kyant0)\n" +
             "    float edgeAlpha = smoothstep(0.5, -0.5, d);\n" +
             "    if (edgeAlpha <= 0.001) return half4(0.0);\n" +
             "\n" +
@@ -86,11 +90,9 @@ public final class AgslLiquidGlassRenderer {
             "        grad = normalize(mix(grad, radial, 0.35));\n" +
             "    }\n" +
             "\n" +
-            "    // Kyant0 circleMap lens displacement\n" +
             "    float dispMag = circleMap(edgeRatio) * refractionAmount;\n" +
             "    float2 baseUv = coord + grad * dispMag;\n" +
             "\n" +
-            "    // 7-path ROYGCBP chromatic dispersion for prism fringes at corners\n" +
             "    float ca = chromaticAberration * circleMap(edgeRatio);\n" +
             "    half4 cR = sampleClamped(baseUv + grad * (ca *  1.00));\n" +
             "    half4 cO = sampleClamped(baseUv + grad * (ca *  0.66));\n" +
@@ -107,17 +109,14 @@ public final class AgslLiquidGlassRenderer {
             "    );\n" +
             "    half alpha = max(cG.a, half(0.0));\n" +
             "\n" +
-            "    // Kyant0 vibrancy (saturation boost)\n" +
             "    half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));\n" +
             "    rgb = clamp(mix(half3(luma), rgb, half(1.38)), half3(0.0), half3(1.0));\n" +
             "\n" +
-            "    // Subtle Light/Dark surface cover tint\n" +
             "    half3 tintRgb = mix(half3(1.0, 1.0, 1.0), half3(0.06, 0.08, 0.12), half(darkMode));\n" +
             "    float tintAmt = mix(0.12, 0.18, darkMode);\n" +
             "    rgb = mix(rgb, tintRgb, half(tintAmt));\n" +
             "    alpha = max(alpha, half(tintAmt));\n" +
             "\n" +
-            "    // Kyant0 Highlight.Default directional SDF rim lighting\n" +
             "    float2 lightDir = normalize(float2(-0.7071, -0.7071));\n" +
             "    float tlSpec = pow(max(dot(grad, lightDir), 0.0), 2.2);\n" +
             "    float brSpec = pow(max(dot(grad, -lightDir), 0.0), 2.6) * 0.72;\n" +
@@ -126,11 +125,10 @@ public final class AgslLiquidGlassRenderer {
             "    float highlight = (rimBand * 0.72 + innerGlow) * (0.14 + tlSpec * 0.86 + brSpec);\n" +
             "\n" +
             "    rgb = clamp(rgb + half3(highlight), half3(0.0), half3(1.0));\n" +
-            "    alpha = clamp(max(alpha, half(highlight)), half(0.0), half(1.0)) * half(edgeAlpha);\n" +
+            "    alpha = clamp(max(alpha, half(highlight)), half(0.0), half(1.0)) * half(edgeAlpha * clamp(alphaScale, 0.0, 1.0));\n" +
             "    return half4(rgb * alpha, alpha);\n" +
             "}\n";
 
-    // Standalone Kyant0 Highlight.Default SDF Rim (for Paint-injection & lightweight overlays)
     private static final String KYANT0_RIM_AGSL =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -170,10 +168,22 @@ public final class AgslLiquidGlassRenderer {
             "    return half4(half3(highlight), half(highlight));\n" +
             "}\n";
 
+    private static final class BackdropHolder {
+        Bitmap bitmap;
+        Canvas canvas;
+        BitmapShader shader;
+        final Matrix shaderMatrix = new Matrix();
+        int lastW = 0;
+        int lastH = 0;
+        long lastCaptureMs = 0L;
+        boolean hookedPreDraw = false;
+    }
+
+    private static volatile RuntimeShader sLensShader = null;
     private static volatile RuntimeShader sRimShader = null;
     private static volatile boolean sFailed = false;
     private static final Paint sPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private static final WeakHashMap<View, RenderNode> sBackdropNodes = new WeakHashMap<>();
+    private static final WeakHashMap<View, BackdropHolder> sHolders = new WeakHashMap<>();
     private static final ThreadLocal<Boolean> sCapturingBackdrop = new ThreadLocal<Boolean>() {
         @Override protected Boolean initialValue() { return Boolean.FALSE; }
     };
@@ -195,6 +205,19 @@ public final class AgslLiquidGlassRenderer {
         return dpVal * d;
     }
 
+    private static RuntimeShader getLensShader() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || sFailed) return null;
+        if (sLensShader == null) {
+            try {
+                sLensShader = new RuntimeShader(KYANT0_LENS_AGSL);
+            } catch (Throwable t) {
+                sFailed = true;
+                XposedBridge.log(TAG + ": Lens AGSL err: " + t);
+            }
+        }
+        return sLensShader;
+    }
+
     private static RuntimeShader getRimShader() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || sFailed) return null;
         if (sRimShader == null) {
@@ -208,79 +231,110 @@ public final class AgslLiquidGlassRenderer {
         return sRimShader;
     }
 
-    /**
-     * Captures the live underlying View hierarchy into a GPU RenderNode and applies Kyant0's
-     * chained Blur + AGSL Lens + 7-path Chromatic Dispersion RenderEffect.
-     */
+    private static BackdropHolder ensurePreDrawCapture(final View host) {
+        BackdropHolder holder;
+        synchronized (sHolders) {
+            holder = sHolders.get(host);
+            if (holder == null) {
+                holder = new BackdropHolder();
+                sHolders.put(host, holder);
+            }
+        }
+
+        if (!holder.hookedPreDraw && host.isAttachedToWindow()) {
+            holder.hookedPreDraw = true;
+            final BackdropHolder hRef = holder;
+            host.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                @Override
+                public boolean onPreDraw() {
+                    if (isCapturingBackdrop() || !host.isAttachedToWindow() || host.getVisibility() != View.VISIBLE) {
+                        return true;
+                    }
+                    long now = SystemClock.uptimeMillis();
+                    if (now - hRef.lastCaptureMs < CAPTURE_INTERVAL_MS && hRef.shader != null) {
+                        return true;
+                    }
+                    int w = host.getWidth();
+                    int h = host.getHeight();
+                    if (w <= 8 || h <= 8) return true;
+                    View root = host.getRootView();
+                    if (root == null || root == host) return true;
+
+                    try {
+                        int bw = Math.max(4, Math.round(w * CAPTURE_SCALE));
+                        int bh = Math.max(4, Math.round(h * CAPTURE_SCALE));
+                        if (hRef.bitmap == null || hRef.bitmap.isRecycled() || hRef.bitmap.getWidth() != bw || hRef.bitmap.getHeight() != bh) {
+                            hRef.bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                            hRef.canvas = new Canvas(hRef.bitmap);
+                            hRef.shader = new BitmapShader(hRef.bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                            hRef.shaderMatrix.setScale(1f / CAPTURE_SCALE, 1f / CAPTURE_SCALE);
+                            hRef.shader.setLocalMatrix(hRef.shaderMatrix);
+                        }
+                        hRef.lastW = w;
+                        hRef.lastH = h;
+                        hRef.lastCaptureMs = now;
+
+                        int[] hostLoc = new int[2];
+                        int[] rootLoc = new int[2];
+                        host.getLocationInWindow(hostLoc);
+                        root.getLocationInWindow(rootLoc);
+                        float dx = hostLoc[0] - rootLoc[0];
+                        float dy = hostLoc[1] - rootLoc[1];
+
+                        hRef.bitmap.eraseColor(Color.TRANSPARENT);
+                        int save = hRef.canvas.save();
+                        hRef.canvas.scale(CAPTURE_SCALE, CAPTURE_SCALE);
+                        hRef.canvas.translate(-dx, -dy);
+
+                        sCapturingBackdrop.set(Boolean.TRUE);
+                        try {
+                            root.draw(hRef.canvas);
+                        } finally {
+                            sCapturingBackdrop.set(Boolean.FALSE);
+                            hRef.canvas.restoreToCount(save);
+                        }
+                    } catch (Throwable t) {
+                        sCapturingBackdrop.set(Boolean.FALSE);
+                    }
+                    return true;
+                }
+            });
+        }
+        return holder;
+    }
+
     public static void drawLiquidGlass(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
         if (canvas == null || host == null || r <= l || b <= t || alphaScale <= 0.01f) return;
         if (isCapturingBackdrop()) return;
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || sFailed || !canvas.isHardwareAccelerated()) {
+        RuntimeShader lensShader = getLensShader();
+        if (lensShader == null) {
             drawSoftRefractedRim(canvas, host, l, t, r, b, radius, alphaScale);
             return;
         }
 
-        int w = Math.round(r - l);
-        int h = Math.round(b - t);
-        if (w <= 8 || h <= 8) return;
-
-        View root = host.getRootView();
-        if (root == null || root == host) {
-            drawSoftRefractedRim(canvas, host, l, t, r, b, radius, alphaScale);
-            return;
-        }
-
-        try {
-            RenderNode node;
-            synchronized (sBackdropNodes) {
-                node = sBackdropNodes.get(host);
-                if (node == null) {
-                    node = new RenderNode("Kyant0GlassBackdrop");
-                    sBackdropNodes.put(host, node);
-                }
-            }
-
-            node.setPosition(0, 0, w, h);
-            node.setAlpha(Math.max(0f, Math.min(1f, alphaScale)));
-
-            int[] hostLoc = new int[2];
-            int[] rootLoc = new int[2];
-            host.getLocationInWindow(hostLoc);
-            root.getLocationInWindow(rootLoc);
-            float dx = (hostLoc[0] - rootLoc[0]) + l;
-            float dy = (hostLoc[1] - rootLoc[1]) + t;
-
-            sCapturingBackdrop.set(Boolean.TRUE);
-            try {
-                RecordingCanvas rc = node.beginRecording(w, h);
-                rc.translate(-dx, -dy);
-                root.draw(rc);
-            } finally {
-                node.endRecording();
-                sCapturingBackdrop.set(Boolean.FALSE);
-            }
-
+        BackdropHolder holder = ensurePreDrawCapture(host);
+        if (holder.shader != null && holder.lastW > 8 && holder.lastH > 8) {
+            float w = r - l;
+            float h = b - t;
             float effRadius = (radius > 0f) ? radius : Math.min(h * 0.34f, dp(host, 28f));
-            RuntimeShader lensShader = new RuntimeShader(KYANT0_LENS_AGSL);
-            lensShader.setFloatUniform("size", (float) w, (float) h);
+
+            lensShader.setInputShader("content", holder.shader);
+            lensShader.setFloatUniform("size", w, h);
             lensShader.setFloatUniform("cornerRadius", effRadius);
             lensShader.setFloatUniform("refractionHeight", dp(host, 18f));
-            lensShader.setFloatUniform("refractionAmount", -dp(host, 34f)); // Kyant0 negative = inward refraction
+            lensShader.setFloatUniform("refractionAmount", -dp(host, 34f));
             lensShader.setFloatUniform("depthEffect", 1.0f);
             lensShader.setFloatUniform("chromaticAberration", dp(host, 2.2f));
             lensShader.setFloatUniform("darkMode", isDarkTheme(host) ? 1.0f : 0.0f);
-
-            float blurPx = dp(host, 2.0f);
-            RenderEffect blurEffect = RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP);
-            RenderEffect lensEffect = RenderEffect.createRuntimeShaderEffect(lensShader, "content");
-            node.setRenderEffect(RenderEffect.createChainEffect(lensEffect, blurEffect));
+            lensShader.setFloatUniform("alphaScale", Math.max(0f, Math.min(1f, alphaScale)));
 
             int save = canvas.save();
             canvas.translate(l, t);
-            canvas.drawRenderNode(node);
+            sPaint.setShader(lensShader);
+            canvas.drawRoundRect(0f, 0f, w, h, effRadius, effRadius, sPaint);
+            sPaint.setShader(null);
             canvas.restoreToCount(save);
-        } catch (Throwable err) {
-            sCapturingBackdrop.set(Boolean.FALSE);
+        } else {
             drawSoftRefractedRim(canvas, host, l, t, r, b, radius, alphaScale);
         }
     }
@@ -302,7 +356,7 @@ public final class AgslLiquidGlassRenderer {
     }
 
     public static void applyLiveRefractionEffect(View target, float radiusPx) {
-        // Handled cleanly via RenderNode in drawLiquidGlass()
+        // No-op: handled via cycle-free Bitmap backdrop + Kyant0 AGSL RuntimeShader
     }
 
     public static boolean injectRimIntoPaintBefore(
@@ -355,10 +409,6 @@ public final class AgslLiquidGlassRenderer {
         if (aObj instanceof Integer) p.setAlpha((Integer) aObj);
     }
 
-    /**
-     * Attaches Kyant0's live RenderNode Liquid Glass as the card background (so child text & icons
-     * stay 100% crisp) + subtle faded drop shadow + SDF specular rim in foreground.
-     */
     public static void attachForegroundRim(final View target, final float radDp) {
         if (target == null) return;
         if (Boolean.TRUE.equals(target.getTag(0x7F0A1609))) return;
