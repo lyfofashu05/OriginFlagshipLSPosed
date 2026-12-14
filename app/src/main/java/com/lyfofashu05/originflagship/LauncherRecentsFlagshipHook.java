@@ -539,7 +539,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                                 && param.args != null && param.args.length > 0 && param.args[0] instanceof Canvas) {
                             View v = (View) param.thisObject;
                             Canvas c = (Canvas) param.args[0];
-                            AgslLiquidGlassRenderer.drawSoftRefractedRim(c, v, 0f, 0f, v.getWidth(), v.getHeight(), sDockStockRadius.get(), v.getAlpha());
+                            AgslLiquidGlassRenderer.drawLiquidGlass(c, v, 0f, 0f, v.getWidth(), v.getHeight(), sDockStockRadius.get(), v.getAlpha());
                         }
                         sCurrentDockView.remove();
                     }
@@ -668,8 +668,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                         int h = bv.getHeight();
                         if (w > 16 && h > 16) {
                             float rad = AgslLiquidGlassRenderer.dp(bv, 26f);
-                            AgslLiquidGlassRenderer.applyLiveRefractionEffect(bv, rad);
-                            AgslLiquidGlassRenderer.drawSoftRefractedRim(
+                            AgslLiquidGlassRenderer.drawLiquidGlass(
                                     (Canvas) param.args[0], bv, 0f, 0f, w, h, rad, bv.getAlpha());
                         }
                     }
@@ -951,7 +950,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                                     float l = (bv.getWidth() - size) * 0.5f;
                                     float t = (bv.getHeight() - size) * 0.5f;
                                     AgslLiquidGlassRenderer.applyLiveRefractionEffect(bv, size * 0.5f);
-                                    AgslLiquidGlassRenderer.drawSoftRefractedRim(c, bv, l, t, l + size, t + size, size * 0.5f, bv.getAlpha());
+                                    AgslLiquidGlassRenderer.drawLiquidGlass(c, bv, l, t, l + size, t + size, size * 0.5f, bv.getAlpha());
                                     if (bv instanceof ImageView) {
                                         Drawable d = ((ImageView) bv).getDrawable();
                                         if (d != null) {
