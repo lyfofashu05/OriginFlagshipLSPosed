@@ -579,6 +579,18 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
 
                         View targetBox = (blurBox != null && blurBox.getVisibility() == View.VISIBLE && blurBox.getAlpha() > 0.05f)
                                 ? blurBox : iconBox;
+                        if (targetBox == null) {
+                            try {
+                                int iw = (Integer) XposedHelpers.callMethod(v, "getIconDrawableWidth");
+                                int ih = (Integer) XposedHelpers.callMethod(v, "getIconDrawableHeight");
+                                int pl = (Integer) XposedHelpers.callMethod(v, "getIconToDrawablePaddingLeft");
+                                int pt = (Integer) XposedHelpers.callMethod(v, "getIconToDrawablePaddingTop");
+                                if (iw > 16 && ih > 16) {
+                                    float rad = AgslLiquidGlassRenderer.dp(v, 26f);
+                                    AgslLiquidGlassRenderer.drawSoftRefractedRim(c, v, pl, pt, pl + iw, pt + ih, rad, 1.0f);
+                                }
+                            } catch (Throwable ignored) {}
+                        }
                         if (targetBox != null) {
                             float rad = AgslLiquidGlassRenderer.dp(v, 26f);
                             if (blurBox != null && blurBox.getVisibility() == View.VISIBLE) {
@@ -659,6 +671,55 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             AgslLiquidGlassRenderer.applyLiveRefractionEffect(bv, rad);
                             AgslLiquidGlassRenderer.drawSoftRefractedRim(
                                     (Canvas) param.args[0], bv, 0f, 0f, w, h, rad, bv.getAlpha());
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // Long-Press Context Menu Folder Fake View (ContainerForIconInFolderFakeView) & PopupBgBlurView:
+        // In Vivo's long-press folder menu ("Folder color / Remove / Dissolve folder"), Vivo draws the folder
+        // using ContainerForIconInFolderFakeView where gdm (OriginFolderIconBlurView) is not attached.
+        Class<?> fakeFolderViewCls = XposedHelpers.findClassIfExists(
+                "com.bbk.launcher2.ui.originfolder.ContainerForIconInFolderFakeView", cl);
+        if (fakeFolderViewCls != null) {
+            try {
+                XposedBridge.hookAllMethods(fakeFolderViewCls, "onDraw", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                        if (!(param.thisObject instanceof View) || param.args == null || !(param.args[0] instanceof Canvas)) return;
+                        View fv = (View) param.thisObject;
+                        int w = fv.getWidth();
+                        int h = fv.getHeight();
+                        if (w > 16 && h > 16) {
+                            float rad = AgslLiquidGlassRenderer.dp(fv, 26f);
+                            AgslLiquidGlassRenderer.applyLiveRefractionEffect(fv, rad);
+                            AgslLiquidGlassRenderer.drawSoftRefractedRim(
+                                    (Canvas) param.args[0], fv, 0f, 0f, w, h, rad, fv.getAlpha());
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        Class<?> popupBlurViewCls = XposedHelpers.findClassIfExists(
+                "com.bbk.launcher2.launcherBasic.popup.PopupBgBlurView", cl);
+        if (popupBlurViewCls != null) {
+            try {
+                XposedBridge.hookAllMethods(popupBlurViewCls, "onDraw", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                        if (!(param.thisObject instanceof View) || param.args == null || !(param.args[0] instanceof Canvas)) return;
+                        View pv = (View) param.thisObject;
+                        int w = pv.getWidth();
+                        int h = pv.getHeight();
+                        if (w > 24 && h > 24) {
+                            float rad = AgslLiquidGlassRenderer.dp(pv, 24f);
+                            AgslLiquidGlassRenderer.applyLiveRefractionEffect(pv, rad);
+                            AgslLiquidGlassRenderer.drawSoftRefractedRim(
+                                    (Canvas) param.args[0], pv, 0f, 0f, w, h, rad, pv.getAlpha());
                         }
                     }
                 });
