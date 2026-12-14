@@ -94,6 +94,16 @@ public final class FlagshipPrefs {
         } catch (Throwable ignored) {}
     }
 
+    public static boolean isModuleEnabled(String moduleKey, boolean defaultValue) {
+        if (!isEnabled(BASE_MASTER, true)) {
+            return false;
+        }
+        if (BASE_MASTER.equals(moduleKey)) {
+            return true;
+        }
+        return isEnabled(moduleKey, defaultValue);
+    }
+
     public static boolean isEnabled(String key, boolean defaultValue) {
         long now = SystemClock.uptimeMillis();
         if (now - sLastSyncMs > 750L) {

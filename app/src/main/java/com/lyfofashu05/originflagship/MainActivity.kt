@@ -214,7 +214,7 @@ fun OriginFlagshipScreen() {
                             Runtime.getRuntime().exec(
                                 arrayOf(
                                     "su", "-c",
-                                    "killall com.android.systemui 2>/dev/null || true; am force-stop com.bbk.launcher2 2>/dev/null || true"
+                                    "killall com.android.systemui 2>/dev/null || true; am force-stop com.vivo.systemuiplugin 2>/dev/null || true; am force-stop com.android.launcher3 2>/dev/null || true; am force-stop com.bbk.launcher2 2>/dev/null || true"
                                 )
                             )
                             Toast.makeText(context, "Applying hooks & reloading SystemUI...", Toast.LENGTH_SHORT).show()
@@ -225,14 +225,21 @@ fun OriginFlagshipScreen() {
                 )
             }
 
-            // 2-Column Square Liquid Glass Cards (Only Main Toggles, Zero Sub-Buttons)
+            // 2-Column Square Liquid Glass Cards (Flagship Base acts as Master Kill-Switch)
+            val baseEnabled = toggleStates[FlagshipPrefs.BASE_MASTER] ?: true
             items(modules, key = { it.key }) { module ->
-                val checked = toggleStates[module.key] ?: true
+                val rawChecked = toggleStates[module.key] ?: true
+                val effectiveChecked = if (module.key == FlagshipPrefs.BASE_MASTER) rawChecked else (baseEnabled && rawChecked)
                 LiquidGlassModuleSquareCard(
                     module = module,
-                    checked = checked,
+                    checked = effectiveChecked,
                     isDark = isDark,
                     onToggle = { newValue ->
+                        if (module.key != FlagshipPrefs.BASE_MASTER && !baseEnabled && newValue) {
+                            // Auto-enable Flagship Base if user turns on a module while Base is off
+                            toggleStates[FlagshipPrefs.BASE_MASTER] = true
+                            FlagshipPrefs.setEnabled(context, FlagshipPrefs.BASE_MASTER, true)
+                        }
                         toggleStates[module.key] = newValue
                         FlagshipPrefs.setEnabled(context, module.key, newValue)
                     }

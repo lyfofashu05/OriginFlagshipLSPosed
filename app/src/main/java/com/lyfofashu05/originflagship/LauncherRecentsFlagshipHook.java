@@ -278,7 +278,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!FlagshipPrefs.isEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
         if (lpparam == null) return;
         final String pkg = lpparam.packageName;
         if (!TARGET_PACKAGES.contains(pkg)) return;

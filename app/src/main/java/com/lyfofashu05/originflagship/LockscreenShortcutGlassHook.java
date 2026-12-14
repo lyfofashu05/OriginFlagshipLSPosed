@@ -975,7 +975,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!FlagshipPrefs.isEnabled(FlagshipPrefs.LS_SHORTCUTS_GLASS, true)) return;
+        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LS_SHORTCUTS_GLASS, true)) return;
         if (lpparam == null) return;
         String pkg = lpparam.packageName;
         if (!"com.android.systemui".equals(pkg) && !"com.vivo.systemuiplugin".equals(pkg)) return;

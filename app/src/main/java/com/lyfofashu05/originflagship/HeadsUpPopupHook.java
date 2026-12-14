@@ -347,7 +347,7 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true) || !FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_HEADSUP_GLASS, true)) return;
+        if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true) || !FlagshipPrefs.isModuleEnabled(FlagshipPrefs.BASE_HEADSUP_GLASS, true)) return;
         if (!"com.android.systemui".equals(lpparam.packageName)) return;
 
         final ClassLoader cl = lpparam.classLoader;

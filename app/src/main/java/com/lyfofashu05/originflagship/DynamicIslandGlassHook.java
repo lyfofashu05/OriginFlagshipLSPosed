@@ -434,7 +434,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true) || !FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_ORIGIN_ISLAND, true)) return;
+        if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true) || !FlagshipPrefs.isModuleEnabled(FlagshipPrefs.BASE_ORIGIN_ISLAND, true)) return;
         if (lpparam == null || !"com.vivo.systemuiplugin".equals(lpparam.packageName)) return;
 
         ClassLoader cl = lpparam.classLoader;
