@@ -31,7 +31,8 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
     private static final String TAG = "OriginIslandGlass";
 
-    // Pure neutral crystal lens caustic (zero pink/red color tint) + 2-diagonal-corner shimmer
+    // Android 16-17 Liquid Glass Capsule & Expanded Island Shader:
+    // Crystal-clear interior + steep TL/BR meniscus caustic + sharp-outer / soft-inner directional rim
     private static final String AGSL_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -50,9 +51,10 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float2 p = fragCoord - center;\n" +
             "    float d = sdRoundBox(p, halfSize, r);\n" +
             "\n" +
-            "    float inside = smoothstep(0.5, -0.5, d);\n" +
+            "    float inside = smoothstep(0.6, -0.6, d);\n" +
             "    if (inside <= 0.001) return half4(0.0);\n" +
             "\n" +
+            "    // Analytic SDF normal for curved meniscus & directional specular rim\n" +
             "    float eps = 1.0;\n" +
             "    float2 n2 = normalize(float2(\n" +
             "        sdRoundBox(p + float2(eps, 0.0), halfSize, r) - sdRoundBox(p - float2(eps, 0.0), halfSize, r),\n" +
@@ -62,33 +64,38 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
             "    float darkMode = clamp(uDarkBg, 0.0, 1.0);\n" +
             "    float lightMode = 1.0 - darkMode;\n" +
             "\n" +
-            "    // Minimal noticeable smoke ONLY on light bg\n" +
-            "    float smokeAlpha = lightMode * 0.05 * inside;\n" +
-            "    half3 smokeRgb = half3(0.08, 0.09, 0.11) * half(smokeAlpha);\n" +
+            "    // Pure crystal interior (zero milky smoke / zero interior white shade)\n" +
+            "    float baseGlassAlpha = mix(0.03, 0.05, darkMode) * inside;\n" +
+            "    half3 baseGlassRgb = mix(half3(0.96, 0.98, 1.0), half3(0.08, 0.11, 0.17), darkMode) * half(baseGlassAlpha);\n" +
             "\n" +
-            "    // Smooth diagonal-only mask (TL & BR corners -> fades cleanly to 0.0 along straight edges)\n" +
-            "    float diagCorner = pow(clamp(max(n2.x * n2.y, 0.0) * 2.0, 0.0, 1.0), 2.4);\n" +
+            "    // Top-Left & Bottom-Right ONLY directional weights (fades to 0 along flat top/bottom edges)\n" +
+            "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
+            "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
+            "    float tlArc = pow(max(0.0, dot(n2, tlDir)), 3.2);\n" +
+            "    float brArc = pow(max(0.0, dot(n2, brDir)), 3.8);\n" +
+            "    float arcWeight = tlArc * 0.90 + brArc * 0.64;\n" +
             "\n" +
-            "    // 1. Directional curved bevel + pure neutral crystal lens caustic (ZERO pink/red tint)\n" +
-            "    float bevelW = min(26.0, r * 0.78);\n" +
+            "    // 1) Steep curved meniscus caustic along TL & BR bevels\n" +
+            "    float bevelW = min(22.0, r * 0.75);\n" +
             "    float edgeT = clamp(1.0 + d / bevelW, 0.0, 1.0);\n" +
-            "    float smoothBevel = pow(edgeT, 2.5) * inside;\n" +
-            "    float lensCaustic = pow(edgeT, 5.2) * inside;\n" +
+            "    float meniscusCaustic = pow(edgeT, 3.6) * inside;\n" +
+            "    float causticAlpha = meniscusCaustic * arcWeight * mix(0.28, 0.36, darkMode);\n" +
             "\n" +
-            "    float2 diagDir = normalize(float2(-0.72, -0.69));\n" +
-            "    float ndl = dot(n2, diagDir);\n" +
-            "    float dirFade = pow(max(clamp(ndl, 0.0, 1.0), clamp(-ndl, 0.0, 1.0) * 0.72), 2.1);\n" +
-            "    float bevelAlpha = (smoothBevel * 0.85 + lensCaustic * 0.65) * dirFade * mix(0.20, 0.27, darkMode);\n" +
+            "    // Subtle prismatic tint on TL (warm-white) vs BR (cool-ice)\n" +
+            "    half3 prismTint = half3(1.0, 0.99, 0.98) * half(tlArc) + half3(0.88, 0.96, 1.0) * half(brArc);\n" +
+            "    prismTint = clamp(prismTint / max(half(tlArc + brArc), half(0.001)), half3(0.86), half3(1.05));\n" +
             "\n" +
-            "    // Pure neutral crystal lens caustic\n" +
-            "    half3 refractRgb = half3(1.0, 1.0, 1.0);\n" +
+            "    // 2) Sharp-outer + soft-inner rim strictly on Top-Left & Bottom-Right arcs\n" +
+            "    float sharpOuter = smoothstep(-1.9, 0.0, d) * inside;\n" +
+            "    float softInner  = smoothstep(-11.5, -1.5, d) * (1.0 - smoothstep(-1.5, 0.0, d)) * inside;\n" +
+            "    float rimAlpha   = (sharpOuter * 0.78 + softInner * 0.28) * arcWeight * mix(0.82, 0.96, darkMode);\n" +
             "\n" +
-            "    // 2. Softly feathered 2-corner shimmer\n" +
-            "    float softRim = pow(smoothstep(-4.5, -0.2, d), 1.8) * inside;\n" +
-            "    float rimAlpha = softRim * diagCorner * mix(0.24, 0.30, darkMode);\n" +
-            "\n" +
-            "    float totalAlpha = clamp(smokeAlpha + bevelAlpha + rimAlpha, 0.0, 0.54);\n" +
-            "    half3 finalRgb = clamp(smokeRgb + refractRgb * half(bevelAlpha) + half3(1.0, 1.0, 1.0) * half(rimAlpha), half3(0.0), half3(1.0));\n" +
+            "    float totalAlpha = clamp(baseGlassAlpha + causticAlpha + rimAlpha, 0.0, 0.88);\n" +
+            "    half3 finalRgb = clamp(\n" +
+            "        baseGlassRgb + prismTint * half(causticAlpha + rimAlpha),\n" +
+            "        half3(0.0),\n" +
+            "        half3(1.0)\n" +
+            "    );\n" +
             "    return half4(finalRgb, half(totalAlpha));\n" +
             "}\n";
 
