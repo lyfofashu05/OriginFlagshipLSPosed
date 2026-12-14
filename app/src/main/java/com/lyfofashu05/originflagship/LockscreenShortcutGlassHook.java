@@ -74,66 +74,67 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "uniform float uTouchBend;\n" +
             "uniform float uIsDark;\n" +
             "\n" +
-            "half4 sampleFrosted17(float2 uv, float radius) {\n" +
-            "    half4 sum = uWallpaper.eval(uv) * 0.16;\n" +
-            "    float r1 = radius * 0.48;\n" +
+            "half4 sampleCrystal17(float2 uv, float radius) {\n" +
+            "    half4 sum = uWallpaper.eval(uv) * 0.24;\n" +
+            "    float r1 = radius * 0.45;\n" +
             "    float r2 = radius;\n" +
-            "    sum += uWallpaper.eval(uv + float2( r1,  0.0)) * 0.065;\n" +
-            "    sum += uWallpaper.eval(uv + float2(-r1,  0.0)) * 0.065;\n" +
-            "    sum += uWallpaper.eval(uv + float2( 0.0,  r1)) * 0.065;\n" +
-            "    sum += uWallpaper.eval(uv + float2( 0.0, -r1)) * 0.065;\n" +
+            "    sum += uWallpaper.eval(uv + float2( r1,  0.0)) * 0.060;\n" +
+            "    sum += uWallpaper.eval(uv + float2(-r1,  0.0)) * 0.060;\n" +
+            "    sum += uWallpaper.eval(uv + float2( 0.0,  r1)) * 0.060;\n" +
+            "    sum += uWallpaper.eval(uv + float2( 0.0, -r1)) * 0.060;\n" +
             "    float d1 = r1 * 0.7071;\n" +
-            "    sum += uWallpaper.eval(uv + float2( d1,  d1)) * 0.055;\n" +
-            "    sum += uWallpaper.eval(uv + float2(-d1,  d1)) * 0.055;\n" +
-            "    sum += uWallpaper.eval(uv + float2( d1, -d1)) * 0.055;\n" +
-            "    sum += uWallpaper.eval(uv + float2(-d1, -d1)) * 0.055;\n" +
-            "    sum += uWallpaper.eval(uv + float2( r2,  0.0)) * 0.045;\n" +
-            "    sum += uWallpaper.eval(uv + float2(-r2,  0.0)) * 0.045;\n" +
-            "    sum += uWallpaper.eval(uv + float2( 0.0,  r2)) * 0.045;\n" +
-            "    sum += uWallpaper.eval(uv + float2( 0.0, -r2)) * 0.045;\n" +
+            "    sum += uWallpaper.eval(uv + float2( d1,  d1)) * 0.050;\n" +
+            "    sum += uWallpaper.eval(uv + float2(-d1,  d1)) * 0.050;\n" +
+            "    sum += uWallpaper.eval(uv + float2( d1, -d1)) * 0.050;\n" +
+            "    sum += uWallpaper.eval(uv + float2(-d1, -d1)) * 0.050;\n" +
+            "    sum += uWallpaper.eval(uv + float2( r2,  0.0)) * 0.040;\n" +
+            "    sum += uWallpaper.eval(uv + float2(-r2,  0.0)) * 0.040;\n" +
+            "    sum += uWallpaper.eval(uv + float2( 0.0,  r2)) * 0.040;\n" +
+            "    sum += uWallpaper.eval(uv + float2( 0.0, -r2)) * 0.040;\n" +
             "    float d2 = r2 * 0.7071;\n" +
-            "    sum += uWallpaper.eval(uv + float2( d2,  d2)) * 0.045;\n" +
-            "    sum += uWallpaper.eval(uv + float2(-d2,  d2)) * 0.045;\n" +
-            "    sum += uWallpaper.eval(uv + float2( d2, -d2)) * 0.045;\n" +
-            "    sum += uWallpaper.eval(uv + float2(-d2, -d2)) * 0.045;\n" +
+            "    sum += uWallpaper.eval(uv + float2( d2,  d2)) * 0.040;\n" +
+            "    sum += uWallpaper.eval(uv + float2(-d2,  d2)) * 0.040;\n" +
+            "    sum += uWallpaper.eval(uv + float2( d2, -d2)) * 0.040;\n" +
+            "    sum += uWallpaper.eval(uv + float2(-d2, -d2)) * 0.040;\n" +
             "    return sum;\n" +
             "}\n" +
             "\n" +
             "half4 main(float2 fragCoord) {\n" +
             "    float2 center = uSize * 0.5;\n" +
             "    float radius = max(min(uSize.x, uSize.y) * 0.5, 1.0);\n" +
-            "    float2 p = (fragCoord - center) / radius;\n" +
+            "    float2 rel = fragCoord - center;\n" +
+            "    float2 p = rel / radius;\n" +
             "    float dist = length(p);\n" +
             "    float aa = 1.0 - smoothstep(0.982, 1.0, dist);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "\n" +
             "    float2 dir = dist > 0.0001 ? normalize(p) : float2(0.0, -1.0);\n" +
-            "    float domeCurve = pow(clamp(dist, 0.0, 1.0), 1.45);\n" +
-            "    float bendStrength = (0.34 + 0.14 * uTouchBend) * radius;\n" +
-            "    float2 baseUv = uViewPos + fragCoord - dir * (domeCurve * bendStrength);\n" +
+            "    float lensZoom = mix(0.66, 1.0, pow(clamp(dist, 0.0, 1.0), 1.8));\n" +
+            "    float meniscusCurve = pow(clamp(dist, 0.0, 1.0), 2.35);\n" +
+            "    float edgePull = (0.58 + 0.18 * uTouchBend) * radius * meniscusCurve;\n" +
+            "    float2 baseUv = uViewPos + center + rel * lensZoom - dir * edgePull;\n" +
             "\n" +
-            "    float caShift = smoothstep(0.42, 0.98, dist) * (2.3 + 0.9 * uTouchBend);\n" +
-            "    half rCh = sampleFrosted17(baseUv + dir * caShift, uBlurRadius).r;\n" +
-            "    half gCh = sampleFrosted17(baseUv, uBlurRadius).g;\n" +
-            "    half bCh = sampleFrosted17(baseUv - dir * caShift, uBlurRadius).b;\n" +
+            "    float caShift = smoothstep(0.45, 0.99, dist) * (4.4 + 1.4 * uTouchBend);\n" +
+            "    half rCh = sampleCrystal17(baseUv + dir * caShift, uBlurRadius).r;\n" +
+            "    half gCh = sampleCrystal17(baseUv, uBlurRadius).g;\n" +
+            "    half bCh = sampleCrystal17(baseUv - dir * caShift, uBlurRadius).b;\n" +
             "    half3 glass = half3(rCh, gCh, bCh);\n" +
             "\n" +
             "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    glass = clamp(mix(half3(luma), glass, half(1.25)), half3(0.0), half3(1.0));\n" +
-            "\n" +
-            "    half3 bodyTint = uIsDark > 0.5 ? half3(0.10, 0.12, 0.17) : half3(0.96, 0.98, 1.0);\n" +
-            "    float bodyAlpha = uIsDark > 0.5 ? 0.22 : 0.16;\n" +
-            "    glass = mix(glass, bodyTint, half(bodyAlpha));\n" +
+            "    glass = clamp(mix(half3(luma), glass, half(1.32)), half3(0.0), half3(1.0));\n" +
+            "    half3 bodyTint = uIsDark > 0.5 ? half3(0.08, 0.11, 0.16) : half3(0.97, 0.99, 1.0);\n" +
+            "    glass = mix(glass, bodyTint, half(0.07));\n" +
             "\n" +
             "    float pxFromEdge = (1.0 - dist) * radius;\n" +
-            "    float outerRim = smoothstep(3.6, 0.0, pxFromEdge);\n" +
-            "    float innerCaustic = smoothstep(11.5, 1.8, pxFromEdge);\n" +
-            "    float2 tlDir = normalize(float2(-0.68, -0.73));\n" +
-            "    float facing = dot(dir, tlDir);\n" +
-            "    float primarySpec = pow(clamp(facing * 0.5 + 0.5, 0.0, 1.0), 2.1);\n" +
-            "    float bounceSpec = pow(clamp(-facing * 0.5 + 0.5, 0.0, 1.0), 2.6);\n" +
-            "    float rimLight = outerRim * mix(0.18, 0.76, primarySpec) + innerCaustic * (0.24 * bounceSpec);\n" +
-            "    glass += half3(1.0) * half(rimLight);\n" +
+            "    float sharpOuter = smoothstep(1.65, 0.0, pxFromEdge);\n" +
+            "    float softInner  = smoothstep(11.5, 1.4, pxFromEdge) * (1.0 - smoothstep(1.4, 0.0, pxFromEdge));\n" +
+            "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
+            "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
+            "    float tlArc = pow(max(0.0, dot(dir, tlDir)), 4.6);\n" +
+            "    float brArc = pow(max(0.0, dot(dir, brDir)), 5.2);\n" +
+            "    float arcWeight = tlArc * 0.52 + brArc * 0.34;\n" +
+            "    float rimHighlight = (sharpOuter * 0.68 + softInner * 0.22) * arcWeight;\n" +
+            "    glass += half3(1.0) * half(rimHighlight);\n" +
             "\n" +
             "    return half4(clamp(glass, 0.0, 1.0) * half(aa), half(aa));\n" +
             "}\n";
@@ -809,7 +810,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             shader.setInputShader("uWallpaper", wpShader);
             shader.setFloatUniform("uViewPos", posX, posY);
             shader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
-            shader.setFloatUniform("uBlurRadius", 18.0f);
+            shader.setFloatUniform("uBlurRadius", 6.5f);
             shader.setFloatUniform("uTouchBend", touchBend);
             shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
 
@@ -888,7 +889,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 shader.setInputShader("uWallpaper", wpShader);
                 shader.setFloatUniform("uViewPos", posX, posY);
                 shader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
-                shader.setFloatUniform("uBlurRadius", 18.0f);
+                shader.setFloatUniform("uBlurRadius", 6.5f);
                 shader.setFloatUniform("uTouchBend", touchBend);
                 shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
                 GLASS_PAINT.setShader(shader);
