@@ -1,6 +1,22 @@
 package com.lyfofashu05.originflagship;
 
 import android.graphics.Canvas;
+import android.widget.TextView;
+import android.widget.ImageView;
+import android.view.ViewOutlineProvider;
+import android.view.ViewGroup;
+import android.os.SystemClock;
+import android.os.ParcelFileDescriptor;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.PorterDuff;
+import android.graphics.Outline;
+import android.graphics.BitmapFactory;
+import android.graphics.Bitmap;
+import android.content.res.Configuration;
+import android.content.res.ColorStateList;
+import android.content.Context;
+import android.app.WallpaperManager;
+import android.app.WallpaperColors;
 import android.graphics.ColorFilter;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
@@ -279,10 +295,158 @@ public final class AgslLiquidGlassRenderer {
      * and applies live optical refraction RenderEffect on every frame — works on ANY View/ViewGroup
      * even if it does not override onDraw() or dispatchDraw().
      */
+    private static volatile Bitmap sTinyWp = null;
+    private static volatile long sLastTinyWpMs = 0L;
+
+    private static synchronized Bitmap getTinyWallpaper(View anchor) {
+        if (anchor == null || anchor.getContext() == null) return sTinyWp;
+        long now = SystemClock.uptimeMillis();
+        if (sTinyWp != null && !sTinyWp.isRecycled() && (now - sLastTinyWpMs) < 10000L) {
+            return sTinyWp;
+        }
+        sLastTinyWpMs = now;
+        Bitmap raw = null;
+        try {
+            WallpaperManager wm = WallpaperManager.getInstance(anchor.getContext().getApplicationContext());
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                ParcelFileDescriptor pfd = null;
+                try {
+                    pfd = wm.getWallpaperFile(WallpaperManager.FLAG_SYSTEM);
+                    if (pfd != null) {
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inSampleSize = 8;
+                        raw = BitmapFactory.decodeFileDescriptor(pfd.getFileDescriptor(), null, opts);
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (pfd != null) try { pfd.close(); } catch (Throwable ignored) {}
+                }
+            }
+            if (raw == null) {
+                Drawable d = null;
+                try { d = wm.peekDrawable(); } catch (Throwable ignored) {}
+                if (d == null) try { d = wm.getDrawable(); } catch (Throwable ignored) {}
+                if (d instanceof BitmapDrawable) {
+                    Bitmap b = ((BitmapDrawable) d).getBitmap();
+                    if (b != null && !b.isRecycled()) raw = b;
+                }
+            }
+            if (raw != null && !raw.isRecycled() && raw.getWidth() > 4 && raw.getHeight() > 4) {
+                Bitmap scaled = Bitmap.createScaledBitmap(raw, 72, 160, true);
+                if (raw != scaled && !raw.isRecycled()) {
+                    // Only recycle if we decoded it ourselves
+                }
+                sTinyWp = scaled;
+            }
+        } catch (Throwable ignored) {}
+        return sTinyWp;
+    }
+
+    private static boolean isDarkBehindView(View v) {
+        if (v == null || v.getResources() == null) return true;
+        int sw = v.getResources().getDisplayMetrics().widthPixels;
+        int sh = v.getResources().getDisplayMetrics().heightPixels;
+        if (sw <= 0) sw = 1080;
+        if (sh <= 0) sh = 2400;
+
+        Bitmap wp = getTinyWallpaper(v);
+        if (wp != null && !wp.isRecycled()) {
+            int[] loc = new int[2];
+            v.getLocationOnScreen(loc);
+            int cx = loc[0] + v.getWidth() / 2;
+            int cy = loc[1] + v.getHeight() / 2;
+            int px = Math.max(0, Math.min(wp.getWidth() - 1, (int) ((cx / (float) sw) * wp.getWidth())));
+            int py = Math.max(0, Math.min(wp.getHeight() - 1, (int) ((cy / (float) sh) * wp.getHeight())));
+            int c = wp.getPixel(px, py);
+            float luma = (0.2126f * Color.red(c) + 0.7152f * Color.green(c) + 0.0722f * Color.blue(c)) / 255f;
+            return luma < 0.52f;
+        }
+
+        // Fallback to WallpaperColors / Night Mode
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 && v.getContext() != null) {
+                WallpaperManager wm = WallpaperManager.getInstance(v.getContext().getApplicationContext());
+                WallpaperColors wc = wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM);
+                if (wc != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        return (wc.getColorHints() & WallpaperColors.HINT_SUPPORTS_DARK_TEXT) == 0;
+                    }
+                    int pc = wc.getPrimaryColor().toArgb();
+                    float luma = (0.2126f * Color.red(pc) + 0.7152f * Color.green(pc) + 0.0722f * Color.blue(pc)) / 255f;
+                    return luma < 0.52f;
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        int mode = v.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return mode == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private static void applyAdaptiveMenuColors(View root, boolean isFunctionBar) {
+        if (root == null || root.getVisibility() != View.VISIBLE) return;
+        if (root instanceof TextView) {
+            TextView tv = (TextView) root;
+            boolean darkBg = isDarkBehindView(tv);
+            int fg = darkBg ? 0xF2FFFFFF : 0xEA121212;
+            tv.setTextColor(fg);
+            if (darkBg) {
+                tv.setShadowLayer(2.5f, 0f, 1f, 0x38000000);
+            } else {
+                tv.setShadowLayer(0f, 0f, 0f, 0);
+            }
+            // Tint monochrome compound drawables on local menu items (skip colorful app shortcuts)
+            String cn = tv.getClass().getName();
+            if (!cn.contains("AppShortcut")) {
+                Drawable[] rel = tv.getCompoundDrawablesRelative();
+                for (Drawable d : rel) {
+                    if (d != null) d.mutate().setColorFilter(fg, PorterDuff.Mode.SRC_IN);
+                }
+            }
+        } else if (root instanceof ImageView) {
+            // Only tint monochrome action icons (top function bar or local menu icons), never colorful app shortcuts or color dots
+            String cn = root.getClass().getName();
+            if (isFunctionBar || cn.contains("Function") || cn.contains("LocalShortcut")) {
+                ImageView iv = (ImageView) root;
+                boolean darkBg = isDarkBehindView(iv);
+                int fg = darkBg ? 0xF2FFFFFF : 0xEA121212;
+                iv.setImageTintList(ColorStateList.valueOf(fg));
+            }
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                applyAdaptiveMenuColors(vg.getChildAt(i), isFunctionBar);
+            }
+        }
+    }
+
     public static void attachForegroundRim(final View target, final float radDp) {
         if (target == null) return;
         if (Boolean.TRUE.equals(target.getTag(0x7F0A1609))) return;
         target.setTag(0x7F0A1609, Boolean.TRUE);
+
+        // 1. Subtle, very faded drop shadow behind context menu card
+        target.setElevation(dp(target, 10f));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            target.setOutlineAmbientShadowColor(0x24000000);
+            target.setOutlineSpotShadowColor(0x34000000);
+        }
+        target.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                if (view.getWidth() > 0 && view.getHeight() > 0) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(view, radDp));
+                }
+            }
+        });
+        if (target.getParent() instanceof ViewGroup) {
+            ((ViewGroup) target.getParent()).setClipChildren(false);
+            ((ViewGroup) target.getParent()).setClipToPadding(false);
+        }
+
+        final boolean isFunctionBar = target.getClass().getName().endsWith("PopupContainerFunctionView");
+
+        // 2. Foreground TL/BR refracted rim + per-item adaptive text/icon color based on live background luminance
         target.setForeground(new Drawable() {
             @Override
             public void draw(Canvas canvas) {
@@ -292,9 +456,8 @@ public final class AgslLiquidGlassRenderer {
                 int w = b.width() > 0 ? b.width() : target.getWidth();
                 int h = b.height() > 0 ? b.height() : target.getHeight();
                 if (w > 20 && h > 16) {
+                    applyAdaptiveMenuColors(target, isFunctionBar);
                     float rad = dp(target, radDp);
-                    // Do NOT call applyLiveRefractionEffect() on ViewGroups containing text/icons
-                    // or setRenderEffect() will warp child text & menu items.
                     drawSoftRefractedRim(canvas, target, 0f, 0f, w, h, rad, target.getAlpha());
                 }
             }
