@@ -1,18 +1,26 @@
 package com.lyfofashu05.originflagship;
 
+import android.app.WallpaperManager;
 import android.content.Context;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.view.SurfaceControl;
 import android.view.View;
 import android.view.ViewOutlineProvider;
@@ -56,15 +64,26 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             "com.vivo.upslide"
     ));
 
-    // Ultra-fast zero-texture-tap A16 Liquid Glass AGSL Shader (120fps lag-free):
-    // - Pure crystal-clear translucent interior (zero milky frost, zero opaque bitmap overlay)
-    // - Curved meniscus bevel + prismatic refraction glow along TL & BR corners ONLY
-    // - Sharp-outer + soft-inner TL & BR rim (ZERO 360 uniform border stroke)
-    private static final String AGSL_FAST_LIQUID_GLASS =
+    // A16-17 Liquid Glass Shader for Dock & Closed Folders:
+    // - Uses cached wallpaper BitmapShader (1-tap + 4-tap fast GPU sample -> 120fps zero lag)
+    // - Edge-focused convex lens magnification + steep meniscus edge refraction + RGB chromatic dispersion
+    // - ONLY Top-Left & Bottom-Right sharp-outer + soft-inner rim (ZERO 360 uniform stroke)
+    private static final String AGSL_EDGE_REFRACTION_GLASS =
+            "uniform shader uWallpaper;\n" +
+            "uniform float2 uViewPos;\n" +
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
             "uniform float uDarkBg;\n" +
             "uniform float uAlphaScale;\n" +
+            "\n" +
+            "half4 sampleFast5(float2 uv, float rad) {\n" +
+            "    half4 s = uWallpaper.eval(uv) * 0.44;\n" +
+            "    s += uWallpaper.eval(uv + float2( rad,  rad)) * 0.14;\n" +
+            "    s += uWallpaper.eval(uv + float2(-rad,  rad)) * 0.14;\n" +
+            "    s += uWallpaper.eval(uv + float2( rad, -rad)) * 0.14;\n" +
+            "    s += uWallpaper.eval(uv + float2(-rad, -rad)) * 0.14;\n" +
+            "    return s;\n" +
+            "}\n" +
             "\n" +
             "float sdRoundBox(float2 p, float2 b, float r) {\n" +
             "    float2 q = abs(p) - (b - float2(r));\n" +
@@ -88,42 +107,46 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             "        sdRoundBox(rel + float2(0.0, eps), halfSize, r) - sdRoundBox(rel - float2(0.0, eps), halfSize, r)\n" +
             "    ) + float2(0.0001));\n" +
             "\n" +
+            "    float minHalf = max(min(halfSize.x, halfSize.y), 1.0);\n" +
+            "    float edgeDepth = clamp(-d, 0.0, minHalf);\n" +
+            "    float normEdge = 1.0 - (edgeDepth / minHalf); // 0 in interior, 1 at outer edge\n" +
+            "\n" +
+            "    // Edge-focused convex lens compression + steep meniscus refraction pull\n" +
+            "    float edgeBand = smoothstep(0.32, 1.0, normEdge);\n" +
+            "    float lensScale = mix(0.84, 1.0, pow(normEdge, 1.6));\n" +
+            "    float meniscusPull = 0.54 * minHalf * pow(edgeBand, 2.1);\n" +
+            "    float2 baseUv = uViewPos + center + rel * lensScale - n2 * meniscusPull;\n" +
+            "\n" +
+            "    // Prismatic RGB chromatic dispersion along curved edges\n" +
+            "    float caShift = smoothstep(0.50, 0.99, normEdge) * 4.2;\n" +
+            "    half rCh = sampleFast5(baseUv + n2 * caShift, 4.0).r;\n" +
+            "    half gCh = sampleFast5(baseUv, 4.0).g;\n" +
+            "    half bCh = sampleFast5(baseUv - n2 * caShift, 4.0).b;\n" +
+            "    half3 glass = half3(rCh, gCh, bCh);\n" +
+            "\n" +
             "    float darkMode = clamp(uDarkBg, 0.0, 1.0);\n" +
+            "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
+            "    glass = clamp(mix(half3(luma), glass, half(1.30)), half3(0.0), half3(1.0));\n" +
+            "    half3 bodyTint = mix(half3(0.97, 0.99, 1.0), half3(0.08, 0.11, 0.17), darkMode);\n" +
+            "    glass = mix(glass, bodyTint, half(0.08));\n" +
             "\n" +
-            "    // Ultra-clean translucent glass body (zero milky frost, keeps icons/wallpaper crisp)\n" +
-            "    float bodyAlpha = mix(0.06, 0.10, darkMode) * inside;\n" +
-            "    half3 bodyRgb = mix(half3(0.96, 0.985, 1.0), half3(0.08, 0.11, 0.17), darkMode) * half(bodyAlpha);\n" +
-            "\n" +
-            "    // ONLY Top-Left & Bottom-Right arcs (0.0 along flat top/bottom/side edges)\n" +
+            "    // ONLY Top-Left & Bottom-Right sharp-outer + soft-inner rim (ZERO 360 uniform border)\n" +
             "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
             "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
             "    float tlArc = pow(max(0.0, dot(n2, tlDir)), 3.2);\n" +
             "    float brArc = pow(max(0.0, dot(n2, brDir)), 3.8);\n" +
             "    float arcWeight = tlArc * 0.94 + brArc * 0.68;\n" +
             "\n" +
-            "    // Curved meniscus lens bevel + inner caustic\n" +
-            "    float bevelW = min(24.0, max(12.0, r * 0.80));\n" +
-            "    float edgeT = clamp(1.0 + d / bevelW, 0.0, 1.0);\n" +
-            "    float meniscusBevel = pow(edgeT, 2.6) * inside;\n" +
-            "    float innerCaustic  = pow(edgeT, 5.0) * inside;\n" +
-            "    float bevelAlpha = (meniscusBevel * 0.34 + innerCaustic * 0.30) * arcWeight * mix(0.85, 1.0, darkMode);\n" +
-            "\n" +
-            "    // Sharp-outer + soft-inner rim strictly on TL & BR corners\n" +
-            "    float sharpOuter = smoothstep(-1.9, 0.0, d) * inside;\n" +
-            "    float softInner  = smoothstep(-12.0, -1.5, d) * (1.0 - smoothstep(-1.5, 0.0, d)) * inside;\n" +
-            "    float rimAlpha   = (sharpOuter * 0.85 + softInner * 0.30) * arcWeight * mix(0.85, 0.98, darkMode);\n" +
+            "    float sharpOuter = smoothstep(-2.0, 0.0, d);\n" +
+            "    float softInner  = smoothstep(-12.5, -1.5, d) * (1.0 - smoothstep(-1.5, 0.0, d));\n" +
+            "    float rimIntensity = (sharpOuter * 0.90 + softInner * 0.32) * arcWeight;\n" +
             "\n" +
             "    half3 prismRim = half3(1.0, 0.99, 0.98) * half(tlArc) + half3(0.88, 0.96, 1.0) * half(brArc);\n" +
             "    prismRim = clamp(prismRim / max(half(tlArc + brArc), half(0.001)), half3(0.86), half3(1.05));\n" +
+            "    glass += prismRim * half(rimIntensity);\n" +
             "\n" +
-            "    float scale = clamp(uAlphaScale, 0.0, 1.0);\n" +
-            "    float totalAlpha = clamp((bodyAlpha + bevelAlpha + rimAlpha) * scale, 0.0, 0.88);\n" +
-            "    half3 finalRgb = clamp(\n" +
-            "        bodyRgb * half(scale) + prismRim * half((bevelAlpha + rimAlpha) * scale),\n" +
-            "        half3(0.0),\n" +
-            "        half3(1.0)\n" +
-            "    );\n" +
-            "    return half4(finalRgb, half(totalAlpha));\n" +
+            "    float alpha = inside * clamp(uAlphaScale, 0.0, 1.0);\n" +
+            "    return half4(clamp(glass, 0.0, 1.0) * half(alpha), half(alpha));\n" +
             "}\n";
 
     private static final Set<ClassLoader> PATCHED_CLS =
@@ -131,9 +154,16 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
     private static final Set<View> CLEAR_ALL_HOOKED =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
-    private static volatile RuntimeShader sFastGlassShader = null;
+    private static volatile RuntimeShader sEdgeGlassShader = null;
     private static volatile boolean sShaderFailed = false;
     private static final Paint GLASS_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint WP_SCALE_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+
+    private static volatile BitmapShader sCachedWpShader = null;
+    private static volatile Bitmap sCachedWpBitmap = null;
+    private static volatile int sWpW = 0;
+    private static volatile int sWpH = 0;
+    private static volatile long sLastWpLoadMs = 0L;
 
     private static final Map<String, String[]> R8_TRUE_METHODS = new HashMap<>();
     private static final Map<String, String[]> R8_FALSE_METHODS = new HashMap<>();
@@ -161,7 +191,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 "getGlobalBlurEnabled", "getGlobalViewBlurEnabled", "isSystemBlurSwitchOpened"
         });
 
-        // Switch Recents from laggy real-time dynamic blur to cached static blur (StaticBlurManager)!
+        // Force STATIC blur everywhere (Recents, Drawer, Open Folders) -> zero real-time per-frame GPU lag
         R8_FALSE_METHODS.put("com.android.quickstep.gesture.TransitionBlurType", new String[]{
                 "isAllScreenDynamicBlur", "isOnlyRecentsDynamicBlur"
         });
@@ -169,7 +199,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 "isOnlyRecentsStaticBlur"
         });
 
-        // Disable real-time dynamic blur in Drawer/CardStore while keeping static drawer blur & options enabled
         R8_FALSE_METHODS.put("com.bbk.launcher2.ui.allapps.controller.CardStoreHostStateMain", new String[]{
                 "isSystemSupportDynamicBlur"
         });
@@ -187,17 +216,17 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
 
     private static volatile boolean sGlobalInstalled = false;
 
-    private static RuntimeShader getFastGlassShader() {
+    private static RuntimeShader getEdgeGlassShader() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || sShaderFailed) return null;
-        if (sFastGlassShader == null) {
+        if (sEdgeGlassShader == null) {
             try {
-                sFastGlassShader = new RuntimeShader(AGSL_FAST_LIQUID_GLASS);
+                sEdgeGlassShader = new RuntimeShader(AGSL_EDGE_REFRACTION_GLASS);
             } catch (Throwable t) {
                 sShaderFailed = true;
                 XposedBridge.log(TAG + ": AGSL init failed: " + t);
             }
         }
-        return sFastGlassShader;
+        return sEdgeGlassShader;
     }
 
     private static boolean isDark(View v) {
@@ -206,11 +235,104 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         return mode == Configuration.UI_MODE_NIGHT_YES;
     }
 
-    private static void drawFastLiquidGlass(Canvas canvas, View v, float l, float t, float r, float b, float radius, float alphaScale) {
+    private static synchronized BitmapShader getCachedHomeWallpaperShader(View anchor) {
+        if (anchor == null) return null;
+        int sw = anchor.getResources() != null ? anchor.getResources().getDisplayMetrics().widthPixels : 1080;
+        int sh = anchor.getResources() != null ? anchor.getResources().getDisplayMetrics().heightPixels : 2400;
+        if (sw <= 0) sw = 1080;
+        if (sh <= 0) sh = 2400;
+
+        if (sCachedWpShader != null && sCachedWpBitmap != null && !sCachedWpBitmap.isRecycled()
+                && sWpW == sw && sWpH == sh) {
+            return sCachedWpShader;
+        }
+
+        long now = SystemClock.uptimeMillis();
+        if (now - sLastWpLoadMs < 3000L && sCachedWpShader != null) {
+            return sCachedWpShader;
+        }
+        sLastWpLoadMs = now;
+
+        Context ctx = anchor.getContext();
+        if (ctx == null) return sCachedWpShader;
+
+        Bitmap raw = null;
+        try {
+            WallpaperManager wm = WallpaperManager.getInstance(ctx.getApplicationContext());
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                ParcelFileDescriptor pfd = null;
+                try {
+                    pfd = wm.getWallpaperFile(WallpaperManager.FLAG_SYSTEM);
+                    if (pfd != null) {
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                        raw = BitmapFactory.decodeFileDescriptor(pfd.getFileDescriptor(), null, opts);
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (pfd != null) try { pfd.close(); } catch (Throwable ignored) {}
+                }
+            }
+            if (raw == null) {
+                Drawable d = null;
+                try { d = wm.peekDrawable(); } catch (Throwable ignored) {}
+                if (d == null) try { d = wm.getDrawable(); } catch (Throwable ignored) {}
+                if (d instanceof BitmapDrawable) {
+                    Bitmap b = ((BitmapDrawable) d).getBitmap();
+                    if (b != null && !b.isRecycled()) raw = b.copy(Bitmap.Config.ARGB_8888, false);
+                } else if (d != null && d.getIntrinsicWidth() > 16 && d.getIntrinsicHeight() > 16) {
+                    raw = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
+                    Canvas c = new Canvas(raw);
+                    d.setBounds(0, 0, sw, sh);
+                    d.draw(c);
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        if (raw == null || raw.isRecycled() || raw.getWidth() <= 16 || raw.getHeight() <= 16) {
+            if (sCachedWpShader == null) {
+                Bitmap fallback = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
+                fallback.eraseColor(isDark(anchor) ? 0xFF161E2E : 0xFFE6EEF8);
+                sCachedWpBitmap = fallback;
+                sCachedWpShader = new BitmapShader(fallback, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            }
+            return sCachedWpShader;
+        }
+
+        try {
+            Bitmap scaled = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
+            Canvas sc = new Canvas(scaled);
+            float scale = Math.max((float) sw / raw.getWidth(), (float) sh / raw.getHeight());
+            float dx = (sw - raw.getWidth() * scale) * 0.5f;
+            float dy = (sh - raw.getHeight() * scale) * 0.5f;
+            Matrix m = new Matrix();
+            m.setScale(scale, scale);
+            m.postTranslate(dx, dy);
+            sc.drawBitmap(raw, m, WP_SCALE_PAINT);
+            raw.recycle();
+
+            sCachedWpBitmap = scaled;
+            sWpW = sw;
+            sWpH = sh;
+            sCachedWpShader = new BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        } catch (Throwable ignored) {}
+
+        return sCachedWpShader;
+    }
+
+    private static void drawEdgeRefractionLiquidGlass(Canvas canvas, View v, float l, float t, float r, float b, float radius, float alphaScale) {
         if (canvas == null || v == null || r <= l || b <= t || alphaScale <= 0.01f) return;
-        RuntimeShader shader = getFastGlassShader();
+        RuntimeShader shader = getEdgeGlassShader();
         if (shader == null) return;
+        BitmapShader wp = getCachedHomeWallpaperShader(v);
+        if (wp == null) return;
+
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
         float effRadius = (radius > 0f) ? radius : (b - t) * 0.5f;
+
+        shader.setInputShader("uWallpaper", wp);
+        shader.setFloatUniform("uViewPos", (float) loc[0], (float) loc[1]);
         shader.setFloatUniform("uRect", l, t, r, b);
         shader.setFloatUniform("uRadius", effRadius);
         shader.setFloatUniform("uDarkBg", isDark(v) ? 1.0f : 0.0f);
@@ -411,7 +533,38 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
     private static void installLightweightRenderingHooks(ClassLoader cl, String pkg) {
         if (!LAUNCHER_ONLY_PACKAGES.contains(pkg)) return;
 
-        // 1. Force LauncherServer & VivoBlurViewFactory to prefer cached StaticBlur over laggy live dynamic blur
+        // 1. Force STATIC blur everywhere (TransitionBlurView, VivoBlurViewFactory, LauncherServer)
+        Class<?> blurTypeEnum = XposedHelpers.findClassIfExists(
+                "com.android.quickstep.views.VivoBlurViewFactory$BlurType", cl);
+        Object staticBlurTypeVal = null;
+        if (blurTypeEnum != null && blurTypeEnum.isEnum()) {
+            Object[] constants = blurTypeEnum.getEnumConstants();
+            if (constants != null) {
+                for (Object c : constants) {
+                    if (String.valueOf(c).toUpperCase().contains("STATIC")) {
+                        staticBlurTypeVal = c;
+                        break;
+                    }
+                }
+            }
+        }
+        final Object finalStaticType = staticBlurTypeVal;
+
+        Class<?> transBlurCls = XposedHelpers.findClassIfExists(
+                "com.android.quickstep.views.TransitionBlurView", cl);
+        if (transBlurCls != null && finalStaticType != null) {
+            try {
+                XposedBridge.hookAllMethods(transBlurCls, "getBlurType", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) {
+                            param.setResult(finalStaticType);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
         Class<?> launcherServerCls = XposedHelpers.findClassIfExists(
                 "com.android.quickstep.recents.plugin.LauncherServer", cl);
         if (launcherServerCls != null) {
@@ -484,7 +637,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 3. Optimize Vivo blur views: enable skipBelowViewInvalidate, cap FPS to 30, clamp radius <= 5px
+        // 3. Optimize any remaining blur views to static/low-radius mode
         String[] heavyBlurViewClasses = {
                 "com.android.quickstep.views.VivoDynamicBlurView",
                 "com.android.quickstep.views.VivoDynamicNativeBlurView",
@@ -517,17 +670,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                     });
                 } catch (Throwable ignored) {}
             }
-
-            try {
-                XposedBridge.hookAllMethods(cls, "setMaxBlurFps", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer) {
-                            param.args[0] = 30;
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
 
             for (String radMethod : new String[]{"setVivoBlurRadius", "setBlurRadius", "setRadius"}) {
                 try {
@@ -579,9 +721,9 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         }
 
         // 4. Dock / Hotseat (NinePatchInsideBlurView):
-        //    - Completely replaces stock onDraw (eliminating uniform white border stroke!)
-        //    - Preserves exact stock corner radius (getRadius())
-        //    - Draws ultra-fast zero-lag A16 Liquid Glass with curved bevel + TL/BR rim ONLY
+        //    - Suppresses uniform white border stroke
+        //    - Keeps exact stock corner radius (getRadius())
+        //    - Renders edge refraction + edge convex lens + Top-Left & Bottom-Right rim ONLY
         Class<?> dockBlurCls = XposedHelpers.findClassIfExists(
                 "com.bbk.launcher2.ui.hotseat.NinePatchInsideBlurView", cl);
         if (dockBlurCls != null) {
@@ -598,16 +740,16 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             Object rObj = XposedHelpers.callMethod(v, "getRadius");
                             if (rObj instanceof Number) rad = ((Number) rObj).floatValue();
                         } catch (Throwable ignored) {}
-                        drawFastLiquidGlass(c, v, 0f, 0f, v.getWidth(), v.getHeight(), rad, v.getAlpha());
-                        param.setResult(null); // Skip stock uniform white border stroke & heavy draw!
+                        drawEdgeRefractionLiquidGlass(c, v, 0f, 0f, v.getWidth(), v.getHeight(), rad, v.getAlpha());
+                        param.setResult(null);
                     }
                 });
             } catch (Throwable ignored) {}
         }
 
         // 5. Folders (Clean & Unbroken!):
-        //    - Do NOT draw over OriginFolderIcon/OriginFolderMain children (which broke folder icons!)
-        //    - Only replace OriginFolderIconBlurView's background surface with crystal-clear TL/BR Liquid Glass
+        //    - Renders on OriginFolderIconBlurView (the background layer BEHIND the 4 mini icons, so icons never break!)
+        //    - Also hooks FolderIcon.onDraw (BEFORE dispatchDraw draws child icons) for standard folders
         Class<?> originFolderBlurCls = XposedHelpers.findClassIfExists(
                 "com.bbk.launcher2.ui.originfolder.OriginFolderIconBlurView", cl);
         if (originFolderBlurCls != null) {
@@ -620,14 +762,39 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                         View v = (View) param.thisObject;
                         Canvas c = (Canvas) param.args[0];
                         float rad = Math.min(v.getWidth(), v.getHeight()) * 0.26f;
-                        drawFastLiquidGlass(c, v, 0f, 0f, v.getWidth(), v.getHeight(), rad, v.getAlpha());
+                        drawEdgeRefractionLiquidGlass(c, v, 0f, 0f, v.getWidth(), v.getHeight(), rad, v.getAlpha());
                         param.setResult(null);
                     }
                 });
             } catch (Throwable ignored) {}
         }
 
-        // 6. Recents 'X' (Clear-All) Button: strip uniform white stroke & apply fast circular A16 Liquid Glass
+        Class<?> folderIconCls = XposedHelpers.findClassIfExists(
+                "com.bbk.launcher2.ui.folder.FolderIcon", cl);
+        if (folderIconCls != null) {
+            try {
+                XposedBridge.hookAllMethods(folderIconCls, "onDraw", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                        if (!(param.thisObject instanceof View) || param.args == null || !(param.args[0] instanceof Canvas)) return;
+                        View v = (View) param.thisObject;
+                        Canvas c = (Canvas) param.args[0];
+                        try {
+                            Object rfObj = XposedHelpers.callMethod(v, "getBlurRectF");
+                            if (rfObj instanceof RectF) {
+                                RectF rf = (RectF) rfObj;
+                                if (rf.width() > 8f && rf.height() > 8f) {
+                                    drawEdgeRefractionLiquidGlass(c, v, rf.left, rf.top, rf.right, rf.bottom, rf.width() * 0.26f, 1.0f);
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // 6. Recents 'X' (Clear-All) Button: strip uniform white stroke & apply edge refraction + lens + TL/BR rim
         try {
             XposedBridge.hookAllMethods(View.class, "onAttachedToWindow", new XC_MethodHook() {
                 @Override
@@ -679,7 +846,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                                     int size = Math.min(bv.getWidth(), bv.getHeight());
                                     float l = (bv.getWidth() - size) * 0.5f;
                                     float t = (bv.getHeight() - size) * 0.5f;
-                                    drawFastLiquidGlass(c, bv, l, t, l + size, t + size, size * 0.5f, bv.getAlpha());
+                                    drawEdgeRefractionLiquidGlass(c, bv, l, t, l + size, t + size, size * 0.5f, bv.getAlpha());
                                     if (bv instanceof ImageView) {
                                         Drawable d = ((ImageView) bv).getDrawable();
                                         if (d != null) {
