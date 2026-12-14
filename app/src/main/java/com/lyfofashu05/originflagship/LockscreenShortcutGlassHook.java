@@ -72,6 +72,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "uniform float2 uSize;\n" +
             "uniform float uBlurRadius;\n" +
             "uniform float uTouchBend;\n" +
+            "uniform float2 uTouchDir;\n" +
             "uniform float uIsDark;\n" +
             "\n" +
             "half4 sampleCrystal17(float2 uv, float radius) {\n" +
@@ -109,46 +110,53 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "\n" +
             "    float2 dir = dist > 0.0001 ? normalize(p) : float2(0.0, -1.0);\n" +
-            "    // Max convex droplet lens magnification + steep meniscus edge refraction\n" +
+            "    // Pure crystal convex lens magnification + steep meniscus edge refraction (NO interior white glint/shade)\n" +
             "    float lensZoom = mix(0.64, 1.0, pow(clamp(dist, 0.0, 1.0), 1.75));\n" +
             "    float meniscusCurve = pow(clamp(dist, 0.0, 1.0), 2.30);\n" +
             "    float edgePull = (0.60 + 0.18 * uTouchBend) * radius * meniscusCurve;\n" +
             "    float2 baseUv = uViewPos + center + rel * lensZoom - dir * edgePull;\n" +
             "\n" +
-            "    // Rich RGB chromatic dispersion along curved glass bevel\n" +
             "    float caShift = smoothstep(0.40, 0.99, dist) * (5.2 + 1.6 * uTouchBend);\n" +
             "    half rCh = sampleCrystal17(baseUv + dir * caShift, uBlurRadius).r;\n" +
             "    half gCh = sampleCrystal17(baseUv, uBlurRadius).g;\n" +
             "    half bCh = sampleCrystal17(baseUv - dir * caShift, uBlurRadius).b;\n" +
             "    half3 glass = half3(rCh, gCh, bCh);\n" +
             "\n" +
-            "    // Vibrant crystal clarity\n" +
             "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
             "    glass = clamp(mix(half3(luma), glass, half(1.36)), half3(0.0), half3(1.0));\n" +
             "    half3 bodyTint = uIsDark > 0.5 ? half3(0.09, 0.12, 0.18) : half3(0.97, 0.99, 1.0);\n" +
-            "    glass = mix(glass, bodyTint, half(0.09));\n" +
+            "    glass = mix(glass, bodyTint, half(0.08));\n" +
             "\n" +
-            "    // 1) Internal diagonal glass dome shimmer (top-left light sweep + subtle lower caustic reflection)\n" +
-            "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
-            "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
-            "    float diagProj = dot(p, tlDir);\n" +
-            "    float upperSheen = pow(clamp(diagProj * 0.65 + 0.35, 0.0, 1.0), 2.8) * (1.0 - smoothstep(0.55, 0.98, dist));\n" +
-            "    float specularBand = exp(-pow((diagProj - 0.36) * 4.4, 2.0)) * (1.0 - smoothstep(0.65, 0.98, dist));\n" +
-            "    float lowerCausticGlow = pow(clamp(dot(p, brDir), 0.0, 1.0), 2.4) * smoothstep(0.35, 0.92, dist);\n" +
+            "    // Rim light direction:\n" +
+            "    // - At rest (uTouchBend == 0): exact static TL (-0.7071, -0.7071) & BR (+0.7071, +0.7071)\n" +
+            "    // - On tap/swipe (uTouchBend > 0): dynamically rotates with finger vector + real wallpaper luminance gradient\n" +
+            "    float2 baseTl = normalize(float2(-0.7071, -0.7071));\n" +
+            "    float2 tlDir = baseTl;\n" +
+            "    if (uTouchBend > 0.001) {\n" +
+            "        float2 wpCenter = uViewPos + center;\n" +
+            "        float probe = radius * 1.15;\n" +
+            "        half3 lumCoeff = half3(0.2126, 0.7152, 0.0722);\n" +
+            "        float lR = dot(uWallpaper.eval(wpCenter + float2( probe, 0.0)).rgb, lumCoeff);\n" +
+            "        float lL = dot(uWallpaper.eval(wpCenter + float2(-probe, 0.0)).rgb, lumCoeff);\n" +
+            "        float lD = dot(uWallpaper.eval(wpCenter + float2(0.0,  probe)).rgb, lumCoeff);\n" +
+            "        float lU = dot(uWallpaper.eval(wpCenter + float2(0.0, -probe)).rgb, lumCoeff);\n" +
+            "        float2 wpGrad = float2(lR - lL, lD - lU);\n" +
+            "        float2 wpLightDir = length(wpGrad) > 0.002 ? normalize(wpGrad) : baseTl;\n" +
             "\n" +
-            "    float interiorShimmer = upperSheen * 0.14 + specularBand * (0.16 + 0.08 * uTouchBend) + lowerCausticGlow * 0.13;\n" +
-            "    glass += half3(0.96, 0.985, 1.0) * half(interiorShimmer);\n" +
+            "        float2 combinedTarget = wpLightDir * 0.55 + uTouchDir * 0.85;\n" +
+            "        float2 dynamicDir = length(combinedTarget) > 0.002 ? normalize(combinedTarget) : baseTl;\n" +
+            "        tlDir = normalize(mix(baseTl, dynamicDir, clamp(uTouchBend, 0.0, 1.0)));\n" +
+            "    }\n" +
+            "    float2 brDir = -tlDir;\n" +
             "\n" +
-            "    // 2) Top-Left & Bottom-Right ONLY Rim: sharp outer glint + soft inner feather (no 360 uniform ring)\n" +
             "    float pxFromEdge = (1.0 - dist) * radius;\n" +
             "    float sharpOuter = smoothstep(2.1, 0.0, pxFromEdge);\n" +
             "    float softInner  = smoothstep(13.5, 1.6, pxFromEdge) * (1.0 - smoothstep(1.6, 0.0, pxFromEdge));\n" +
             "    float tlArc = pow(max(0.0, dot(dir, tlDir)), 3.2);\n" +
             "    float brArc = pow(max(0.0, dot(dir, brDir)), 3.8);\n" +
-            "    float boost = 1.0 + 0.35 * uTouchBend;\n" +
+            "    float boost = 1.0 + 0.32 * uTouchBend;\n" +
             "    float arcWeight = (tlArc * 0.88 + brArc * 0.62) * boost;\n" +
             "\n" +
-            "    // Prismatic tint on the outer specular rim\n" +
             "    half3 prismRim = half3(1.0, 0.99, 0.98) * tlArc + half3(0.88, 0.96, 1.0) * brArc;\n" +
             "    prismRim = normalize(max(prismRim, half3(0.001))) * 1.65;\n" +
             "    float rimIntensity = (sharpOuter * 0.92 + softInner * 0.34) * arcWeight;\n" +
@@ -193,7 +201,10 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
     private static final class TouchState {
         float bendProgress = 0f;
+        float touchNormX = 0f;
+        float touchNormY = 0f;
         ValueAnimator animator = null;
+        float downRawX = 0f;
         float downRawY = 0f;
         boolean tracking = false;
     }
@@ -282,6 +293,13 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             @Override
             public void onAnimationUpdate(ValueAnimator animation) {
                 st.bendProgress = (Float) animation.getAnimatedValue();
+                if (st.bendProgress <= 0.01f) {
+                    st.touchNormX = 0f;
+                    st.touchNormY = 0f;
+                } else if (target < 0.5f) {
+                    st.touchNormX *= st.bendProgress;
+                    st.touchNormY *= st.bendProgress;
+                }
                 v.invalidate();
             }
         });
@@ -830,6 +848,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             shader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
             shader.setFloatUniform("uBlurRadius", 6.5f);
             shader.setFloatUniform("uTouchBend", touchBend);
+            shader.setFloatUniform("uTouchDir", 0f, 0f);
             shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
 
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -907,8 +926,11 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 shader.setInputShader("uWallpaper", wpShader);
                 shader.setFloatUniform("uViewPos", posX, posY);
                 shader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
+                float tDirX = (tsForGlass != null) ? tsForGlass.touchNormX : 0f;
+                float tDirY = (tsForGlass != null) ? tsForGlass.touchNormY : 0f;
                 shader.setFloatUniform("uBlurRadius", 6.5f);
                 shader.setFloatUniform("uTouchBend", touchBend);
+                shader.setFloatUniform("uTouchDir", tDirX, tDirY);
                 shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
                 GLASS_PAINT.setShader(shader);
                 canvas.drawRect(0f, 0f, (float) sizePx, (float) sizePx, GLASS_PAINT);
@@ -1110,9 +1132,23 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                                 && param.args.length > 0
                                 && param.args[0] instanceof MotionEvent) {
                             View sv = (View) param.thisObject;
-                            int act = ((MotionEvent) param.args[0]).getActionMasked();
+                            MotionEvent mev = (MotionEvent) param.args[0];
+                            int act = mev.getActionMasked();
+                            TouchState st = getTouchState(sv);
+                            float halfW = Math.max(sv.getWidth() * 0.5f, 1f);
+                            float halfH = Math.max(sv.getHeight() * 0.5f, 1f);
                             if (act == MotionEvent.ACTION_DOWN) {
+                                st.downRawX = mev.getRawX();
+                                st.downRawY = mev.getRawY();
+                                st.touchNormX = Math.max(-1f, Math.min(1f, (mev.getX() - halfW) / halfW));
+                                st.touchNormY = Math.max(-1f, Math.min(1f, (mev.getY() - halfH) / halfH));
                                 animateTouchBend(sv, 1.0f);
+                            } else if (act == MotionEvent.ACTION_MOVE) {
+                                float dx = (mev.getRawX() - st.downRawX) / (halfW * 1.4f);
+                                float dy = (mev.getRawY() - st.downRawY) / (halfH * 1.4f);
+                                st.touchNormX = Math.max(-1.2f, Math.min(1.2f, dx));
+                                st.touchNormY = Math.max(-1.2f, Math.min(1.2f, dy));
+                                sv.invalidate();
                             } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
                                 animateTouchBend(sv, 0.0f);
                             }
