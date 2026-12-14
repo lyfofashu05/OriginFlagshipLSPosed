@@ -4,17 +4,15 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.ColorFilter;
 import android.graphics.Paint;
-import android.graphics.PixelFormat;
-import android.graphics.Rect;
+import android.graphics.Path;
 import android.graphics.RectF;
+import android.graphics.RenderEffect;
 import android.graphics.RuntimeShader;
+import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.view.View;
-import android.view.ViewGroup;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -31,7 +29,6 @@ import dalvik.system.DexClassLoader;
 import dalvik.system.PathClassLoader;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XC_MethodReplacement;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
@@ -54,10 +51,9 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             "com.vivo.upslide"
     ));
 
-    // Android 16-17 Crystal Liquid Glass AGSL Shader for Launcher Surfaces (Dock, Folders, Drawer, Popups, Recents):
-    // - Zero milky frost / zero heavy smoke (keeps 120fps animations crisp & lightweight)
-    // - Steep curved meniscus edge caustic on rounded corners
-    // - Sharp-outer + soft-inner Top-Left & Bottom-Right specular rim (zero 360 uniform border)
+    // Android 16-17 Crystal Liquid Glass AGSL Shader (rendering-only replacement):
+    // - Zero milky frost / zero heavy smoke
+    // - Sharp-outer + soft-inner Top-Left & Bottom-Right specular rim (no 360 uniform ring)
     private static final String AGSL_LAUNCHER_LIQUID_GLASS =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -88,7 +84,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             "\n" +
             "    float darkMode = clamp(uDarkBg, 0.0, 1.0);\n" +
             "\n" +
-            "    // Ultra-clean crystal glass body (zero milky white/black frost)\n" +
+            "    // Ultra-clean crystal glass interior (zero milky white/black frost)\n" +
             "    float baseGlassAlpha = mix(0.04, 0.06, darkMode) * inside;\n" +
             "    half3 baseGlassRgb = mix(half3(0.96, 0.985, 1.0), half3(0.09, 0.12, 0.18), darkMode) * half(baseGlassAlpha);\n" +
             "\n" +
@@ -124,12 +120,16 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
 
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
-    private static final Set<View> GLASS_ATTACHED_VIEWS =
-            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     private static volatile RuntimeShader sLauncherShader = null;
     private static volatile boolean sShaderFailed = false;
-    private static final Paint GLASS_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static volatile boolean sIsDarkGlobal = true;
+
+    // Scoped Canvas shader injection state (only active inside Dock's NinePatchInsideBlurView.onDraw)
+    private static final ThreadLocal<Integer> sDockDrawDepth = ThreadLocal.withInitial(() -> 0);
+    private static final ThreadLocal<Float> sDockStockRadius = ThreadLocal.withInitial(() -> -1f);
+    private static final ThreadLocal<Float> sDockAlpha = ThreadLocal.withInitial(() -> 1f);
+    private static final ThreadLocal<RectF> sTmpRect = ThreadLocal.withInitial(RectF::new);
 
     private static final Map<String, String[]> R8_TRUE_METHODS = new HashMap<>();
     private static final Map<String, String[]> R8_FALSE_METHODS = new HashMap<>();
@@ -186,63 +186,110 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         return sLauncherShader;
     }
 
-    private static boolean isDarkTheme(View v) {
-        if (v == null || v.getResources() == null) return true;
+    private static void syncTheme(View v) {
+        if (v == null || v.getResources() == null) return;
         int mode = v.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        return mode == Configuration.UI_MODE_NIGHT_YES;
+        sIsDarkGlobal = (mode == Configuration.UI_MODE_NIGHT_YES);
     }
 
-    private static float dp(View v, float dpVal) {
-        float d = (v != null && v.getResources() != null) ? v.getResources().getDisplayMetrics().density : 3.0f;
-        return dpVal * d;
-    }
-
-    private static void drawLiquidGlassRect(Canvas canvas, View v, float l, float t, float r, float b, float radius, float alphaScale) {
-        if (canvas == null || r <= l || b <= t || alphaScale <= 0.01f) return;
+    private static void injectDockShaderBefore(XC_MethodHook.MethodHookParam param, Paint p, float l, float t, float r, float b, float drawRx) {
+        if (p == null || p.getStyle() == Paint.Style.STROKE) return;
+        if (r <= l || b <= t) return;
         RuntimeShader shader = getLauncherShader();
         if (shader == null) return;
-        float effR = radius > 0f ? radius : Math.min((b - t) * 0.5f, dp(v, 24f));
+
+        // Preserve exact stock dock corner radius from NinePatchInsideBlurView / draw call
+        float stockR = sDockStockRadius.get();
+        float effRadius = (drawRx > 0f) ? drawRx : (stockR > 0f ? stockR : (b - t) * 0.5f);
+
+        param.setObjectExtra("agsl_paint", p);
+        param.setObjectExtra("agsl_shader", p.getShader());
+        param.setObjectExtra("agsl_color", p.getColor());
+        param.setObjectExtra("agsl_alpha", p.getAlpha());
+
         shader.setFloatUniform("uRect", l, t, r, b);
-        shader.setFloatUniform("uRadius", effR);
-        shader.setFloatUniform("uDarkBg", isDarkTheme(v) ? 1.0f : 0.0f);
-        shader.setFloatUniform("uAlphaScale", Math.max(0f, Math.min(1f, alphaScale)));
-        GLASS_PAINT.setShader(shader);
-        canvas.drawRoundRect(l, t, r, b, effR, effR, GLASS_PAINT);
-        GLASS_PAINT.setShader(null);
+        shader.setFloatUniform("uRadius", effRadius);
+        shader.setFloatUniform("uDarkBg", sIsDarkGlobal ? 1.0f : 0.0f);
+        shader.setFloatUniform("uAlphaScale", sDockAlpha.get());
+        p.setShader(shader);
+        p.setColor(Color.WHITE);
+        p.setAlpha(255);
     }
 
-    private static final class A16LiquidGlassDrawable extends Drawable {
-        private final View hostView;
-        private final float fixedRadiusPx;
-        private final boolean bottomSheetTopRounded;
-
-        A16LiquidGlassDrawable(View hostView, float fixedRadiusPx, boolean bottomSheetTopRounded) {
-            this.hostView = hostView;
-            this.fixedRadiusPx = fixedRadiusPx;
-            this.bottomSheetTopRounded = bottomSheetTopRounded;
-        }
-
-        @Override
-        public void draw(Canvas canvas) {
-            if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-            Rect bounds = getBounds();
-            if (bounds.width() <= 0 || bounds.height() <= 0) return;
-            float r = fixedRadiusPx > 0f ? fixedRadiusPx : Math.min(bounds.height() * 0.5f, dp(hostView, 24f));
-            float bottom = bottomSheetTopRounded ? (bounds.bottom + r) : bounds.bottom;
-            drawLiquidGlassRect(canvas, hostView, bounds.left, bounds.top, bounds.right, bottom, r, 1.0f);
-        }
-
-        @Override public void setAlpha(int alpha) {}
-        @Override public void setColorFilter(ColorFilter colorFilter) {}
-        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    private static void restoreDockShaderAfter(XC_MethodHook.MethodHookParam param) {
+        Object pObj = param.getObjectExtra("agsl_paint");
+        if (!(pObj instanceof Paint)) return;
+        Paint p = (Paint) pObj;
+        p.setShader((Shader) param.getObjectExtra("agsl_shader"));
+        Object cObj = param.getObjectExtra("agsl_color");
+        if (cObj instanceof Integer) p.setColor((Integer) cObj);
+        Object aObj = param.getObjectExtra("agsl_alpha");
+        if (aObj instanceof Integer) p.setAlpha((Integer) aObj);
     }
 
-    private static void attachGlassForegroundOnce(View v, float fixedRadiusPx, boolean bottomSheetTopRounded) {
-        if (v == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
-        if (!GLASS_ATTACHED_VIEWS.add(v)) return;
+    private static void hookDockCanvasClass(Class<?> canvasCls) {
+        if (canvasCls == null) return;
+
         try {
-            v.setWillNotDraw(false);
-            v.setForeground(new A16LiquidGlassDrawable(v, fixedRadiusPx, bottomSheetTopRounded));
+            XposedHelpers.findAndHookMethod(canvasCls, "drawRoundRect",
+                    RectF.class, float.class, float.class, Paint.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (sDockDrawDepth.get() <= 0) return;
+                            RectF rf = (RectF) param.args[0];
+                            float rx = (Float) param.args[1];
+                            Paint p = (Paint) param.args[3];
+                            if (rf != null) {
+                                injectDockShaderBefore(param, p, rf.left, rf.top, rf.right, rf.bottom, rx);
+                            }
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            restoreDockShaderAfter(param);
+                        }
+                    });
+        } catch (Throwable ignored) {}
+
+        try {
+            XposedHelpers.findAndHookMethod(canvasCls, "drawRoundRect",
+                    float.class, float.class, float.class, float.class, float.class, float.class, Paint.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (sDockDrawDepth.get() <= 0) return;
+                            Paint p = (Paint) param.args[6];
+                            injectDockShaderBefore(param, p,
+                                    (Float) param.args[0], (Float) param.args[1],
+                                    (Float) param.args[2], (Float) param.args[3],
+                                    (Float) param.args[4]);
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            restoreDockShaderAfter(param);
+                        }
+                    });
+        } catch (Throwable ignored) {}
+
+        try {
+            XposedHelpers.findAndHookMethod(canvasCls, "drawPath", Path.class, Paint.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (sDockDrawDepth.get() <= 0) return;
+                    Path path = (Path) param.args[0];
+                    Paint p = (Paint) param.args[1];
+                    if (path != null) {
+                        RectF rf = sTmpRect.get();
+                        path.computeBounds(rf, true);
+                        injectDockShaderBefore(param, p, rf.left, rf.top, rf.right, rf.bottom, -1f);
+                    }
+                }
+
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    restoreDockShaderAfter(param);
+                }
+            });
         } catch (Throwable ignored) {}
     }
 
@@ -338,25 +385,46 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
     }
 
     /**
-     * Strips Vivo's heavy multi-pass frosted blur & milky/dark scrim overlays across Launcher,
-     * replacing them with lightweight single-pass blur (0.07f / <= 14px) + A16 Liquid Glass AGSL shader.
+     * Rendering-only Launcher optimizations:
+     * 1. Clamps heavy multi-pass RenderEffect & Vivo blur radii (<= 12px) across Drawer, Open Folders, Recents, Popups.
+     * 2. Strips milky/dark frost scrim masks so animations stay at 120fps and backgrounds remain crystal-clear.
+     * 3. Replaces ONLY the Paint shader inside Dock's NinePatchInsideBlurView.onDraw while preserving stock corners.
      */
-    private static void installLightweightLiquidGlassHooks(ClassLoader cl, String pkg) {
+    private static void installLightweightRenderingHooks(ClassLoader cl, String pkg) {
         if (!LAUNCHER_ONLY_PACKAGES.contains(pkg)) return;
 
-        // 1. Clamp heavy View.setMaterialCustomized blur & zero milky/black scrim masks in Launcher/UpSlide
+        // 1. Clamp RenderEffect.createBlurEffect radius inside Launcher/UpSlide so Drawer, Open Folders & Recents don't lag
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                XposedBridge.hookAllMethods(RenderEffect.class, "createBlurEffect", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                        if (param.args != null && param.args.length >= 2) {
+                            if (param.args[0] instanceof Float && (Float) param.args[0] > 12f) {
+                                param.args[0] = 12f;
+                            }
+                            if (param.args[1] instanceof Float && (Float) param.args[1] > 12f) {
+                                param.args[1] = 12f;
+                            }
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // 2. Clamp View.setMaterialCustomized heavy blur strength & zero milky/black frost overlay
         try {
             XposedBridge.hookAllMethods(View.class, "setMaterialCustomized", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
                     if (param.args != null && param.args.length >= 4) {
-                        if (param.args[0] instanceof Float) {
-                            float s = (Float) param.args[0];
-                            if (s > 0.08f) param.args[0] = 0.07f; // ultra-light GPU pass -> 120fps
+                        if (param.args[0] instanceof Float && (Float) param.args[0] > 0.06f) {
+                            param.args[0] = 0.06f;
                         }
                         if (param.args[3] instanceof Float) {
-                            param.args[3] = 0.0f; // strip milky white/dark mask
+                            param.args[3] = 0.0f;
                         }
                     }
                     if (param.args != null && param.args.length >= 7 && param.args[6] instanceof Float) {
@@ -366,7 +434,44 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // 2. Clamp heavy blur radius & eliminate darken scrims on all Vivo blur views (Drawer, Recents, Popups, Hidden Apps)
+        // 3. Clamp VBlurUtils static/instance blur strength & strip milky/dark scrims (NO foreground bars added!)
+        Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
+        if (vBlurUtils != null) {
+            for (String mName : new String[]{"setMaterialAlpha", "gdw", "m", "n", "p", "K", "L", "N", "v"}) {
+                try {
+                    XposedBridge.hookAllMethods(vBlurUtils, mName, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                            if (param.args == null) return;
+                            for (int i = 0; i < param.args.length; i++) {
+                                if (param.args[i] instanceof Float) {
+                                    float f = (Float) param.args[i];
+                                    if (f > 0.15f && f <= 1.0f) {
+                                        param.args[i] = 0.12f;
+                                    } else if (f > 12f) {
+                                        param.args[i] = 12f;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {}
+            }
+            try {
+                XposedBridge.hookAllMethods(vBlurUtils, "setMaterialDarkenPercent", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Float) {
+                            param.args[0] = 0.0f;
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // 4. Clamp blur radius & strip milky/dark scrims on Drawer, Open Folders, Recents & Popups
         String[] heavyBlurViewClasses = {
                 "com.android.quickstep.views.VivoDynamicBlurView",
                 "com.android.quickstep.views.VivoDynamicNativeBlurView",
@@ -375,10 +480,12 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 "com.bbk.launcher2.ui.blur.NewBlurView",
                 "com.bbk.launcher2.ui.blur.TranslateBlurView",
                 "com.bbk.launcher2.ui.allapps.DrawerBlurView",
+                "com.bbk.launcher2.ui.originfolder.OriginFolderIconBlurView",
                 "com.bbk.launcher2.launcherBasic.popup.PopupBgBlurView",
                 "com.bbk.launcher2.launcherCommon.ui.BasePopupBgBlurView",
                 "com.vivo.blur.VivoBlurView",
-                "com.vivo.blur.VivoNativeBlurView"
+                "com.vivo.blur.VivoNativeBlurView",
+                "com.vivo.vivoblurview.RealtimeBlurView"
         };
 
         for (String clsName : heavyBlurViewClasses) {
@@ -396,15 +503,17 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 });
             } catch (Throwable ignored) {}
 
-            for (String radMethod : new String[]{"setVivoBlurRadius", "setBlurRadius"}) {
+            for (String radMethod : new String[]{"setVivoBlurRadius", "setBlurRadius", "setRadius"}) {
                 try {
                     XposedBridge.hookAllMethods(cls, radMethod, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                            if (param.args != null && param.args.length > 0 && param.args[0] instanceof Float) {
-                                float r = (Float) param.args[0];
-                                if (r > 14f) param.args[0] = 14f; // lightweight fast blur instead of 80-120px laggy frost
+                            if (param.args == null) return;
+                            for (int i = 0; i < param.args.length; i++) {
+                                if (param.args[i] instanceof Float && (Float) param.args[i] > 12f) {
+                                    param.args[i] = 12f;
+                                }
                             }
                         }
                     });
@@ -425,19 +534,21 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
 
-            try {
-                XposedBridge.hookAllMethods(cls, "setBlurMaterial", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Float) {
-                            param.args[0] = 0.07f;
+            for (String matMethod : new String[]{"setBlurMaterial", "setClarity", "setBlurAlpha", "setBlurAlphaAndMaterialAlpha"}) {
+                try {
+                    XposedBridge.hookAllMethods(cls, matMethod, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                            if (param.args != null && param.args.length > 0 && param.args[0] instanceof Float) {
+                                float val = (Float) param.args[0];
+                                if (val > 0.14f) param.args[0] = 0.12f;
+                            }
                         }
-                    }
-                });
-            } catch (Throwable ignored) {}
+                    });
+                } catch (Throwable ignored) {}
+            }
 
-            // Strip opaque mScrim ColorDrawable on VivoDynamicBlurView
             if (clsName.endsWith("VivoDynamicBlurView")) {
                 try {
                     XposedBridge.hookAllMethods(cls, "updateDynamicBlurViewColor", new XC_MethodHook() {
@@ -456,7 +567,42 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             }
         }
 
-        // 3. Dock / Hotseat Pill (NinePatchInsideBlurView) -> Replace heavy frosted fill with A16 Liquid Glass
+        // 5. Lighten DrawerBackgroundView & FolderMaskFrameLayout opaque frost masks without touching layout/bars
+        Class<?> drawerBgCls = XposedHelpers.findClassIfExists(
+                "com.bbk.launcher2.ui.allapps.DrawerBackgroundView", cl);
+        if (drawerBgCls != null) {
+            try {
+                XposedBridge.hookAllMethods(drawerBgCls, "setAlpha", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Float) {
+                            float a = (Float) param.args[0];
+                            if (a > 0.12f) param.args[0] = 0.12f;
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        Class<?> folderMaskCls = XposedHelpers.findClassIfExists(
+                "com.bbk.launcher2.ui.FolderMaskFrameLayout", cl);
+        if (folderMaskCls != null) {
+            try {
+                XposedBridge.hookAllMethods(folderMaskCls, "setAlpha", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Float) {
+                            float a = (Float) param.args[0];
+                            if (a > 0.12f) param.args[0] = 0.12f;
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // 6. Dock / Hotseat (NinePatchInsideBlurView): keep stock corners & geometry untouched; swap ONLY Paint shader in onDraw
         Class<?> dockBlurCls = XposedHelpers.findClassIfExists(
                 "com.bbk.launcher2.ui.hotseat.NinePatchInsideBlurView", cl);
         if (dockBlurCls != null) {
@@ -465,137 +611,32 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                        if (!(param.thisObject instanceof View) || param.args == null || !(param.args[0] instanceof Canvas)) return;
+                        if (!(param.thisObject instanceof View)) return;
                         View v = (View) param.thisObject;
-                        Canvas c = (Canvas) param.args[0];
-                        float rad = 0f;
+                        syncTheme(v);
+                        float rad = -1f;
                         try {
                             Object rObj = XposedHelpers.callMethod(v, "getRadius");
                             if (rObj instanceof Number) rad = ((Number) rObj).floatValue();
                         } catch (Throwable ignored) {}
-                        if (rad <= 0f) rad = v.getHeight() * 0.5f;
-                        drawLiquidGlassRect(c, v, 0f, 0f, v.getWidth(), v.getHeight(), rad, v.getAlpha());
-                        param.setResult(null); // skip heavy stock frosted draw
+                        sDockStockRadius.set(rad);
+                        sDockAlpha.set(v.getAlpha());
+                        sDockDrawDepth.set(sDockDrawDepth.get() + 1);
                     }
-                });
-            } catch (Throwable ignored) {}
-        }
 
-        // 4. Origin Folders & Standard Folders -> A16 Liquid Glass on Closed Folder Tiles & Open Folder Containers
-        Class<?> originFolderBlurCls = XposedHelpers.findClassIfExists(
-                "com.bbk.launcher2.ui.originfolder.OriginFolderIconBlurView", cl);
-        if (originFolderBlurCls != null) {
-            try {
-                XposedBridge.hookAllMethods(originFolderBlurCls, "onAttachedToWindow", new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                        if (param.thisObject instanceof View) {
-                            View v = (View) param.thisObject;
-                            attachGlassForegroundOnce(v, dp(v, 22f), false);
-                        }
+                        int d = sDockDrawDepth.get() - 1;
+                        sDockDrawDepth.set(Math.max(0, d));
                     }
                 });
             } catch (Throwable ignored) {}
         }
 
-        Class<?> folderIconCls = XposedHelpers.findClassIfExists(
-                "com.bbk.launcher2.ui.folder.FolderIcon", cl);
-        if (folderIconCls != null) {
-            try {
-                XposedBridge.hookAllMethods(folderIconCls, "dispatchDraw", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                        if (!(param.thisObject instanceof View) || param.args == null || !(param.args[0] instanceof Canvas)) return;
-                        View v = (View) param.thisObject;
-                        Canvas c = (Canvas) param.args[0];
-                        try {
-                            Object rfObj = XposedHelpers.callMethod(v, "getBlurRectF");
-                            if (rfObj instanceof RectF) {
-                                RectF rf = (RectF) rfObj;
-                                if (rf.width() > 8f && rf.height() > 8f) {
-                                    drawLiquidGlassRect(c, v, rf.left, rf.top, rf.right, rf.bottom, rf.width() * 0.28f, 1.0f);
-                                }
-                            }
-                        } catch (Throwable ignored) {}
-                    }
-                });
-            } catch (Throwable ignored) {}
-        }
-
-        // 5. App Drawer & Hidden Apps / Sub-Window -> Strip opaque frost & apply A16 Liquid Glass sheet
-        Class<?> drawerBgCls = XposedHelpers.findClassIfExists(
-                "com.bbk.launcher2.ui.allapps.DrawerBackgroundView", cl);
-        if (drawerBgCls != null) {
-            try {
-                XposedBridge.hookAllMethods(drawerBgCls, "setVisibility", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                        if (param.thisObject instanceof View) {
-                            View v = (View) param.thisObject;
-                            v.setAlpha(0.18f); // prevent heavy opaque drawer mask
-                            attachGlassForegroundOnce(v, dp(v, 28f), true);
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
-        }
-
-        Class<?> popupBlurCls = XposedHelpers.findClassIfExists(
-                "com.bbk.launcher2.launcherBasic.popup.PopupBgBlurView", cl);
-        if (popupBlurCls != null) {
-            try {
-                XposedBridge.hookAllMethods(popupBlurCls, "onAttachedToWindow", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                        if (param.thisObject instanceof View) {
-                            View v = (View) param.thisObject;
-                            attachGlassForegroundOnce(v, dp(v, 22f), false);
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
-        }
-
-        // 6. Recents Overview & Gesture Transition Layer (TransitionBlurView) -> Lightweight clarity + Liquid Glass rim
-        Class<?> transBlurCls = XposedHelpers.findClassIfExists(
-                "com.android.quickstep.views.TransitionBlurView", cl);
-        if (transBlurCls != null) {
-            try {
-                XposedBridge.hookAllMethods(transBlurCls, "updateClarityForShow", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Float) {
-                            float c = (Float) param.args[0];
-                            if (c > 0.25f) param.args[0] = 0.22f; // keep background light & crystal-clear during swipe
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
-        }
-
-        // 7. VBlurUtils.setBlurEffect / setBlurEffectCustomized in Launcher/UpSlide -> strip heavy darken & reduce radius
-        Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
-        if (vBlurUtils != null) {
-            for (String mName : new String[]{"a", "b", "c", "d", "e", "f", "gdy", "gdz", "setBlurEffect", "setBlurEffectCustomized"}) {
-                try {
-                    XposedBridge.hookAllMethods(vBlurUtils, mName, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                            if (param.args != null && param.args.length > 0 && param.args[0] instanceof View) {
-                                View target = (View) param.args[0];
-                                attachGlassForegroundOnce(target, dp(target, 22f), false);
-                            }
-                        }
-                    });
-                } catch (Throwable ignored) {}
-            }
-        }
+        try {
+            hookDockCanvasClass(Class.forName("android.graphics.BaseRecordingCanvas"));
+        } catch (Throwable ignored) {}
+        hookDockCanvasClass(Canvas.class);
     }
 
     private static int applyCapabilityGates(ClassLoader cl) {
@@ -693,7 +734,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
     private static void patchClassLoader(final ClassLoader cl, final String label, final String pkg) {
         if (cl == null || !PATCHED_CLS.add(cl)) return;
         int count = applyCapabilityGates(cl);
-        installLightweightLiquidGlassHooks(cl, pkg);
+        installLightweightRenderingHooks(cl, pkg);
         XposedBridge.log(TAG + ": patched " + label + " (gates=" + count + ")");
 
         try {
