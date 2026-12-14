@@ -293,7 +293,8 @@ public final class AgslLiquidGlassRenderer {
                 int h = b.height() > 0 ? b.height() : target.getHeight();
                 if (w > 20 && h > 16) {
                     float rad = dp(target, radDp);
-                    applyLiveRefractionEffect(target, rad);
+                    // Do NOT call applyLiveRefractionEffect() on ViewGroups containing text/icons
+                    // or setRenderEffect() will warp child text & menu items.
                     drawSoftRefractedRim(canvas, target, 0f, 0f, w, h, rad, target.getAlpha());
                 }
             }
