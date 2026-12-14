@@ -12,18 +12,14 @@ import android.view.View;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
-/**
- * Real-Time Optical Liquid Glass Renderer (Android 13+ AGSL):
- * - Uses RenderEffect.createRuntimeShaderEffect(uContent) to bend & refract LIVE underlying pixels in real time
- * - ZERO static wallpaper bitmap, ZERO light/dark milky tint, ZERO center white stroke
- * - Max convex dome lens magnification + max edge meniscus refraction + RGB dispersion
- * - Subtle sharp-outer + soft-inner rim strictly on Top-Left & Bottom-Right arcs
- */
 public final class AgslLiquidGlassRenderer {
 
     private static final String TAG = "AgslLiquidGlassRenderer";
 
-    // Real-time optical refraction shader operating directly on live view/backdrop content (uContent)
+    // Real-time optical refraction shader operating directly on live view/backdrop pixels (uContent):
+    // - Max convex dome magnification (0.52x) + max edge meniscus inward refraction (0.78 * minHalf)
+    // - Strong chromatic dispersion (7.5px)
+    // - Soft, natural TL & BR rim colored directly by intensified refracted background colors (ZERO white rim)
     private static final String AGSL_LIVE_REFRACTION_EFFECT =
             "uniform shader uContent;\n" +
             "uniform float2 uSize;\n" +
@@ -42,11 +38,9 @@ public final class AgslLiquidGlassRenderer {
             "    float2 rel = fragCoord - center;\n" +
             "    float d = sdRoundBox(rel, halfSize, r);\n" +
             "\n" +
-            "    // Outside rounded shape: pass through untouched\n" +
             "    if (d > 0.5) return uContent.eval(fragCoord);\n" +
             "\n" +
-            "    // Smooth analytic SDF normal\n" +
-            "    float eps = 2.0;\n" +
+            "    float eps = 2.5;\n" +
             "    float2 grad = float2(\n" +
             "        sdRoundBox(rel + float2(eps, 0.0), halfSize, r) - sdRoundBox(rel - float2(eps, 0.0), halfSize, r),\n" +
             "        sdRoundBox(rel + float2(0.0, eps), halfSize, r) - sdRoundBox(rel - float2(0.0, eps), halfSize, r)\n" +
@@ -55,17 +49,17 @@ public final class AgslLiquidGlassRenderer {
             "    float2 n2 = gLen > 0.0001 ? (grad / gLen) : float2(0.0, -1.0);\n" +
             "\n" +
             "    float minHalf = max(min(halfSize.x, halfSize.y), 1.0);\n" +
-            "    float normDepth = clamp(-d / minHalf, 0.0, 1.0); // 0 at outer edge, 1 in deep interior\n" +
-            "    float radialT = 1.0 - normDepth;                 // 0 in interior, 1 at outer edge\n" +
+            "    float normDepth = clamp(-d / minHalf, 0.0, 1.0);\n" +
+            "    float radialT = 1.0 - normDepth; // 0 in interior, 1 at outer edge\n" +
             "\n" +
-            "    // MAX convex dome lens magnification in interior + MAX steep meniscus refraction at edges\n" +
-            "    float lensScale = mix(0.68, 1.0, pow(radialT, 1.75));\n" +
-            "    float edgeMeniscus = pow(radialT, 2.25);\n" +
-            "    float edgePull = 0.58 * minHalf * edgeMeniscus;\n" +
+            "    // MAX convex dome lens + MAX edge meniscus inward refraction\n" +
+            "    float lensScale = mix(0.52, 1.0, pow(radialT, 1.55));\n" +
+            "    float edgeMeniscus = pow(radialT, 1.95);\n" +
+            "    float edgePull = 0.78 * minHalf * edgeMeniscus;\n" +
             "    float2 uv = clamp(center + rel * lensScale - n2 * edgePull, float2(0.5), size - float2(0.5));\n" +
             "\n" +
-            "    // Strong RGB chromatic dispersion along curved glass bevel\n" +
-            "    float caShift = smoothstep(0.35, 0.99, radialT) * 5.2;\n" +
+            "    // Strong RGB chromatic dispersion across meniscus curvature\n" +
+            "    float caShift = smoothstep(0.25, 0.99, radialT) * 7.5;\n" +
             "    float2 uvR = clamp(uv + n2 * caShift, float2(0.5), size - float2(0.5));\n" +
             "    float2 uvB = clamp(uv - n2 * caShift, float2(0.5), size - float2(0.5));\n" +
             "    half rCh = uContent.eval(uvR).r;\n" +
@@ -74,30 +68,37 @@ public final class AgslLiquidGlassRenderer {
             "    half aCh = uContent.eval(uv).a;\n" +
             "    half3 glass = half3(rCh, gCh, bCh);\n" +
             "\n" +
-            "    // Pure crystal clarity: boost color vibrancy slightly, ZERO milky/dark tint & ZERO center white stroke\n" +
+            "    // Rich crystal color saturation (zero milky/white washout)\n" +
             "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    glass = clamp(mix(half3(luma), glass, half(1.26)), half3(0.0), half3(1.0));\n" +
+            "    glass = clamp(mix(half3(luma), glass, half(1.42)), half3(0.0), half3(1.0));\n" +
             "\n" +
-            "    // Subtle sharp-outer + soft-inner rim strictly on Top-Left & Bottom-Right arcs ONLY\n" +
+            "    // Soft, natural TL & BR rim colored by ACTUAL REFRACTED LIGHT (not white!)\n" +
             "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
             "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
-            "    float tlArc = pow(max(0.0, dot(n2, tlDir)), 3.2);\n" +
-            "    float brArc = pow(max(0.0, dot(n2, brDir)), 3.8);\n" +
-            "    float arcWeight = tlArc * 0.92 + brArc * 0.66;\n" +
+            "    float tlArc = pow(max(0.0, dot(n2, tlDir)), 2.4);\n" +
+            "    float brArc = pow(max(0.0, dot(n2, brDir)), 2.8);\n" +
+            "    float arcWeight = tlArc * 0.95 + brArc * 0.75;\n" +
             "\n" +
-            "    float sharpOuter = smoothstep(-2.0, 0.0, d);\n" +
-            "    float softInner  = smoothstep(-12.5, -1.5, d) * (1.0 - smoothstep(-1.5, 0.0, d));\n" +
-            "    float rimIntensity = (sharpOuter * 0.88 + softInner * 0.30) * arcWeight;\n" +
+            "    // Smooth bell-shaped soft falloff from edge inward (no sharp 1-2px white line)\n" +
+            "    float rimBand = smoothstep(-16.0, -2.2, d) * (1.0 - smoothstep(-1.2, 0.0, d));\n" +
+            "    float softOuterFeather = smoothstep(-5.5, 0.0, d) * 0.45;\n" +
+            "    float rimEnvelope = (rimBand + softOuterFeather) * arcWeight;\n" +
             "\n" +
-            "    half3 prismRim = half3(1.0, 0.99, 0.98) * half(tlArc) + half3(0.88, 0.96, 1.0) * half(brArc);\n" +
-            "    prismRim = clamp(prismRim / max(half(tlArc + brArc), half(0.001)), half3(0.88), half3(1.04));\n" +
-            "    glass += prismRim * half(rimIntensity);\n" +
+            "    // Sample deeper refracted color at rim so rim glows with refracted background hue\n" +
+            "    float2 rimUv = clamp(uv - n2 * (minHalf * 0.22), float2(0.5), size - float2(0.5));\n" +
+            "    half3 rimSample = uContent.eval(rimUv).rgb;\n" +
+            "    half rimLuma = dot(rimSample, half3(0.2126, 0.7152, 0.0722));\n" +
+            "    half3 saturatedRefract = clamp(mix(half3(rimLuma), rimSample, half(1.85)), half3(0.05), half3(1.0));\n" +
+            "    half3 refractedRimColor = clamp(saturatedRefract * half(1.38) + half3(0.08, 0.11, 0.14), half3(0.0), half3(1.0));\n" +
+            "\n" +
+            "    glass = mix(glass, refractedRimColor, half(clamp(rimEnvelope * 0.78, 0.0, 0.85)));\n" +
+            "    glass += saturatedRefract * half(rimEnvelope * 0.28);\n" +
             "\n" +
             "    return half4(clamp(glass, 0.0, 1.0), aCh);\n" +
             "}\n";
 
-    // Canvas fallback / rim-only shader (zero light/dark tint, zero center white stroke)
-    private static final String AGSL_RIM_ONLY_GLASS =
+    // Soft natural refracted-tint rim overlay for views where canvas overlay is drawn (e.g., Folder container / Recents X)
+    private static final String AGSL_SOFT_REFRACTED_RIM =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
             "uniform float uAlphaScale;\n" +
@@ -116,9 +117,9 @@ public final class AgslLiquidGlassRenderer {
             "    float d = sdRoundBox(rel, halfSize, r);\n" +
             "\n" +
             "    float inside = smoothstep(0.6, -0.6, d);\n" +
-            "    if (inside <= 0.001 || d < -16.0) return half4(0.0);\n" +
+            "    if (inside <= 0.001 || d < -18.0) return half4(0.0);\n" +
             "\n" +
-            "    float eps = 1.5;\n" +
+            "    float eps = 2.5;\n" +
             "    float2 grad = float2(\n" +
             "        sdRoundBox(rel + float2(eps, 0.0), halfSize, r) - sdRoundBox(rel - float2(eps, 0.0), halfSize, r),\n" +
             "        sdRoundBox(rel + float2(0.0, eps), halfSize, r) - sdRoundBox(rel - float2(0.0, eps), halfSize, r)\n" +
@@ -128,17 +129,22 @@ public final class AgslLiquidGlassRenderer {
             "\n" +
             "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
             "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
-            "    float tlArc = pow(max(0.0, dot(n2, tlDir)), 3.2);\n" +
-            "    float brArc = pow(max(0.0, dot(n2, brDir)), 3.8);\n" +
-            "    float arcWeight = tlArc * 0.92 + brArc * 0.66;\n" +
+            "    float tlArc = pow(max(0.0, dot(n2, tlDir)), 2.4);\n" +
+            "    float brArc = pow(max(0.0, dot(n2, brDir)), 2.8);\n" +
+            "    float arcWeight = tlArc * 0.95 + brArc * 0.75;\n" +
             "\n" +
-            "    float sharpOuter = smoothstep(-2.0, 0.0, d) * inside;\n" +
-            "    float softInner  = smoothstep(-12.5, -1.5, d) * (1.0 - smoothstep(-1.5, 0.0, d)) * inside;\n" +
-            "    float alpha = (sharpOuter * 0.88 + softInner * 0.30) * arcWeight * clamp(uAlphaScale, 0.0, 1.0);\n" +
+            "    // Soft natural feathered rim (no sharp white edge)\n" +
+            "    float rimBand = smoothstep(-16.0, -2.2, d) * (1.0 - smoothstep(-1.2, 0.0, d)) * inside;\n" +
+            "    float softOuter = smoothstep(-5.5, 0.0, d) * 0.42 * inside;\n" +
+            "    float alpha = (rimBand + softOuter) * arcWeight * 0.62 * clamp(uAlphaScale, 0.0, 1.0);\n" +
             "\n" +
-            "    half3 prismRim = half3(1.0, 0.99, 0.98) * half(tlArc) + half3(0.88, 0.96, 1.0) * half(brArc);\n" +
-            "    prismRim = clamp(prismRim / max(half(tlArc + brArc), half(0.001)), half3(0.88), half3(1.04));\n" +
-            "    return half4(prismRim * half(alpha), half(alpha));\n" +
+            "    // Prismatic refracted dispersion hue (warm-amber/cyan dispersion instead of flat white)\n" +
+            "    float disp = clamp(-d / 16.0, 0.0, 1.0);\n" +
+            "    half3 tlPrism = mix(half3(0.72, 0.92, 1.0), half3(0.95, 0.86, 1.0), half(disp));\n" +
+            "    half3 brPrism = mix(half3(0.65, 0.88, 1.0), half3(0.75, 0.98, 0.92), half(disp));\n" +
+            "    half3 rimColor = (tlPrism * half(tlArc) + brPrism * half(brArc)) / max(half(tlArc + brArc), half(0.001));\n" +
+            "\n" +
+            "    return half4(rimColor * half(alpha), half(alpha));\n" +
             "}\n";
 
     private static volatile RuntimeShader sRimShader = null;
@@ -151,7 +157,7 @@ public final class AgslLiquidGlassRenderer {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || sFailed) return null;
         if (sRimShader == null) {
             try {
-                sRimShader = new RuntimeShader(AGSL_RIM_ONLY_GLASS);
+                sRimShader = new RuntimeShader(AGSL_SOFT_REFRACTED_RIM);
             } catch (Throwable t) {
                 sFailed = true;
                 XposedBridge.log(TAG + ": Rim AGSL compile err: " + t);
@@ -166,7 +172,7 @@ public final class AgslLiquidGlassRenderer {
     }
 
     /**
-     * Applies real-time optical refraction + convex lens RenderEffect directly onto a View's live rendered output.
+     * Applies real-time optical refraction + max convex dome lens + refracted-color soft rim RenderEffect.
      */
     public static void applyLiveRefractionEffect(View target, float radiusPx) {
         if (target == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || sFailed) return;
@@ -176,7 +182,7 @@ public final class AgslLiquidGlassRenderer {
         float r = (radiusPx > 0f) ? radiusPx : Math.min(h * 0.34f, dp(target, 28f));
 
         String key = w + "x" + h + ":" + Math.round(r);
-        Object prevKey = target.getTag(0x7F0A1601);
+        Object prevKey = target.getTag(0x7F0A1602);
         if (key.equals(prevKey)) return;
 
         try {
@@ -185,16 +191,16 @@ public final class AgslLiquidGlassRenderer {
             rs.setFloatUniform("uRadius", r);
             RenderEffect effect = RenderEffect.createRuntimeShaderEffect(rs, "uContent");
             target.setRenderEffect(effect);
-            target.setTag(0x7F0A1601, key);
+            target.setTag(0x7F0A1602, key);
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": setRenderEffect err: " + t);
         }
     }
 
     /**
-     * Draws ONLY the Top-Left & Bottom-Right sharp-outer + soft-inner rim (zero light/dark tint, zero center stroke).
+     * Draws soft, natural refracted-hue TL & BR rim on Canvas (used alongside live RenderEffect).
      */
-    public static void drawRimOnly(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
+    public static void drawSoftRefractedRim(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
         if (canvas == null || r <= l || b <= t || alphaScale <= 0.01f) return;
         RuntimeShader shader = getRimShader();
         if (shader == null) return;
@@ -210,7 +216,7 @@ public final class AgslLiquidGlassRenderer {
     }
 
     /**
-     * Suppresses uniform STROKE borders and swaps fill paints to transparent-center TL/BR rim shader.
+     * Suppresses uniform STROKE borders and swaps fill paints to soft refracted rim shader.
      */
     public static boolean injectRimIntoPaintBefore(
             XC_MethodHook.MethodHookParam param,
