@@ -598,6 +598,73 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
+        // Tap & Hold / Long-Press Folder Drag Proxy (BaseDragView) + OriginFolderIconBlurView:
+        // Vivo hides OriginFolderIcon on long-press and renders a floating BaseDragView (field k1) + morph blur view.
+        final Set<View> folderDragViews =
+                Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+
+        if (originFolderCls != null) {
+            try {
+                XposedBridge.hookAllMethods(originFolderCls, "setDragView", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof View) {
+                            View dv = (View) param.args[0];
+                            folderDragViews.add(dv);
+                            dv.setWillNotDraw(false);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        Class<?> baseDragViewCls = XposedHelpers.findClassIfExists(
+                "com.bbk.launcher2.launcherCommon.ui.dragndrop.BaseDragView", cl);
+        if (baseDragViewCls != null) {
+            try {
+                XposedBridge.hookAllMethods(baseDragViewCls, "dispatchDraw", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                        if (!(param.thisObject instanceof View) || param.args == null || !(param.args[0] instanceof Canvas)) return;
+                        View dv = (View) param.thisObject;
+                        if (!folderDragViews.contains(dv)) return;
+                        int w = dv.getWidth();
+                        int h = dv.getHeight();
+                        if (w > 24 && h > 24) {
+                            float rad = AgslLiquidGlassRenderer.dp(dv, 26f);
+                            AgslLiquidGlassRenderer.applyLiveRefractionEffect(dv, rad);
+                            AgslLiquidGlassRenderer.drawSoftRefractedRim(
+                                    (Canvas) param.args[0], dv, 0f, 0f, w, h, rad, dv.getAlpha());
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        Class<?> originFolderBlurCls = XposedHelpers.findClassIfExists(
+                "com.bbk.launcher2.ui.originfolder.OriginFolderIconBlurView", cl);
+        if (originFolderBlurCls != null) {
+            try {
+                XposedBridge.hookAllMethods(originFolderBlurCls, "dispatchDraw", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                        if (!(param.thisObject instanceof View) || param.args == null || !(param.args[0] instanceof Canvas)) return;
+                        View bv = (View) param.thisObject;
+                        int w = bv.getWidth();
+                        int h = bv.getHeight();
+                        if (w > 16 && h > 16) {
+                            float rad = AgslLiquidGlassRenderer.dp(bv, 26f);
+                            AgslLiquidGlassRenderer.applyLiveRefractionEffect(bv, rad);
+                            AgslLiquidGlassRenderer.drawSoftRefractedRim(
+                                    (Canvas) param.args[0], bv, 0f, 0f, w, h, rad, bv.getAlpha());
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
         Class<?> folderIconCls = XposedHelpers.findClassIfExists(
                 "com.bbk.launcher2.ui.folder.FolderIcon", cl);
         if (folderIconCls != null) {
