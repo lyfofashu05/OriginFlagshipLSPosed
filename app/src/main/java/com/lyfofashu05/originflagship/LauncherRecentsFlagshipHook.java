@@ -680,15 +680,60 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         // Long-Press Context Menu Folder Fake View (ContainerForIconInFolderFakeView) & PopupBgBlurView:
         // In Vivo's long-press folder menu ("Folder color / Remove / Dissolve folder"), Vivo draws the folder
         // using ContainerForIconInFolderFakeView where gdm (OriginFolderIconBlurView) is not attached.
-        for (String ctxViewClsName : new String[]{
-                "com.bbk.launcher2.ui.originfolder.ContainerForIconInFolderFakeView",
-                "com.bbk.launcher2.launcherBasic.popup.PopupBgBlurView"
+        // 1) Completely remove full-screen background blur behind long-press Context Menu
+        for (String popupBgClsName : new String[]{
+                "com.bbk.launcher2.launcherBasic.popup.PopupBgBlurView",
+                "com.bbk.launcher2.launcherCommon.ui.BasePopupBgBlurView"
         }) {
-            Class<?> ctxCls = XposedHelpers.findClassIfExists(ctxViewClsName, cl);
-            if (ctxCls == null) continue;
-            final float radDp = ctxViewClsName.endsWith("PopupBgBlurView") ? 24f : 26f;
+            Class<?> pCls = XposedHelpers.findClassIfExists(popupBgClsName, cl);
+            if (pCls == null) continue;
+            for (String showMethod : new String[]{"show", "setIsShow", "setVisibility"}) {
+                try {
+                    XposedBridge.hookAllMethods(pCls, showMethod, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                            if (param.thisObject instanceof View) {
+                                View pv = (View) param.thisObject;
+                                pv.setAlpha(0f);
+                                if (showMethod.equals("setVisibility") && param.args != null && param.args.length > 0) {
+                                    param.args[0] = View.GONE;
+                                } else if (showMethod.equals("setIsShow") && param.args != null && param.args.length > 0 && param.args[0] instanceof Boolean) {
+                                    param.args[0] = false;
+                                } else if (showMethod.equals("show")) {
+                                    pv.setVisibility(View.GONE);
+                                    param.setResult(null);
+                                }
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {}
+            }
+            for (String zeroMethod : new String[]{"setBlurRadius", "setBlurScale", "setDarkenPercent"}) {
+                try {
+                    XposedBridge.hookAllMethods(pCls, zeroMethod, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                            if (param.args != null && param.args.length > 0 && param.args[0] instanceof Float) {
+                                param.args[0] = 0.0f;
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        // 2) Render Liquid Glass rim & live refraction on Long-Press Context Menu Folder Preview
+        //    (OriginFolderPreview, ContainerForIconInFolderFakeView, and cloned OriginFolderIcon inside popup)
+        for (String folderCloneClsName : new String[]{
+                "com.bbk.launcher2.ui.originfolder.OriginFolderPreview",
+                "com.bbk.launcher2.ui.originfolder.ContainerForIconInFolderFakeView"
+        }) {
+            Class<?> fcCls = XposedHelpers.findClassIfExists(folderCloneClsName, cl);
+            if (fcCls == null) continue;
             try {
-                XposedBridge.hookAllConstructors(ctxCls, new XC_MethodHook() {
+                XposedBridge.hookAllConstructors(fcCls, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         if (param.thisObject instanceof View) {
@@ -697,9 +742,9 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                     }
                 });
             } catch (Throwable ignored) {}
-            for (String drawMethod : new String[]{"onDraw", "dispatchDraw"}) {
+            for (String drawMethod : new String[]{"draw", "dispatchDraw", "onDraw"}) {
                 try {
-                    XposedBridge.hookAllMethods(ctxCls, drawMethod, new XC_MethodHook() {
+                    XposedBridge.hookAllMethods(fcCls, drawMethod, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
@@ -707,11 +752,11 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             View cv = (View) param.thisObject;
                             int w = cv.getWidth();
                             int h = cv.getHeight();
-                            if (w > 20 && h > 20) {
-                                float rad = AgslLiquidGlassRenderer.dp(cv, radDp);
+                            if (w > 24 && h > 24) {
+                                float rad = AgslLiquidGlassRenderer.dp(cv, 26f);
                                 AgslLiquidGlassRenderer.applyLiveRefractionEffect(cv, rad);
                                 AgslLiquidGlassRenderer.drawSoftRefractedRim(
-                                        (Canvas) param.args[0], cv, 0f, 0f, w, h, rad, Math.max(cv.getAlpha(), 0.9f));
+                                        (Canvas) param.args[0], cv, 0f, 0f, w, h, rad, 1.0f);
                             }
                         }
                     });
