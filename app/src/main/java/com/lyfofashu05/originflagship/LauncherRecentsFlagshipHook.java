@@ -764,6 +764,75 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             }
         }
 
+        // 3) Context Menu Cards (Standalone cards like "Folder color" & Grouped cards like "Remove/Dissolve/Open/Rename"):
+        //    - Applies ONE unified rim per card container (never per-row inside a grouped card!)
+        //    - Skips full-screen PopupBgBlurView & ignores child item rows when parent card already has glass
+        final Set<View> contextMenuCardViews =
+                Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+
+        for (String cardContainerClsName : new String[]{
+                "com.originui.core.blur.VBlurLinearLayout",
+                "com.originui.core.blur.VBlurRelativeLayout"
+        }) {
+            Class<?> cardCls = XposedHelpers.findClassIfExists(cardContainerClsName, cl);
+            if (cardCls == null) continue;
+            try {
+                XposedBridge.hookAllConstructors(cardCls, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof View) {
+                            ((View) param.thisObject).setWillNotDraw(false);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+
+            try {
+                XposedBridge.hookAllMethods(cardCls, "dispatchDraw", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                        if (!(param.thisObject instanceof View) || param.args == null || !(param.args[0] instanceof Canvas)) return;
+                        View card = (View) param.thisObject;
+                        if (card.getVisibility() != View.VISIBLE || card.getAlpha() <= 0.05f) return;
+
+                        int w = card.getWidth();
+                        int h = card.getHeight();
+                        if (w < 60 || h < 36) return;
+
+                        int sw = card.getResources() != null ? card.getResources().getDisplayMetrics().widthPixels : 1080;
+                        int sh = card.getResources() != null ? card.getResources().getDisplayMetrics().heightPixels : 2400;
+                        // Ignore full-screen backdrop blur views
+                        if (w >= sw * 0.88f || h >= sh * 0.78f) return;
+
+                        // Ensure this card is part of a popup/context menu and NOT a child row inside another hooked card
+                        boolean isPopupCard = false;
+                        android.view.ViewParent p = card.getParent();
+                        int depth = 0;
+                        while (p instanceof View && depth < 6) {
+                            View pv = (View) p;
+                            if (contextMenuCardViews.contains(pv)) {
+                                return; // Parent container already renders the grouped rim!
+                            }
+                            String pName = pv.getClass().getName().toLowerCase();
+                            if (pName.contains("popup") || pName.contains("menu") || pName.contains("arrow") || pName.contains("draglayer")) {
+                                isPopupCard = true;
+                            }
+                            p = pv.getParent();
+                            depth++;
+                        }
+                        if (!isPopupCard) return;
+
+                        contextMenuCardViews.add(card);
+                        float rad = AgslLiquidGlassRenderer.dp(card, 22f);
+                        AgslLiquidGlassRenderer.applyLiveRefractionEffect(card, rad);
+                        AgslLiquidGlassRenderer.drawSoftRefractedRim(
+                                (Canvas) param.args[0], card, 0f, 0f, w, h, rad, card.getAlpha());
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
         Class<?> folderIconCls = XposedHelpers.findClassIfExists(
                 "com.bbk.launcher2.ui.folder.FolderIcon", cl);
         if (folderIconCls != null) {
