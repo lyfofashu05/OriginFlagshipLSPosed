@@ -374,11 +374,7 @@ public final class AgslLiquidGlassRenderer {
 
     // Kept as no-op compatibility stub so existing callers compile cleanly
     public static void applyLiveRefractionEffect(View target, float radiusPx) {
-        if (target != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (target.getRenderEffect() != null) {
-                target.setRenderEffect(null);
-            }
-        }
+        // No-op: 1:1 optical liquid glass renders via RuntimeShader backdrop
     }
 
     /**
