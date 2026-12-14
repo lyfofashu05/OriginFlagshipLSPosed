@@ -55,14 +55,14 @@ public final class AgslLiquidGlassRenderer {
             "    float normDepth = clamp(-d / minHalf, 0.0, 1.0);\n" +
             "    float radialT = 1.0 - normDepth;\n" +
             "\n" +
-            "    // MAX convex dome lens + MAX edge meniscus inward refraction\n" +
+            "    // Max convex dome lens + max edge meniscus inward refraction\n" +
             "    float lensScale = mix(0.52, 1.0, pow(radialT, 1.55));\n" +
             "    float edgeMeniscus = pow(radialT, 1.95);\n" +
             "    float edgePull = 0.78 * minHalf * edgeMeniscus;\n" +
             "    float2 uv = clamp(center + rel * lensScale - n2 * edgePull, float2(0.5), size - float2(0.5));\n" +
             "\n" +
-            "    // Strong RGB chromatic dispersion across meniscus curvature\n" +
-            "    float caShift = smoothstep(0.25, 0.99, radialT) * 7.5;\n" +
+            "    // Chromatic dispersion across meniscus curvature\n" +
+            "    float caShift = smoothstep(0.25, 0.99, radialT) * 7.2;\n" +
             "    float2 uvR = clamp(uv + n2 * caShift, float2(0.5), size - float2(0.5));\n" +
             "    float2 uvB = clamp(uv - n2 * caShift, float2(0.5), size - float2(0.5));\n" +
             "    half rCh = uContent.eval(uvR).r;\n" +
@@ -72,35 +72,35 @@ public final class AgslLiquidGlassRenderer {
             "    half3 glass = half3(rCh, gCh, bCh);\n" +
             "\n" +
             "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    glass = clamp(mix(half3(luma), glass, half(1.42)), half3(0.0), half3(1.0));\n" +
+            "    glass = clamp(mix(half3(luma), glass, half(1.38)), half3(0.0), half3(1.0));\n" +
             "\n" +
-            "    // Firmer, thicker, well-defined TL & BR refracted rims (still C-infinity smooth at corners)\n" +
+            "    // Compact, subtle TL & BR refracted rims (tight corner span, natural soft-subtle gain, not thin)\n" +
             "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
             "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
-            "    float tlDot = smoothstep(0.14, 0.96, dot(n2, tlDir));\n" +
-            "    float brDot = smoothstep(0.18, 0.96, dot(n2, brDir));\n" +
-            "    float tlArc = pow(tlDot, 1.85);\n" +
-            "    float brArc = pow(brDot, 2.15);\n" +
-            "    float arcWeight = tlArc * 1.0 + brArc * 0.82;\n" +
+            "    float tlDot = smoothstep(0.42, 0.98, dot(n2, tlDir));\n" +
+            "    float brDot = smoothstep(0.46, 0.98, dot(n2, brDir));\n" +
+            "    float tlArc = pow(tlDot, 2.3);\n" +
+            "    float brArc = pow(brDot, 2.5);\n" +
+            "    float arcWeight = tlArc * 0.95 + brArc * 0.75;\n" +
             "\n" +
             "    float inwardPx = max(-d, 0.0);\n" +
-            "    float firmRimCore = exp(-pow(inwardPx / 5.4, 1.85));\n" +
-            "    float innerFeather = exp(-pow(inwardPx / 14.0, 1.6)) * 0.44;\n" +
+            "    float firmRimCore = exp(-pow(inwardPx / 4.8, 1.75));\n" +
+            "    float innerFeather = exp(-pow(inwardPx / 12.0, 1.6)) * 0.34;\n" +
             "    float rimEnvelope = (firmRimCore + innerFeather) * arcWeight;\n" +
             "\n" +
             "    float2 rimUv = clamp(uv - n2 * (minHalf * 0.22), float2(0.5), size - float2(0.5));\n" +
             "    half3 rimSample = uContent.eval(rimUv).rgb;\n" +
             "    half rimLuma = dot(rimSample, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    half3 saturatedRefract = clamp(mix(half3(rimLuma), rimSample, half(1.90)), half3(0.12), half3(1.0));\n" +
-            "    half3 refractedRimColor = clamp(saturatedRefract * half(1.48) + half3(0.18, 0.22, 0.26), half3(0.0), half3(1.0));\n" +
+            "    half3 saturatedRefract = clamp(mix(half3(rimLuma), rimSample, half(1.75)), half3(0.10), half3(1.0));\n" +
+            "    half3 refractedRimColor = clamp(saturatedRefract * half(1.30) + half3(0.12, 0.15, 0.18), half3(0.0), half3(1.0));\n" +
             "\n" +
-            "    glass = mix(glass, refractedRimColor, half(clamp(rimEnvelope * 0.88, 0.0, 0.94)));\n" +
-            "    glass += saturatedRefract * half(rimEnvelope * 0.34);\n" +
+            "    glass = mix(glass, refractedRimColor, half(clamp(rimEnvelope * 0.48, 0.0, 0.56)));\n" +
+            "    glass += saturatedRefract * half(rimEnvelope * 0.16);\n" +
             "\n" +
             "    return half4(clamp(glass, 0.0, 1.0), aCh);\n" +
             "}\n";
 
-    // Canvas refracted-tint rim overlay: firmer, thicker TL & BR rim (no thin faint wash)
+    // Canvas refracted-tint rim overlay: compact & subtle TL & BR corner arcs (not thin, not harsh)
     private static final String AGSL_SOFT_REFRACTED_RIM =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -133,25 +133,25 @@ public final class AgslLiquidGlassRenderer {
             "    float d = sdRoundBox(rel, halfSize, r);\n" +
             "\n" +
             "    float aa = smoothstep(0.75, -0.75, d);\n" +
-            "    if (aa <= 0.001 || d < -24.0) return half4(0.0);\n" +
+            "    if (aa <= 0.001 || d < -22.0) return half4(0.0);\n" +
             "\n" +
             "    float2 n2 = smoothGlassNormal(rel, halfSize, r);\n" +
             "\n" +
             "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
             "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
-            "    float tlDot = smoothstep(0.14, 0.96, dot(n2, tlDir));\n" +
-            "    float brDot = smoothstep(0.18, 0.96, dot(n2, brDir));\n" +
-            "    float tlArc = pow(tlDot, 1.85);\n" +
-            "    float brArc = pow(brDot, 2.15);\n" +
-            "    float arcWeight = tlArc * 1.0 + brArc * 0.82;\n" +
+            "    float tlDot = smoothstep(0.42, 0.98, dot(n2, tlDir));\n" +
+            "    float brDot = smoothstep(0.46, 0.98, dot(n2, brDir));\n" +
+            "    float tlArc = pow(tlDot, 2.3);\n" +
+            "    float brArc = pow(brDot, 2.5);\n" +
+            "    float arcWeight = tlArc * 0.95 + brArc * 0.75;\n" +
             "\n" +
-            "    // Firmer, thicker outer-to-inner rim band with smooth corner fade\n" +
+            "    // Same generous thickness, subtle natural opacity (not harsh)\n" +
             "    float inwardPx = max(-d, 0.0);\n" +
-            "    float firmRimCore = exp(-pow(inwardPx / 5.4, 1.85));\n" +
-            "    float innerFeather = exp(-pow(inwardPx / 14.0, 1.6)) * 0.42;\n" +
-            "    float alpha = clamp((firmRimCore + innerFeather) * arcWeight * 0.84, 0.0, 0.92) * aa * clamp(uAlphaScale, 0.0, 1.0);\n" +
+            "    float firmRimCore = exp(-pow(inwardPx / 4.8, 1.75));\n" +
+            "    float innerFeather = exp(-pow(inwardPx / 12.0, 1.6)) * 0.34;\n" +
+            "    float alpha = clamp((firmRimCore + innerFeather) * arcWeight * 0.44, 0.0, 0.54) * aa * clamp(uAlphaScale, 0.0, 1.0);\n" +
             "\n" +
-            "    float disp = clamp(inwardPx / 15.0, 0.0, 1.0);\n" +
+            "    float disp = clamp(inwardPx / 14.0, 0.0, 1.0);\n" +
             "    half3 tlPrism = mix(half3(0.84, 0.96, 1.0), half3(0.98, 0.92, 1.0), half(disp));\n" +
             "    half3 brPrism = mix(half3(0.76, 0.93, 1.0), half3(0.84, 0.99, 0.95), half(disp));\n" +
             "    half3 rimColor = (tlPrism * half(tlArc) + brPrism * half(brArc)) / max(half(tlArc + brArc), half(0.001));\n" +
@@ -191,7 +191,7 @@ public final class AgslLiquidGlassRenderer {
         float r = (radiusPx > 0f) ? radiusPx : Math.min(h * 0.34f, dp(target, 28f));
 
         String key = w + "x" + h + ":" + Math.round(r);
-        Object prevKey = target.getTag(0x7F0A1604);
+        Object prevKey = target.getTag(0x7F0A1605);
         if (key.equals(prevKey)) return;
 
         try {
@@ -200,7 +200,7 @@ public final class AgslLiquidGlassRenderer {
             rs.setFloatUniform("uRadius", r);
             RenderEffect effect = RenderEffect.createRuntimeShaderEffect(rs, "uContent");
             target.setRenderEffect(effect);
-            target.setTag(0x7F0A1604, key);
+            target.setTag(0x7F0A1605, key);
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": setRenderEffect err: " + t);
         }

@@ -680,50 +680,43 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         // Long-Press Context Menu Folder Fake View (ContainerForIconInFolderFakeView) & PopupBgBlurView:
         // In Vivo's long-press folder menu ("Folder color / Remove / Dissolve folder"), Vivo draws the folder
         // using ContainerForIconInFolderFakeView where gdm (OriginFolderIconBlurView) is not attached.
-        Class<?> fakeFolderViewCls = XposedHelpers.findClassIfExists(
-                "com.bbk.launcher2.ui.originfolder.ContainerForIconInFolderFakeView", cl);
-        if (fakeFolderViewCls != null) {
+        for (String ctxViewClsName : new String[]{
+                "com.bbk.launcher2.ui.originfolder.ContainerForIconInFolderFakeView",
+                "com.bbk.launcher2.launcherBasic.popup.PopupBgBlurView"
+        }) {
+            Class<?> ctxCls = XposedHelpers.findClassIfExists(ctxViewClsName, cl);
+            if (ctxCls == null) continue;
+            final float radDp = ctxViewClsName.endsWith("PopupBgBlurView") ? 24f : 26f;
             try {
-                XposedBridge.hookAllMethods(fakeFolderViewCls, "onDraw", new XC_MethodHook() {
+                XposedBridge.hookAllConstructors(ctxCls, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                        if (!(param.thisObject instanceof View) || param.args == null || !(param.args[0] instanceof Canvas)) return;
-                        View fv = (View) param.thisObject;
-                        int w = fv.getWidth();
-                        int h = fv.getHeight();
-                        if (w > 16 && h > 16) {
-                            float rad = AgslLiquidGlassRenderer.dp(fv, 26f);
-                            AgslLiquidGlassRenderer.applyLiveRefractionEffect(fv, rad);
-                            AgslLiquidGlassRenderer.drawSoftRefractedRim(
-                                    (Canvas) param.args[0], fv, 0f, 0f, w, h, rad, fv.getAlpha());
+                        if (param.thisObject instanceof View) {
+                            ((View) param.thisObject).setWillNotDraw(false);
                         }
                     }
                 });
             } catch (Throwable ignored) {}
-        }
-
-        Class<?> popupBlurViewCls = XposedHelpers.findClassIfExists(
-                "com.bbk.launcher2.launcherBasic.popup.PopupBgBlurView", cl);
-        if (popupBlurViewCls != null) {
-            try {
-                XposedBridge.hookAllMethods(popupBlurViewCls, "onDraw", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                        if (!(param.thisObject instanceof View) || param.args == null || !(param.args[0] instanceof Canvas)) return;
-                        View pv = (View) param.thisObject;
-                        int w = pv.getWidth();
-                        int h = pv.getHeight();
-                        if (w > 24 && h > 24) {
-                            float rad = AgslLiquidGlassRenderer.dp(pv, 24f);
-                            AgslLiquidGlassRenderer.applyLiveRefractionEffect(pv, rad);
-                            AgslLiquidGlassRenderer.drawSoftRefractedRim(
-                                    (Canvas) param.args[0], pv, 0f, 0f, w, h, rad, pv.getAlpha());
+            for (String drawMethod : new String[]{"onDraw", "dispatchDraw"}) {
+                try {
+                    XposedBridge.hookAllMethods(ctxCls, drawMethod, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                            if (!(param.thisObject instanceof View) || param.args == null || !(param.args[0] instanceof Canvas)) return;
+                            View cv = (View) param.thisObject;
+                            int w = cv.getWidth();
+                            int h = cv.getHeight();
+                            if (w > 20 && h > 20) {
+                                float rad = AgslLiquidGlassRenderer.dp(cv, radDp);
+                                AgslLiquidGlassRenderer.applyLiveRefractionEffect(cv, rad);
+                                AgslLiquidGlassRenderer.drawSoftRefractedRim(
+                                        (Canvas) param.args[0], cv, 0f, 0f, w, h, rad, Math.max(cv.getAlpha(), 0.9f));
+                            }
                         }
-                    }
-                });
-            } catch (Throwable ignored) {}
+                    });
+                } catch (Throwable ignored) {}
+            }
         }
 
         Class<?> folderIconCls = XposedHelpers.findClassIfExists(
