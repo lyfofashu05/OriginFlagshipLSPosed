@@ -31,19 +31,12 @@ import java.util.WeakHashMap;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
-/**
- * Kyant0/AndroidLiquidGlass AGSL Engine for native Android Views:
- * - Composites live Wallpaper + underlying Workspace (widgets/icons) into a cycle-free backdrop
- * - Never captures Dock's or Folder's own icons
- * - Subtle, compact TL & BR corner-only specular arcs (no harsh 360-degree white border)
- */
 public final class AgslLiquidGlassRenderer {
 
     private static final String TAG = "AgslLiquidGlassRenderer";
-    private static final float CAPTURE_SCALE = 1.0f;
-    private static final long CAPTURE_INTERVAL_MS = 0L;
+    private static final float CAPTURE_SCALE = 0.35f;
+    private static final long CAPTURE_INTERVAL_MS = 33L;
 
-    // Kyant0 AGSL Lens + 7-Path ROYGCBP Chromatic Dispersion + Subtle Compact TL/BR Corner Rim
     private static final String KYANT0_LENS_AGSL =
             "uniform shader content;\n" +
             "uniform float2 size;\n" +
@@ -100,28 +93,16 @@ public final class AgslLiquidGlassRenderer {
             "\n" +
             "    float ca = chromaticAberration * circleMap(edgeRatio);\n" +
             "    half4 cR = sampleClamped(baseUv + refractDir * (ca *  1.00));\n" +
-            "    half4 cO = sampleClamped(baseUv + refractDir * (ca *  0.66));\n" +
-            "    half4 cY = sampleClamped(baseUv + refractDir * (ca *  0.33));\n" +
             "    half4 cG = sampleClamped(baseUv);\n" +
-            "    half4 cC = sampleClamped(baseUv + refractDir * (ca * -0.33));\n" +
-            "    half4 cB = sampleClamped(baseUv + refractDir * (ca * -0.66));\n" +
-            "    half4 cP = sampleClamped(baseUv + refractDir * (ca * -1.00));\n" +
+            "    half4 cB = sampleClamped(baseUv + refractDir * (ca * -1.00));\n" +
             "\n" +
-            "    half3 rgb = half3(\n" +
-            "        (cR.r * 0.45 + cO.r * 0.35 + cY.r * 0.20),\n" +
-            "        (cY.g * 0.20 + cG.g * 0.55 + cC.g * 0.25),\n" +
-            "        (cC.b * 0.20 + cB.b * 0.45 + cP.b * 0.35)\n" +
-            "    );\n" +
-            "\n" +
+            "    half3 rgb = half3(cR.r, cG.g, cB.b);\n" +
             "    half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    rgb = clamp(mix(half3(luma), rgb, half(1.32)), half3(0.0), half3(1.0));\n" +
+            "    rgb = clamp(mix(half3(luma), rgb, half(1.30)), half3(0.0), half3(1.0));\n" +
             "\n" +
-            "    // Subtle Light/Dark glass tint\n" +
             "    half3 tintRgb = mix(half3(1.0, 1.0, 1.0), half3(0.05, 0.07, 0.11), half(darkMode));\n" +
-            "    float tintAmt = mix(0.11, 0.16, darkMode);\n" +
-            "    rgb = mix(rgb, tintRgb, half(tintAmt));\n" +
+            "    rgb = mix(rgb, tintRgb, half(mix(0.09, 0.14, darkMode)));\n" +
             "\n" +
-            "    // Compact, subtle TL & BR corner-only refracted rim (zero 360-degree harsh white outline)\n" +
             "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
             "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
             "    float tlArc = pow(smoothstep(0.42, 0.98, dot(nSmooth, tlDir)), 2.3);\n" +
@@ -129,18 +110,14 @@ public final class AgslLiquidGlassRenderer {
             "    float arcWeight = tlArc * 0.95 + brArc * 0.75;\n" +
             "\n" +
             "    float inward = max(-d, 0.0);\n" +
-            "    float rimCore = exp(-pow(inward / 4.6, 1.75));\n" +
-            "    float rimFeather = exp(-pow(inward / 11.5, 1.6)) * 0.32;\n" +
-            "    float rimGain = clamp((rimCore + rimFeather) * arcWeight * 0.46, 0.0, 0.56);\n" +
-            "\n" +
-            "    half3 rimColor = clamp(rgb * half(1.32) + half3(0.14, 0.17, 0.20), half3(0.0), half3(1.0));\n" +
+            "    float rimGain = clamp((exp(-pow(inward / 4.6, 1.75)) + exp(-pow(inward / 11.5, 1.6)) * 0.30) * arcWeight * 0.46, 0.0, 0.56);\n" +
+            "    half3 rimColor = clamp(rgb * half(1.30) + half3(0.14, 0.17, 0.20), half3(0.0), half3(1.0));\n" +
             "    rgb = mix(rgb, rimColor, half(rimGain));\n" +
             "\n" +
             "    float outAlpha = edgeAlpha * clamp(alphaScale, 0.0, 1.0);\n" +
             "    return half4(clamp(rgb, half3(0.0), half3(1.0)) * half(outAlpha), half(outAlpha));\n" +
             "}\n";
 
-    // Subtle, compact TL & BR corner-only rim overlay (for Paint-injection & folder top rim)
     private static final String KYANT0_RIM_AGSL =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
@@ -161,8 +138,7 @@ public final class AgslLiquidGlassRenderer {
             "        : (q.x > q.y ? float2(s.x, 0.0) : float2(0.0, s.y));\n" +
             "    float len = length(grad);\n" +
             "    float2 nBox = len > 0.0001 ? (grad / len) : float2(0.0, -1.0);\n" +
-            "    float2 nRad = normalize(rel + float2(0.0001));\n" +
-            "    return normalize(mix(nBox, nRad, 0.36));\n" +
+            "    return normalize(mix(nBox, normalize(rel + float2(0.0001)), 0.36));\n" +
             "}\n" +
             "\n" +
             "half4 main(float2 fragCoord) {\n" +
@@ -356,7 +332,6 @@ public final class AgslLiquidGlassRenderer {
     private static boolean shouldCaptureWorkspace(View host) {
         if (host == null) return false;
         String cn = host.getClass().getName();
-        // Dock blur view stays wallpaper-only to avoid capturing dock icons; Folder blur views sample live backdrop too
         if (cn.contains("NinePatchInsideBlurView")) {
             return false;
         }
@@ -384,7 +359,7 @@ public final class AgslLiquidGlassRenderer {
                         return true;
                     }
                     long now = SystemClock.uptimeMillis();
-                    if (CAPTURE_INTERVAL_MS > 0L && now - hRef.lastCaptureMs < CAPTURE_INTERVAL_MS && hRef.shader != null) {
+                    if (now - hRef.lastCaptureMs < CAPTURE_INTERVAL_MS && hRef.shader != null) {
                         return true;
                     }
                     int w = host.getWidth();
@@ -410,7 +385,6 @@ public final class AgslLiquidGlassRenderer {
 
                         hRef.bitmap.eraseColor(isDarkTheme(host) ? 0xFF101824 : 0xFFE8F0F8);
 
-                        // 1. Base layer: exact screen-aligned Wallpaper (SurfaceFlinger layer)
                         Bitmap wp = ensureWallpaperBitmap(host);
                         if (wp != null && !wp.isRecycled()) {
                             int saveWp = hRef.canvas.save();
@@ -419,7 +393,6 @@ public final class AgslLiquidGlassRenderer {
                             hRef.canvas.restoreToCount(saveWp);
                         }
 
-                        // 2. Live Workspace layer (ONLY for floating overlays like Context Menu, never Dock/Folder!)
                         if (hRef.includeWorkspace) {
                             View root = host.getRootView();
                             if (root != null && root != host) {
@@ -431,17 +404,18 @@ public final class AgslLiquidGlassRenderer {
                                 float dy = hostWin[1] - rootWin[1];
 
                                 View popupRoot = findPopupRoot(host);
-                                int prevVis = popupRoot != null ? popupRoot.getVisibility() : View.VISIBLE;
                                 int saveRoot = hRef.canvas.save();
                                 hRef.canvas.scale(CAPTURE_SCALE, CAPTURE_SCALE);
                                 hRef.canvas.translate(-dx, -dy);
 
                                 sCapturingBackdrop.set(Boolean.TRUE);
                                 try {
-                                    if (popupRoot != null) popupRoot.setVisibility(View.INVISIBLE);
-                                    root.draw(hRef.canvas);
+                                    if (popupRoot != null) {
+                                        hRef.canvas.clipRect(0f, 0f, 0f, 0f);
+                                    } else {
+                                        root.draw(hRef.canvas);
+                                    }
                                 } finally {
-                                    if (popupRoot != null) popupRoot.setVisibility(prevVis);
                                     sCapturingBackdrop.set(Boolean.FALSE);
                                     hRef.canvas.restoreToCount(saveRoot);
                                 }
@@ -510,7 +484,9 @@ public final class AgslLiquidGlassRenderer {
     }
 
     public static void applyLiveRefractionEffect(View target, float radiusPx) {
-        // Handled via composite backdrop + Kyant0 AGSL RuntimeShader
+        if (target != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            target.setRenderEffect(null);
+        }
     }
 
     public static boolean injectRimIntoPaintBefore(
