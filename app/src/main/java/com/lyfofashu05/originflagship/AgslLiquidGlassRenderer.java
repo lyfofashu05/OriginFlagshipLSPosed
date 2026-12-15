@@ -34,8 +34,8 @@ import de.robv.android.xposed.XposedBridge;
 public final class AgslLiquidGlassRenderer {
 
     private static final String TAG = "AgslLiquidGlassRenderer";
-    private static final float CAPTURE_SCALE = 0.35f;
-    private static final long CAPTURE_INTERVAL_MS = 33L;
+    private static final float CAPTURE_SCALE = 0.5f;
+    private static final long CAPTURE_INTERVAL_MS = 64L;
 
     private static final String KYANT0_LENS_AGSL =
             "uniform shader content;\n" +
@@ -332,7 +332,7 @@ public final class AgslLiquidGlassRenderer {
     private static boolean shouldCaptureWorkspace(View host) {
         if (host == null) return false;
         String cn = host.getClass().getName();
-        if (cn.contains("NinePatchInsideBlurView")) {
+        if (cn.contains("NinePatchInsideBlurView") || cn.contains("OriginFolderIconBlurView")) {
             return false;
         }
         return true;
@@ -404,18 +404,17 @@ public final class AgslLiquidGlassRenderer {
                                 float dy = hostWin[1] - rootWin[1];
 
                                 View popupRoot = findPopupRoot(host);
+                                float prevAlpha = popupRoot != null ? popupRoot.getAlpha() : 1f;
                                 int saveRoot = hRef.canvas.save();
                                 hRef.canvas.scale(CAPTURE_SCALE, CAPTURE_SCALE);
                                 hRef.canvas.translate(-dx, -dy);
 
                                 sCapturingBackdrop.set(Boolean.TRUE);
                                 try {
-                                    if (popupRoot != null) {
-                                        hRef.canvas.clipRect(0f, 0f, 0f, 0f);
-                                    } else {
-                                        root.draw(hRef.canvas);
-                                    }
+                                    if (popupRoot != null) popupRoot.setAlpha(0f);
+                                    root.draw(hRef.canvas);
                                 } finally {
+                                    if (popupRoot != null) popupRoot.setAlpha(prevAlpha);
                                     sCapturingBackdrop.set(Boolean.FALSE);
                                     hRef.canvas.restoreToCount(saveRoot);
                                 }

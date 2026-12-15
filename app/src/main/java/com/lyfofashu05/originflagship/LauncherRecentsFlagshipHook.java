@@ -344,7 +344,35 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
 
-            for (String viewBlurMethod : new String[]{
+            // TARGETED_POPUP_BLUR_ZERO: disable Vivo native blur ONLY on context menu popup views (leaves Recents & Editing untouched)
+        for (String popupBlurMethod : new String[]{"setBlurRadius", "setBackgroundBlurRadius", "setVivoBlurRadius"}) {
+            try {
+                XposedBridge.hookAllMethods(View.class, popupBlurMethod, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                        if (!(param.thisObject instanceof View) || param.args == null || param.args.length == 0) return;
+                        View cur = (View) param.thisObject;
+                        boolean inPopup = false;
+                        int depth = 0;
+                        while (cur != null && depth < 6) {
+                            String cn = cur.getClass().getName();
+                            if (cn.contains("PopupContainer") || cn.contains("ArrowPopup")) {
+                                inPopup = true;
+                                break;
+                            }
+                            cur = (cur.getParent() instanceof View) ? (View) cur.getParent() : null;
+                            depth++;
+                        }
+                        if (!inPopup) return;
+                        if (param.args[0] instanceof Float) param.args[0] = 0f;
+                        else if (param.args[0] instanceof Integer) param.args[0] = 0;
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        for (String viewBlurMethod : new String[]{
                     "setBlurRadius", "setBackgroundBlurRadius", "setWallpaperBlurRadius",
                     "setVivoBlurRadius", "setBlurEffect", "setBlurEffectCustomized"
             }) {
@@ -587,7 +615,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                                 int pt = (Integer) XposedHelpers.callMethod(v, "getIconToDrawablePaddingTop");
                                 if (iw > 16 && ih > 16) {
                                     float rad = AgslLiquidGlassRenderer.dp(v, 26f);
-                                    AgslLiquidGlassRenderer.drawLiquidGlass(c, v, pl, pt, pl + iw, pt + ih, rad, 1.0f);
                                     AgslLiquidGlassRenderer.drawSoftRefractedRim(c, v, pl, pt, pl + iw, pt + ih, rad, 1.0f);
                                 }
                             } catch (Throwable ignored) {}
@@ -600,11 +627,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                                 AgslLiquidGlassRenderer.applyLiveRefractionEffect(iconBox, rad);
                             }
                             float alpha = Math.max(targetBox.getAlpha(), 0.85f);
-                            AgslLiquidGlassRenderer.drawLiquidGlass(
-                                    c, v,
-                                    targetBox.getLeft(), targetBox.getTop(),
-                                    targetBox.getRight(), targetBox.getBottom(),
-                                    rad, alpha);
                             AgslLiquidGlassRenderer.drawSoftRefractedRim(
                                     c, v,
                                     targetBox.getLeft(), targetBox.getTop(),
@@ -894,9 +916,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             if (rfObj instanceof RectF) {
                                 RectF rf = (RectF) rfObj;
                                 if (rf.width() > 12f && rf.height() > 12f) {
-                                    float fRad = rf.width() * 0.26f;
-                                    AgslLiquidGlassRenderer.drawLiquidGlass(c, v, rf.left, rf.top, rf.right, rf.bottom, fRad, 1.0f);
-                                    AgslLiquidGlassRenderer.drawSoftRefractedRim(c, v, rf.left, rf.top, rf.right, rf.bottom, fRad, 1.0f);
+                                    AgslLiquidGlassRenderer.drawSoftRefractedRim(c, v, rf.left, rf.top, rf.right, rf.bottom, rf.width() * 0.26f, 1.0f);
                                 }
                             }
                         } catch (Throwable ignored) {}
