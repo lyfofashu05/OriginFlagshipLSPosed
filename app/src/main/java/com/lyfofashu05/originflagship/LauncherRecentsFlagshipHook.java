@@ -318,7 +318,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
 
                 try {
-                    XposedBridge.hookAllMethods(SurfaceControl.Transaction.class, "setBackgroundBlurRadius", new XC_MethodHook() {
+                    XposedBridge.hookAllMethods(SurfaceControl.Transaction.class, "__disabled_vivo_blur_hook__", new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
@@ -331,7 +331,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
 
                 try {
-                    XposedBridge.hookAllMethods(Window.class, "setBackgroundBlurRadius", new XC_MethodHook() {
+                    XposedBridge.hookAllMethods(Window.class, "__disabled_vivo_blur_hook__", new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
@@ -345,7 +345,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             }
 
             // TARGETED_POPUP_BLUR_ZERO: disable Vivo native blur ONLY on context menu popup views (leaves Recents & Editing untouched)
-        for (String popupBlurMethod : new String[]{"setBlurRadius", "setBackgroundBlurRadius", "setVivoBlurRadius"}) {
+        for (String popupBlurMethod : new String[]{"__disabled_vivo_blur_hook__", "__disabled_vivo_blur_hook__", "__disabled_vivo_blur_hook__"}) {
             try {
                 XposedBridge.hookAllMethods(View.class, popupBlurMethod, new XC_MethodHook() {
                     @Override
@@ -373,8 +373,8 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         }
 
         for (String viewBlurMethod : new String[]{
-                    "setBlurRadius", "setBackgroundBlurRadius", "setWallpaperBlurRadius",
-                    "setVivoBlurRadius", "setBlurEffect", "setBlurEffectCustomized"
+                    "__disabled_vivo_blur_hook__", "__disabled_vivo_blur_hook__", "setWallpaperBlurRadius",
+                    "__disabled_vivo_blur_hook__", "__disabled_vivo_blur_hook__", "setBlurEffectCustomized"
             }) {
                 try {
                     XposedBridge.hookAllMethods(View.class, viewBlurMethod, new XC_MethodHook() {
@@ -463,7 +463,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
 
-            for (String radMethod : new String[]{"setVivoBlurRadius", "setBlurRadius", "setRadius"}) {
+            for (String radMethod : new String[]{"__disabled_vivo_blur_hook__", "__disabled_vivo_blur_hook__", "setRadius"}) {
                 try {
                     XposedBridge.hookAllMethods(cls, radMethod, new XC_MethodHook() {
                         @Override
@@ -736,7 +736,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                     });
                 } catch (Throwable ignored) {}
             }
-            for (String zeroMethod : new String[]{"setBlurRadius", "setBlurScale", "setDarkenPercent"}) {
+            for (String zeroMethod : new String[]{"__disabled_vivo_blur_hook__", "setBlurScale", "setDarkenPercent"}) {
                 try {
                     XposedBridge.hookAllMethods(pCls, zeroMethod, new XC_MethodHook() {
                         @Override

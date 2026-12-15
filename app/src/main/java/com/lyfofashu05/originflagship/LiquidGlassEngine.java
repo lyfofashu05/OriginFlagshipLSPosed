@@ -25,7 +25,6 @@ public final class LiquidGlassEngine {
     private static final String TAG = "LiquidGlassEngine";
     private static final float WP_SCALE = 0.5f;
 
-    // Single-pass Kyant0 SDF Liquid Glass + Wiggle-reactive specular & refraction
     private static final String KYANT0_LIQUID_AGSL =
             "uniform shader content;\n" +
             "uniform float2 size;\n" +
@@ -33,6 +32,7 @@ public final class LiquidGlassEngine {
             "uniform float refractionHeight;\n" +
             "uniform float refractionAmount;\n" +
             "uniform float chromaticAberration;\n" +
+            "uniform float blurMix;\n" +
             "uniform float darkMode;\n" +
             "uniform float alphaScale;\n" +
             "uniform float wiggle;\n" +
@@ -61,6 +61,16 @@ public final class LiquidGlassEngine {
             "    return content.eval(clamp(uv, float2(0.5), size - float2(0.5)));\n" +
             "}\n" +
             "\n" +
+            "half3 sampleSoftBlur(float2 uv, float spread) {\n" +
+            "    half3 c = sampleClamped(uv).rgb;\n" +
+            "    if (spread <= 0.01) return c;\n" +
+            "    c += sampleClamped(uv + float2( spread,  0.0)).rgb;\n" +
+            "    c += sampleClamped(uv + float2(-spread,  0.0)).rgb;\n" +
+            "    c += sampleClamped(uv + float2( 0.0,  spread)).rgb;\n" +
+            "    c += sampleClamped(uv + float2( 0.0, -spread)).rgb;\n" +
+            "    return c * 0.2;\n" +
+            "}\n" +
+            "\n" +
             "half4 main(float2 coord) {\n" +
             "    float2 halfSize = size * 0.5;\n" +
             "    float r = clamp(cornerRadius, 1.0, min(halfSize.x, halfSize.y));\n" +
@@ -75,24 +85,26 @@ public final class LiquidGlassEngine {
             "    float2 grad = gradSdRoundedRectangle(centered, halfSize, r);\n" +
             "    float2 nSmooth = normalize(mix(grad, normalize(centered + float2(1e-5)), 0.35));\n" +
             "\n" +
-            "    float dynamicRefract = refractionAmount * (1.0 + wiggle * 0.28);\n" +
+            "    float dynamicRefract = refractionAmount * (1.0 + wiggle * 0.25);\n" +
             "    float dispMag = circleMap(edgeRatio) * dynamicRefract;\n" +
             "    float2 baseUv = coord + nSmooth * dispMag;\n" +
             "\n" +
-            "    float ca = chromaticAberration * (1.0 + wiggle * 0.45) * circleMap(edgeRatio);\n" +
+            "    float ca = chromaticAberration * (1.0 + wiggle * 0.4) * circleMap(edgeRatio);\n" +
             "    half4 cR = sampleClamped(baseUv + nSmooth *  ca);\n" +
             "    half4 cG = sampleClamped(baseUv);\n" +
             "    half4 cB = sampleClamped(baseUv - nSmooth *  ca);\n" +
             "\n" +
-            "    half3 rgb = half3(cR.r, cG.g, cB.b);\n" +
+            "    half3 sharpRgb = half3(cR.r, cG.g, cB.b);\n" +
+            "    half3 softRgb = sampleSoftBlur(baseUv, 2.2);\n" +
+            "    half3 rgb = mix(sharpRgb, softRgb, half(clamp(blurMix, 0.0, 0.65)));\n" +
+            "\n" +
             "    half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    rgb = clamp(mix(half3(luma), rgb, half(1.28)), half3(0.0), half3(1.0));\n" +
+            "    rgb = clamp(mix(half3(luma), rgb, half(1.24)), half3(0.0), half3(1.0));\n" +
             "\n" +
-            "    half3 tintRgb = mix(half3(1.0, 1.0, 1.0), half3(0.05, 0.07, 0.11), half(darkMode));\n" +
-            "    rgb = mix(rgb, tintRgb, half(mix(0.10, 0.16, darkMode)));\n" +
+            "    half3 tintRgb = mix(half3(0.96, 0.98, 1.0), half3(0.05, 0.07, 0.11), half(darkMode));\n" +
+            "    rgb = mix(rgb, tintRgb, half(mix(0.12, 0.20, darkMode)));\n" +
             "\n" +
-            "    // Dynamic specular rim that subtly tilts toward touch during wiggle\n" +
-            "    float2 lightShift = (touchNorm - float2(0.5)) * wiggle * 0.55;\n" +
+            "    float2 lightShift = (touchNorm - float2(0.5)) * wiggle * 0.5;\n" +
             "    float2 tlDir = normalize(float2(-0.7071, -0.7071) + lightShift);\n" +
             "    float2 brDir = normalize(float2( 0.7071,  0.7071) - lightShift);\n" +
             "    float tlArc = pow(smoothstep(0.42, 0.98, dot(nSmooth, tlDir)), 2.2);\n" +
@@ -100,8 +112,8 @@ public final class LiquidGlassEngine {
             "    float arcWeight = tlArc * (0.95 + wiggle * 0.25) + brArc * 0.75;\n" +
             "\n" +
             "    float inward = max(-d, 0.0);\n" +
-            "    float rimGain = clamp((exp(-pow(inward / 4.4, 1.75)) + exp(-pow(inward / 11.0, 1.6)) * 0.30) * arcWeight * 0.48, 0.0, 0.62);\n" +
-            "    half3 rimColor = clamp(rgb * half(1.32) + half3(0.15, 0.18, 0.22), half3(0.0), half3(1.0));\n" +
+            "    float rimGain = clamp((exp(-pow(inward / 4.4, 1.75)) + exp(-pow(inward / 11.0, 1.6)) * 0.30) * arcWeight * 0.44, 0.0, 0.56);\n" +
+            "    half3 rimColor = clamp(rgb * half(1.28) + half3(0.14, 0.17, 0.20), half3(0.0), half3(1.0));\n" +
             "    rgb = mix(rgb, rimColor, half(rimGain));\n" +
             "\n" +
             "    float outAlpha = edgeAlpha * clamp(alphaScale, 0.0, 1.0);\n" +
@@ -227,10 +239,25 @@ public final class LiquidGlassEngine {
     }
 
     public static void drawGlass(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
+        drawSurface(canvas, host, l, t, r, b, radius, alphaScale, 0.16f, true);
+    }
+
+    // Lightweight blur + subtle glass edge for Recents, App Drawer, and other launcher blur surfaces
+    public static void drawLightweightBlurGlass(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
+        drawSurface(canvas, host, l, t, r, b, radius, alphaScale, 0.42f, false);
+    }
+
+    private static void drawSurface(
+            Canvas canvas,
+            View host,
+            float l, float t, float r, float b,
+            float radius,
+            float alphaScale,
+            float blurMix,
+            boolean enableWiggle) {
         if (canvas == null || host == null || r <= l || b <= t || alphaScale <= 0.01f) return;
 
-        // Ensure 120fps liquid wiggle physics is attached to this surface
-        LiquidWiggleController.WiggleState ws = LiquidWiggleController.attach(host);
+        LiquidWiggleController.WiggleState ws = enableWiggle ? LiquidWiggleController.attach(host) : null;
 
         RuntimeShader shader = getShader();
         BitmapShader wpShader = ensureWallpaperShader(host);
@@ -240,7 +267,6 @@ public final class LiquidGlassEngine {
         float h = b - t;
         float effRadius = (radius > 0f) ? radius : Math.min(h * 0.34f, dp(host, 28f));
 
-        // Map screen-space wallpaper directly into view-local coordinates (zero Bitmap capture!)
         host.getLocationOnScreen(sLoc);
         sWpMatrix.reset();
         sWpMatrix.setScale(1f / WP_SCALE, 1f / WP_SCALE);
@@ -251,8 +277,9 @@ public final class LiquidGlassEngine {
         shader.setFloatUniform("size", w, h);
         shader.setFloatUniform("cornerRadius", effRadius);
         shader.setFloatUniform("refractionHeight", dp(host, 18f));
-        shader.setFloatUniform("refractionAmount", -dp(host, 34f));
-        shader.setFloatUniform("chromaticAberration", dp(host, 2.2f));
+        shader.setFloatUniform("refractionAmount", -dp(host, 28f));
+        shader.setFloatUniform("chromaticAberration", dp(host, 1.8f));
+        shader.setFloatUniform("blurMix", blurMix);
         shader.setFloatUniform("darkMode", isDarkTheme(host) ? 1.0f : 0.0f);
         shader.setFloatUniform("alphaScale", Math.max(0f, Math.min(1f, alphaScale)));
         shader.setFloatUniform("wiggle", ws != null ? ws.wiggleIntensity : 0f);

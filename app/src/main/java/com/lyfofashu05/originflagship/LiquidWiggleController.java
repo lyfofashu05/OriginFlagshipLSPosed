@@ -25,7 +25,6 @@ public final class LiquidWiggleController {
         boolean running = false;
         long lastFrameNs = 0L;
 
-        // Tuned for crisp 120fps liquid glass elasticity
         private static final float STIFFNESS = 420.0f;
         private static final float DAMPING = 18.0f;
 
@@ -41,16 +40,16 @@ public final class LiquidWiggleController {
 
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    targetScaleX = 1.035f;
-                    targetScaleY = 0.965f;
+                    targetScaleX = 1.03f;
+                    targetScaleY = 0.97f;
                     targetWiggle = 1.0f;
                     start();
                     break;
                 case MotionEvent.ACTION_MOVE:
-                    float dx = (touchNormX - 0.5f) * 0.04f;
-                    float dy = (touchNormY - 0.5f) * 0.04f;
-                    targetScaleX = 1.03f + Math.abs(dx) - Math.abs(dy) * 0.5f;
-                    targetScaleY = 0.97f + Math.abs(dy) - Math.abs(dx) * 0.5f;
+                    float dx = (touchNormX - 0.5f) * 0.035f;
+                    float dy = (touchNormY - 0.5f) * 0.035f;
+                    targetScaleX = 1.025f + Math.abs(dx) - Math.abs(dy) * 0.5f;
+                    targetScaleY = 0.975f + Math.abs(dy) - Math.abs(dx) * 0.5f;
                     targetWiggle = 1.0f;
                     start();
                     break;
@@ -59,9 +58,8 @@ public final class LiquidWiggleController {
                     targetScaleX = 1.0f;
                     targetScaleY = 1.0f;
                     targetWiggle = 0.0f;
-                    // Give a slight release kick for liquid bounce-back
-                    velX -= 0.45f;
-                    velY += 0.45f;
+                    velX -= 0.4f;
+                    velY += 0.4f;
                     start();
                     break;
             }
@@ -131,7 +129,6 @@ public final class LiquidWiggleController {
         }
 
         final WiggleState ref = state;
-        // Non-consuming listener: drives wiggle physics while preserving clicks & long-presses
         target.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent event) {
@@ -140,12 +137,5 @@ public final class LiquidWiggleController {
             }
         });
         return state;
-    }
-
-    public static WiggleState get(View target) {
-        if (target == null) return null;
-        synchronized (sStates) {
-            return sStates.get(target);
-        }
     }
 }
