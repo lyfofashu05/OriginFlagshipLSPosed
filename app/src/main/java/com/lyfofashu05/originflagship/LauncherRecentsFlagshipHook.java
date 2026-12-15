@@ -424,6 +424,42 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
         }
+        // BBK_NEW_BLUR_UTILS_HOOKED: clamp BBKLauncher2 NewBlurEffectUtils / BasicNewBlurEffectUtils / IconNewBlurEffectUtils
+        String[] bbkBlurUtilClasses = {
+                "com.bbk.launcher2.blur.NewBlurEffectUtils",
+                "com.bbk.launcher2.blur.BasicNewBlurEffectUtils",
+                "com.bbk.launcher2.blur.IconNewBlurEffectUtils",
+                "com.bbk.launcher2.ui.blur.NewBlurEffectUtils",
+                "com.bbk.launcher2.ui.blur.BasicNewBlurEffectUtils",
+                "com.bbk.launcher2.ui.blur.IconNewBlurEffectUtils"
+        };
+        for (String utilClsName : bbkBlurUtilClasses) {
+            Class<?> utilCls = XposedHelpers.findClassIfExists(utilClsName, cl);
+            if (utilCls == null) continue;
+            for (Method m : utilCls.getDeclaredMethods()) {
+                String mn = m.getName();
+                try {
+                    if (mn.equals("getDrawerBlurRadius") || mn.equals("getMaxBlurRadius")
+                            || mn.equals("getBlurRadius") || mn.equals("getVivoBlurRadius")) {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                Object res = param.getResult();
+                                if (res instanceof Float && (Float) res > 2.5f) param.setResult(2.5f);
+                                else if (res instanceof Integer && (Integer) res > 3) param.setResult(3);
+                            }
+                        });
+                    } else if (mn.contains("Blur") || mn.contains("Darken") || mn.contains("Material")) {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                clampArgsArray(param.args, true);
+                            }
+                        });
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
         Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
         if (vBlurUtils != null) {
             for (Method m : vBlurUtils.getDeclaredMethods()) {
@@ -1183,13 +1219,41 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
 
     private static int lightenBlurRadius(int rawRadius) {
         if (rawRadius <= 0) return 0;
-        int light = Math.round(rawRadius * 0.08f);
-        return Math.max(2, Math.min(4, light));
+        return Math.min(3, Math.max(2, Math.round(rawRadius * 0.06f)));
+    }
+
+    private static float lightenBlurFloat(float rawRadius) {
+        if (rawRadius <= 0f) return 0f;
+        return Math.min(2.5f, Math.max(1.5f, rawRadius * 0.06f));
+    }
+
+    private static void clampArgsArray(Object[] args, boolean zeroDarken) {
+        if (args == null) return;
+        for (int i = 0; i < args.length; i++) {
+            Object a = args[i];
+            if (a == null) continue;
+            String cn = a.getClass().getName();
+            if (cn.equals("uf.gdf") || cn.endsWith("VBlurParams")) {
+                lightenVBlurParamsObject(a);
+            } else if (a instanceof Float) {
+                float v = (Float) a;
+                if (v > 2.5f) {
+                    args[i] = lightenBlurFloat(v);
+                } else if (zeroDarken && v > 0.15f && v <= 1.0f) {
+                    args[i] = 0.05f;
+                }
+            } else if (a instanceof Integer) {
+                int iv = (Integer) a;
+                if (iv > 3 && iv < 800) {
+                    args[i] = lightenBlurRadius(iv);
+                }
+            }
+        }
     }
 
     private static void installUltraLightVivoStockBlur() {
         try {
-            // 1. SurfaceControl.Transaction.setBackgroundBlurRadius(SurfaceControl, int)
+            // 1. Clamp SurfaceControl & Window blur radius to <= 3px
             try {
                 XposedBridge.hookAllMethods(SurfaceControl.Transaction.class, "setBackgroundBlurRadius", new XC_MethodHook() {
                     @Override
@@ -1201,39 +1265,75 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 });
             } catch (Throwable ignored) {}
 
-            // 2. View & Vivo native blur radius setters
-            String[] viewBlurMethods = new String[]{
-                    "setBackgroundBlurRadius",
-                    "setBlurRadius",
-                    "setVivoBlurRadius",
-                    "setBlurBehindRadius"
-            };
-            for (String mName : viewBlurMethods) {
-                try {
-                    XposedBridge.hookAllMethods(View.class, mName, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer) {
-                                param.args[0] = lightenBlurRadius((Integer) param.args[0]);
-                            }
-                        }
-                    });
-                } catch (Throwable ignored) {}
-            }
-
-            // 3. Window.setBackgroundBlurRadius(int)
             try {
                 XposedBridge.hookAllMethods(Window.class, "setBackgroundBlurRadius", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer) {
+                        if (param.args != null && param.args.length >= 1 && param.args[0] instanceof Integer) {
                             param.args[0] = lightenBlurRadius((Integer) param.args[0]);
                         }
                     }
                 });
             } catch (Throwable ignored) {}
 
-            XposedBridge.log(TAG + ": Nuked custom engine; Vivo stock blur engine set to ultra-light (~18%, max 16px)");
+            // 2. Hook BBKLauncher2 View & Vivo custom blur setters (including v3.0 customized blur & darken percent)
+            String[] radiusSetters = new String[]{
+                    "setBlurRadius", "setBackgroundBlurRadius", "setVivoBlurRadius",
+                    "setBlurBehindRadius", "setWallpaperBlurRadius", "setBgBlur",
+                    "setBlurRadiusEndFromOpenAnim", "setBlurRadiusStartFromCloseAnim"
+            };
+            for (String mName : radiusSetters) {
+                try {
+                    XposedBridge.hookAllMethods(View.class, mName, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            clampArgsArray(param.args, false);
+                        }
+                    });
+                } catch (Throwable ignored) {}
+            }
+
+            for (String mName : new String[]{"setBlurEffectCustomized", "setBlurEffectWithAlpha", "setBlurEffect"}) {
+                try {
+                    XposedBridge.hookAllMethods(View.class, mName, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            clampArgsArray(param.args, true);
+                        }
+                    });
+                } catch (Throwable ignored) {}
+            }
+
+            // Strip dark muddy overlay & heavy blur scale on View
+            try {
+                XposedBridge.hookAllMethods(View.class, "setBlurDarkenPercent", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Float) {
+                            param.args[0] = 0.0f;
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+
+            for (String alphaMethod : new String[]{"setBlurScale", "setBlurAlpha", "setBlurBgAlpha", "setBlurAlphaAndMaterialAlpha"}) {
+                try {
+                    XposedBridge.hookAllMethods(View.class, alphaMethod, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.args == null) return;
+                            for (int i = 0; i < param.args.length; i++) {
+                                if (param.args[i] instanceof Float) {
+                                    float v = (Float) param.args[i];
+                                    if (v > 0.22f && v <= 1.0f) param.args[i] = 0.22f;
+                                }
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {}
+            }
+
+            XposedBridge.log(TAG + ": BBKLauncher2 ultra-light blur hooks installed (max 2.5px, zero darken)");
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": installUltraLightVivoStockBlur err: " + t);
         }
