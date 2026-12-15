@@ -54,8 +54,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             "com.bbk.launcher2",
             "com.vivo.upslide"
     ));
-
-    private static final java.util.concurrent.atomic.AtomicBoolean sRealtimeEngineHooked = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final java.util.concurrent.atomic.AtomicBoolean sUltraLightVivoBlurInstalled = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Set<View> CLEAR_ALL_HOOKED =
@@ -1140,8 +1139,8 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (lpparam != null && LAUNCHER_ONLY_PACKAGES.contains(lpparam.packageName)
-                && sRealtimeEngineHooked.compareAndSet(false, true)) {
-            installRealtimeLauncherEngine();
+                && sUltraLightVivoBlurInstalled.compareAndSet(false, true)) {
+            installUltraLightVivoStockBlur();
         }
         if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
         if (lpparam == null) return;
@@ -1163,74 +1162,64 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         try { XposedBridge.hookAllConstructors(DexClassLoader.class, clHook); } catch (Throwable ignored) {}
     }
 
-    private static void installRealtimeLauncherEngine() {
+
+    private static int lightenBlurRadius(int rawRadius) {
+        if (rawRadius <= 0) return 0;
+        // Scale Vivo stock blur down to ~18% (capped at 16px) for ultra-lightweight 120fps rendering
+        int light = Math.round(rawRadius * 0.18f);
+        return Math.max(4, Math.min(16, light));
+    }
+
+    private static void installUltraLightVivoStockBlur() {
         try {
-            // 1. Disable heavy native window/surface blur in Launcher while keeping animations untouched
+            // 1. SurfaceControl.Transaction.setBackgroundBlurRadius(SurfaceControl, int)
             try {
                 XposedBridge.hookAllMethods(SurfaceControl.Transaction.class, "setBackgroundBlurRadius", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (param.args != null && param.args.length >= 2 && param.args[1] instanceof Integer) {
-                            param.args[1] = 0;
+                            param.args[1] = lightenBlurRadius((Integer) param.args[1]);
                         }
                     }
                 });
             } catch (Throwable ignored) {}
 
-            // 2. Apply pure-GPU RenderEffect blur to background layers whenever App Drawer, Recents, or Folder is visible
-            XposedBridge.hookAllMethods(ViewGroup.class, "dispatchDraw", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!(param.thisObject instanceof ViewGroup) || param.args == null || param.args.length < 1) return;
-                    if (!(param.args[0] instanceof Canvas)) return;
-                    ViewGroup vg = (ViewGroup) param.thisObject;
-                    int w = vg.getWidth();
-                    int h = vg.getHeight();
-                    if (w < 120 || h < 120) return;
+            // 2. View & Vivo native blur radius setters
+            String[] viewBlurMethods = new String[]{
+                    "setBackgroundBlurRadius",
+                    "setBlurRadius",
+                    "setVivoBlurRadius",
+                    "setBlurBehindRadius"
+            };
+            for (String mName : viewBlurMethods) {
+                try {
+                    XposedBridge.hookAllMethods(View.class, mName, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer) {
+                                param.args[0] = lightenBlurRadius((Integer) param.args[0]);
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {}
+            }
 
-                    String cn = vg.getClass().getName();
-                    boolean isDrawer = cn.endsWith("AllAppsContainerView") || cn.endsWith("AppsCustomizeTabHost") || cn.contains("AllAppsView");
-                    boolean isRecents = cn.endsWith("RecentsView") || cn.contains("FallbackRecentsView");
-                    boolean isFolder = cn.endsWith("Folder") || cn.endsWith("FolderContainer");
-
-                    if (!isDrawer && !isRecents && !isFolder) return;
-
-                    // Blur sibling layers behind Drawer / Recents / Open Folder at 120fps on GPU
-                    float blurDp = isFolder ? 18f : 26f;
-                    LiquidGlassEngine.blurBehindOverlay(vg, blurDp);
-
-                    if (!vg.isAttachedToWindow() || vg.getVisibility() != View.VISIBLE || vg.getAlpha() <= 0.03f) return;
-
-                    // Strip opaque stock background on Drawer/Recents so GPU-blurred wallpaper & workspace show cleanly
-                    if ((isDrawer || isRecents) && vg.getBackground() != null) {
-                        try { vg.setBackground(null); } catch (Throwable ignored) {}
+            // 3. Window.setBackgroundBlurRadius(int)
+            try {
+                XposedBridge.hookAllMethods(Window.class, "setBackgroundBlurRadius", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer) {
+                            param.args[0] = lightenBlurRadius((Integer) param.args[0]);
+                        }
                     }
+                });
+            } catch (Throwable ignored) {}
 
-                    Canvas c = (Canvas) param.args[0];
-                    if (isDrawer || isRecents) {
-                        LiquidGlassEngine.drawLightweightBlurGlass(c, vg, 0f, 0f, w, h, 0f, vg.getAlpha());
-                    } else if (isFolder) {
-                        LiquidGlassEngine.drawGlass(c, vg, 0f, 0f, w, h, LiquidGlassEngine.dp(vg, 28f), vg.getAlpha());
-                    }
-                }
-            });
-
-            // Clear GPU blur immediately when Drawer / Recents / Folder closes
-            XposedBridge.hookAllMethods(View.class, "setVisibility", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (!(param.thisObject instanceof ViewGroup)) return;
-                    ViewGroup vg = (ViewGroup) param.thisObject;
-                    String cn = vg.getClass().getName();
-                    if (cn.endsWith("AllAppsContainerView") || cn.endsWith("RecentsView") || cn.endsWith("Folder")) {
-                        LiquidGlassEngine.blurBehindOverlay(vg, 24f);
-                    }
-                }
-            });
-
-            XposedBridge.log(TAG + ": Pure-GPU RenderEffect blur engine active (120fps, zero CPU capture)");
+            XposedBridge.log(TAG + ": Nuked custom engine; Vivo stock blur engine set to ultra-light (~18%, max 16px)");
         } catch (Throwable t) {
-            XposedBridge.log(TAG + ": installRealtimeLauncherEngine err: " + t);
+            XposedBridge.log(TAG + ": installUltraLightVivoStockBlur err: " + t);
         }
     }
+
 }

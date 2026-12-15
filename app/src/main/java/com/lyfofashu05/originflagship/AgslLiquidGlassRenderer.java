@@ -431,7 +431,7 @@ public final class AgslLiquidGlassRenderer {
     }
 
     public static void drawLiquidGlass(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
-        LiquidGlassEngine.drawGlass(canvas, host, l, t, r, b, radius, alphaScale);
+        // Nuked custom renderer - using Vivo stock blur engine
     }
 
     public static void drawSoftRefractedRim(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
