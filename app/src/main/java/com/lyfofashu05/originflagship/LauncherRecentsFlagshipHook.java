@@ -13,6 +13,7 @@ import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.view.SurfaceControl;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.Window;
 import android.widget.ImageView;
@@ -54,6 +55,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             "com.vivo.upslide"
     ));
 
+    private static final java.util.concurrent.atomic.AtomicBoolean sRealtimeEngineHooked = new java.util.concurrent.atomic.AtomicBoolean(false);
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Set<View> CLEAR_ALL_HOOKED =
@@ -1137,6 +1139,10 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+        if (lpparam != null && LAUNCHER_ONLY_PACKAGES.contains(lpparam.packageName)
+                && sRealtimeEngineHooked.compareAndSet(false, true)) {
+            installRealtimeLauncherEngine();
+        }
         if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
         if (lpparam == null) return;
         final String pkg = lpparam.packageName;
@@ -1156,4 +1162,63 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         try { XposedBridge.hookAllConstructors(PathClassLoader.class, clHook); } catch (Throwable ignored) {}
         try { XposedBridge.hookAllConstructors(DexClassLoader.class, clHook); } catch (Throwable ignored) {}
     }
+
+    private static void installRealtimeLauncherEngine() {
+        try {
+            // 1. Skip sCapturingHost during live backdrop capture so underlying icons/wallpaper draw cleanly
+            XposedBridge.hookAllMethods(ViewGroup.class, "drawChild", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (LiquidGlassEngine.sIsCapturing && param.args != null && param.args.length >= 2) {
+                        if (param.args[1] == LiquidGlassEngine.sCapturingHost) {
+                            param.setResult(Boolean.TRUE);
+                        }
+                    }
+                }
+            });
+
+            // 2. Kill native heavy blur in Launcher (SurfaceControl + View setters) while keeping animations intact
+            try {
+                XposedBridge.hookAllMethods(SurfaceControl.Transaction.class, "setBackgroundBlurRadius", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length >= 2 && param.args[1] instanceof Integer) {
+                            param.args[1] = 0;
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+
+            // 3. Replace App Drawer & Recents blur with real-time lightweight frosted backdrop behind icons
+            XposedBridge.hookAllMethods(ViewGroup.class, "dispatchDraw", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (LiquidGlassEngine.sIsCapturing) return;
+                    if (!(param.thisObject instanceof ViewGroup) || param.args == null || param.args.length < 1) return;
+                    if (!(param.args[0] instanceof Canvas)) return;
+                    ViewGroup vg = (ViewGroup) param.thisObject;
+                    if (!vg.isAttachedToWindow() || vg.getVisibility() != View.VISIBLE || vg.getAlpha() <= 0.05f) return;
+                    int w = vg.getWidth();
+                    int h = vg.getHeight();
+                    if (w < 80 || h < 80) return;
+
+                    String cn = vg.getClass().getName();
+                    boolean isDrawer = cn.contains("AllApps") || cn.contains("Drawer") || cn.contains("AppsCustomize");
+                    boolean isRecentsOrBlur = cn.contains("Recents") || cn.contains("Overview") || cn.contains("BlurView") || cn.contains("VBlur");
+                    if (!isDrawer && !isRecentsOrBlur) return;
+
+                    if (vg.getBackground() != null) {
+                        try { vg.setBackground(null); } catch (Throwable ignored) {}
+                    }
+                    Canvas c = (Canvas) param.args[0];
+                    float rad = isDrawer ? 0f : LiquidGlassEngine.dp(vg, 24f);
+                    LiquidGlassEngine.drawLightweightBlurGlass(c, vg, 0f, 0f, w, h, rad, Math.min(0.96f, vg.getAlpha()));
+                }
+            });
+            XposedBridge.log(TAG + ": Realtime LiquidGlassEngine + Drawer/Recents blur replacement active");
+        } catch (Throwable t) {
+            XposedBridge.log(TAG + ": installRealtimeLauncherEngine err: " + t);
+        }
+    }
+
 }

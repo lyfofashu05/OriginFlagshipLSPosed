@@ -9,6 +9,7 @@ import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
@@ -23,15 +24,20 @@ import de.robv.android.xposed.XposedBridge;
 public final class LiquidGlassEngine {
 
     private static final String TAG = "LiquidGlassEngine";
-    private static final float WP_SCALE = 0.5f;
+    private static final float LIVE_SCALE = 0.25f;
+    private static final float WP_SCALE = 0.25f;
 
-    private static final String KYANT0_LIQUID_AGSL =
+    public static volatile boolean sIsCapturing = false;
+    public static volatile View sCapturingHost = null;
+
+    private static final String KYANT0_REALTIME_AGSL =
             "uniform shader content;\n" +
             "uniform float2 size;\n" +
             "uniform float cornerRadius;\n" +
             "uniform float refractionHeight;\n" +
             "uniform float refractionAmount;\n" +
             "uniform float chromaticAberration;\n" +
+            "uniform float blurSpread;\n" +
             "uniform float blurMix;\n" +
             "uniform float darkMode;\n" +
             "uniform float alphaScale;\n" +
@@ -61,60 +67,74 @@ public final class LiquidGlassEngine {
             "    return content.eval(clamp(uv, float2(0.5), size - float2(0.5)));\n" +
             "}\n" +
             "\n" +
-            "half3 sampleSoftBlur(float2 uv, float spread) {\n" +
-            "    half3 c = sampleClamped(uv).rgb;\n" +
-            "    if (spread <= 0.01) return c;\n" +
-            "    c += sampleClamped(uv + float2( spread,  0.0)).rgb;\n" +
-            "    c += sampleClamped(uv + float2(-spread,  0.0)).rgb;\n" +
-            "    c += sampleClamped(uv + float2( 0.0,  spread)).rgb;\n" +
-            "    c += sampleClamped(uv + float2( 0.0, -spread)).rgb;\n" +
-            "    return c * 0.2;\n" +
+            "half3 sampleTentBlur(float2 uv, float r) {\n" +
+            "    if (r <= 0.05) return sampleClamped(uv).rgb;\n" +
+            "    half3 c = sampleClamped(uv).rgb * 4.0;\n" +
+            "    c += sampleClamped(uv + float2( r, 0.0)).rgb * 2.0;\n" +
+            "    c += sampleClamped(uv + float2(-r, 0.0)).rgb * 2.0;\n" +
+            "    c += sampleClamped(uv + float2(0.0,  r)).rgb * 2.0;\n" +
+            "    c += sampleClamped(uv + float2(0.0, -r)).rgb * 2.0;\n" +
+            "    c += sampleClamped(uv + float2( r,  r)).rgb;\n" +
+            "    c += sampleClamped(uv + float2(-r,  r)).rgb;\n" +
+            "    c += sampleClamped(uv + float2( r, -r)).rgb;\n" +
+            "    c += sampleClamped(uv + float2(-r, -r)).rgb;\n" +
+            "    return c * 0.0625;\n" +
             "}\n" +
             "\n" +
             "half4 main(float2 coord) {\n" +
             "    float2 halfSize = size * 0.5;\n" +
-            "    float r = clamp(cornerRadius, 1.0, min(halfSize.x, halfSize.y));\n" +
+            "    float r = clamp(cornerRadius, 0.0, min(halfSize.x, halfSize.y));\n" +
             "    float2 centered = coord - halfSize;\n" +
-            "    float d = sdRoundedRectangle(centered, halfSize, r);\n" +
+            "    float d = (r > 0.5) ? sdRoundedRectangle(centered, halfSize, r) : (max(abs(centered.x) - halfSize.x, abs(centered.y) - halfSize.y));\n" +
             "\n" +
             "    float edgeAlpha = smoothstep(0.5, -0.5, d);\n" +
             "    if (edgeAlpha <= 0.001) return half4(0.0);\n" +
             "\n" +
-            "    float rh = max(refractionHeight, 1.0);\n" +
-            "    float edgeRatio = clamp(1.0 + d / rh, 0.0, 1.0);\n" +
-            "    float2 grad = gradSdRoundedRectangle(centered, halfSize, r);\n" +
-            "    float2 nSmooth = normalize(mix(grad, normalize(centered + float2(1e-5)), 0.35));\n" +
+            "    float2 baseUv = coord;\n" +
+            "    float2 nSmooth = float2(0.0, -1.0);\n" +
+            "    float edgeRatio = 0.0;\n" +
             "\n" +
-            "    float dynamicRefract = refractionAmount * (1.0 + wiggle * 0.25);\n" +
-            "    float dispMag = circleMap(edgeRatio) * dynamicRefract;\n" +
-            "    float2 baseUv = coord + nSmooth * dispMag;\n" +
+            "    if (refractionHeight > 0.5 && abs(refractionAmount) > 0.05) {\n" +
+            "        edgeRatio = clamp(1.0 + d / refractionHeight, 0.0, 1.0);\n" +
+            "        float2 grad = gradSdRoundedRectangle(centered, halfSize, max(r, 1.0));\n" +
+            "        nSmooth = normalize(mix(grad, normalize(centered + float2(1e-5)), 0.35));\n" +
+            "        float dynamicRefract = refractionAmount * (1.0 + wiggle * 0.28);\n" +
+            "        baseUv = coord + nSmooth * (circleMap(edgeRatio) * dynamicRefract);\n" +
+            "    }\n" +
             "\n" +
-            "    float ca = chromaticAberration * (1.0 + wiggle * 0.4) * circleMap(edgeRatio);\n" +
-            "    half4 cR = sampleClamped(baseUv + nSmooth *  ca);\n" +
-            "    half4 cG = sampleClamped(baseUv);\n" +
-            "    half4 cB = sampleClamped(baseUv - nSmooth *  ca);\n" +
+            "    half3 sharpRgb;\n" +
+            "    if (chromaticAberration > 0.05 && edgeRatio > 0.001) {\n" +
+            "        float ca = chromaticAberration * (1.0 + wiggle * 0.45) * circleMap(edgeRatio);\n" +
+            "        half rCh = sampleClamped(baseUv + nSmooth * ca).r;\n" +
+            "        half gCh = sampleClamped(baseUv).g;\n" +
+            "        half bCh = sampleClamped(baseUv - nSmooth * ca).b;\n" +
+            "        sharpRgb = half3(rCh, gCh, bCh);\n" +
+            "    } else {\n" +
+            "        sharpRgb = sampleClamped(baseUv).rgb;\n" +
+            "    }\n" +
             "\n" +
-            "    half3 sharpRgb = half3(cR.r, cG.g, cB.b);\n" +
-            "    half3 softRgb = sampleSoftBlur(baseUv, 2.2);\n" +
-            "    half3 rgb = mix(sharpRgb, softRgb, half(clamp(blurMix, 0.0, 0.65)));\n" +
+            "    half3 blurredRgb = (blurMix > 0.01) ? sampleTentBlur(baseUv, blurSpread) : sharpRgb;\n" +
+            "    half3 rgb = mix(sharpRgb, blurredRgb, half(clamp(blurMix, 0.0, 1.0)));\n" +
             "\n" +
             "    half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    rgb = clamp(mix(half3(luma), rgb, half(1.24)), half3(0.0), half3(1.0));\n" +
+            "    rgb = clamp(mix(half3(luma), rgb, half(1.22)), half3(0.0), half3(1.0));\n" +
             "\n" +
-            "    half3 tintRgb = mix(half3(0.96, 0.98, 1.0), half3(0.05, 0.07, 0.11), half(darkMode));\n" +
-            "    rgb = mix(rgb, tintRgb, half(mix(0.12, 0.20, darkMode)));\n" +
+            "    half3 tintRgb = mix(half3(0.96, 0.98, 1.0), half3(0.06, 0.08, 0.12), half(darkMode));\n" +
+            "    float tintAmt = (refractionHeight > 0.5) ? mix(0.11, 0.18, darkMode) : mix(0.22, 0.36, darkMode);\n" +
+            "    rgb = mix(rgb, tintRgb, half(tintAmt));\n" +
             "\n" +
-            "    float2 lightShift = (touchNorm - float2(0.5)) * wiggle * 0.5;\n" +
-            "    float2 tlDir = normalize(float2(-0.7071, -0.7071) + lightShift);\n" +
-            "    float2 brDir = normalize(float2( 0.7071,  0.7071) - lightShift);\n" +
-            "    float tlArc = pow(smoothstep(0.42, 0.98, dot(nSmooth, tlDir)), 2.2);\n" +
-            "    float brArc = pow(smoothstep(0.46, 0.98, dot(nSmooth, brDir)), 2.4);\n" +
-            "    float arcWeight = tlArc * (0.95 + wiggle * 0.25) + brArc * 0.75;\n" +
-            "\n" +
-            "    float inward = max(-d, 0.0);\n" +
-            "    float rimGain = clamp((exp(-pow(inward / 4.4, 1.75)) + exp(-pow(inward / 11.0, 1.6)) * 0.30) * arcWeight * 0.44, 0.0, 0.56);\n" +
-            "    half3 rimColor = clamp(rgb * half(1.28) + half3(0.14, 0.17, 0.20), half3(0.0), half3(1.0));\n" +
-            "    rgb = mix(rgb, rimColor, half(rimGain));\n" +
+            "    if (refractionHeight > 0.5 && r > 1.0) {\n" +
+            "        float2 lightShift = (touchNorm - float2(0.5)) * wiggle * 0.5;\n" +
+            "        float2 tlDir = normalize(float2(-0.7071, -0.7071) + lightShift);\n" +
+            "        float2 brDir = normalize(float2( 0.7071,  0.7071) - lightShift);\n" +
+            "        float tlArc = pow(smoothstep(0.42, 0.98, dot(nSmooth, tlDir)), 2.2);\n" +
+            "        float brArc = pow(smoothstep(0.46, 0.98, dot(nSmooth, brDir)), 2.4);\n" +
+            "        float arcWeight = tlArc * (0.95 + wiggle * 0.25) + brArc * 0.75;\n" +
+            "        float inward = max(-d, 0.0);\n" +
+            "        float rimGain = clamp((exp(-pow(inward / 4.4, 1.75)) + exp(-pow(inward / 11.0, 1.6)) * 0.30) * arcWeight * 0.46, 0.0, 0.58);\n" +
+            "        half3 rimColor = clamp(rgb * half(1.28) + half3(0.14, 0.17, 0.20), half3(0.0), half3(1.0));\n" +
+            "        rgb = mix(rgb, rimColor, half(rimGain));\n" +
+            "    }\n" +
             "\n" +
             "    float outAlpha = edgeAlpha * clamp(alphaScale, 0.0, 1.0);\n" +
             "    return half4(clamp(rgb, half3(0.0), half3(1.0)) * half(outAlpha), half(outAlpha));\n" +
@@ -124,15 +144,21 @@ public final class LiquidGlassEngine {
     private static volatile boolean sShaderFailed = false;
     private static final Paint sPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint sWpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private static final Matrix sWpMatrix = new Matrix();
+    private static final Matrix sLocalMatrix = new Matrix();
     private static final int[] sLoc = new int[2];
 
     private static volatile Bitmap sWpBitmap = null;
-    private static volatile BitmapShader sWpShader = null;
     private static volatile int sWpW = 0;
     private static volatile int sWpH = 0;
     private static volatile int sWpId = -1;
     private static volatile long sLastWpCheckMs = 0L;
+
+    private static volatile Bitmap sLiveBitmap = null;
+    private static volatile Canvas sLiveCanvas = null;
+    private static volatile BitmapShader sLiveShader = null;
+    private static volatile int sLiveW = 0;
+    private static volatile int sLiveH = 0;
+    private static volatile long sLastCaptureMs = 0L;
 
     private LiquidGlassEngine() {}
 
@@ -151,7 +177,7 @@ public final class LiquidGlassEngine {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || sShaderFailed) return null;
         if (sLiquidShader == null) {
             try {
-                sLiquidShader = new RuntimeShader(KYANT0_LIQUID_AGSL);
+                sLiquidShader = new RuntimeShader(KYANT0_REALTIME_AGSL);
             } catch (Throwable t) {
                 sShaderFailed = true;
                 XposedBridge.log(TAG + ": AGSL compile err: " + t);
@@ -160,26 +186,19 @@ public final class LiquidGlassEngine {
         return sLiquidShader;
     }
 
-    private static synchronized BitmapShader ensureWallpaperShader(View anchor) {
-        if (anchor == null || anchor.getContext() == null) return sWpShader;
-        int sw = anchor.getResources() != null ? anchor.getResources().getDisplayMetrics().widthPixels : 1080;
-        int sh = anchor.getResources() != null ? anchor.getResources().getDisplayMetrics().heightPixels : 2400;
-        if (sw <= 0) sw = 1080;
-        if (sh <= 0) sh = 2400;
-
+    private static Bitmap ensureWallpaperBase(View anchor, int sw, int sh) {
         Context appCtx = anchor.getContext().getApplicationContext();
         int curId = sWpId;
         long now = SystemClock.uptimeMillis();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && (now - sLastWpCheckMs > 2000L || sWpShader == null)) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && (now - sLastWpCheckMs > 2500L || sWpBitmap == null)) {
             sLastWpCheckMs = now;
             try {
                 curId = WallpaperManager.getInstance(appCtx).getWallpaperId(WallpaperManager.FLAG_SYSTEM);
             } catch (Throwable ignored) {}
         }
 
-        if (sWpShader != null && sWpBitmap != null && !sWpBitmap.isRecycled()
-                && sWpW == sw && sWpH == sh && curId == sWpId) {
-            return sWpShader;
+        if (sWpBitmap != null && !sWpBitmap.isRecycled() && sWpW == sw && sWpH == sh && curId == sWpId) {
+            return sWpBitmap;
         }
 
         Bitmap raw = null;
@@ -211,7 +230,7 @@ public final class LiquidGlassEngine {
         } catch (Throwable ignored) {}
 
         if (raw == null || raw.isRecycled() || raw.getWidth() <= 16 || raw.getHeight() <= 16) {
-            return sWpShader;
+            return sWpBitmap;
         }
 
         try {
@@ -229,22 +248,91 @@ public final class LiquidGlassEngine {
             raw.recycle();
 
             sWpBitmap = scaled;
-            sWpShader = new BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
             sWpW = sw;
             sWpH = sh;
             sWpId = curId;
         } catch (Throwable ignored) {}
 
-        return sWpShader;
+        return sWpBitmap;
+    }
+
+    private static BitmapShader captureRealtimeBackdrop(View host) {
+        if (host == null || host.getContext() == null) return sLiveShader;
+        if (sIsCapturing) return sLiveShader;
+
+        View root = host.getRootView();
+        if (root == null || root.getWidth() <= 0 || root.getHeight() <= 0) return sLiveShader;
+
+        int sw = root.getWidth();
+        int sh = root.getHeight();
+        int lw = Math.max(32, Math.round(sw * LIVE_SCALE));
+        int lh = Math.max(32, Math.round(sh * LIVE_SCALE));
+
+        long now = SystemClock.uptimeMillis();
+        if (sLiveShader != null && sLiveBitmap != null && !sLiveBitmap.isRecycled()
+                && sLiveW == lw && sLiveH == lh && (now - sLastCaptureMs) < 8L) {
+            return sLiveShader;
+        }
+
+        try {
+            if (sLiveBitmap == null || sLiveBitmap.isRecycled() || sLiveW != lw || sLiveH != lh) {
+                sLiveBitmap = Bitmap.createBitmap(lw, lh, Bitmap.Config.ARGB_8888);
+                sLiveCanvas = new Canvas(sLiveBitmap);
+                sLiveShader = new BitmapShader(sLiveBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                sLiveW = lw;
+                sLiveH = lh;
+            }
+
+            sIsCapturing = true;
+            sCapturingHost = host;
+            sLastCaptureMs = now;
+
+            int save = sLiveCanvas.save();
+            sLiveCanvas.drawColor(0xFF000000, PorterDuff.Mode.SRC);
+
+            Bitmap wp = ensureWallpaperBase(host, sw, sh);
+            if (wp != null && !wp.isRecycled()) {
+                sLiveCanvas.drawBitmap(wp, 0f, 0f, sWpPaint);
+            }
+
+            sLiveCanvas.scale(LIVE_SCALE, LIVE_SCALE);
+            root.draw(sLiveCanvas);
+            sLiveCanvas.restoreToCount(save);
+        } catch (Throwable ignored) {
+        } finally {
+            sIsCapturing = false;
+            sCapturingHost = null;
+        }
+
+        return sLiveShader;
     }
 
     public static void drawGlass(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
-        drawSurface(canvas, host, l, t, r, b, radius, alphaScale, 0.16f, true);
+        drawSurface(
+                canvas, host, l, t, r, b,
+                radius,
+                alphaScale,
+                dp(host, 18f),
+                -dp(host, 30f),
+                dp(host, 2.0f),
+                dp(host, 2.2f),
+                0.28f,
+                true
+        );
     }
 
-    // Lightweight blur + subtle glass edge for Recents, App Drawer, and other launcher blur surfaces
     public static void drawLightweightBlurGlass(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
-        drawSurface(canvas, host, l, t, r, b, radius, alphaScale, 0.42f, false);
+        drawSurface(
+                canvas, host, l, t, r, b,
+                radius,
+                alphaScale,
+                0f,
+                0f,
+                0f,
+                dp(host, 4.2f),
+                1.0f,
+                false
+        );
     }
 
     private static void drawSurface(
@@ -253,32 +341,37 @@ public final class LiquidGlassEngine {
             float l, float t, float r, float b,
             float radius,
             float alphaScale,
+            float refractHeight,
+            float refractAmount,
+            float chromaticAberration,
+            float blurSpread,
             float blurMix,
             boolean enableWiggle) {
-        if (canvas == null || host == null || r <= l || b <= t || alphaScale <= 0.01f) return;
+        if (sIsCapturing || canvas == null || host == null || r <= l || b <= t || alphaScale <= 0.01f) return;
 
         LiquidWiggleController.WiggleState ws = enableWiggle ? LiquidWiggleController.attach(host) : null;
 
         RuntimeShader shader = getShader();
-        BitmapShader wpShader = ensureWallpaperShader(host);
-        if (shader == null || wpShader == null) return;
+        BitmapShader liveShader = captureRealtimeBackdrop(host);
+        if (shader == null || liveShader == null) return;
 
         float w = r - l;
         float h = b - t;
-        float effRadius = (radius > 0f) ? radius : Math.min(h * 0.34f, dp(host, 28f));
+        float effRadius = (radius >= 0f) ? radius : Math.min(h * 0.34f, dp(host, 28f));
 
         host.getLocationOnScreen(sLoc);
-        sWpMatrix.reset();
-        sWpMatrix.setScale(1f / WP_SCALE, 1f / WP_SCALE);
-        sWpMatrix.postTranslate(-(sLoc[0] + l), -(sLoc[1] + t));
-        wpShader.setLocalMatrix(sWpMatrix);
+        sLocalMatrix.reset();
+        sLocalMatrix.setScale(1f / LIVE_SCALE, 1f / LIVE_SCALE);
+        sLocalMatrix.postTranslate(-(sLoc[0] + l), -(sLoc[1] + t));
+        liveShader.setLocalMatrix(sLocalMatrix);
 
-        shader.setInputShader("content", wpShader);
+        shader.setInputShader("content", liveShader);
         shader.setFloatUniform("size", w, h);
         shader.setFloatUniform("cornerRadius", effRadius);
-        shader.setFloatUniform("refractionHeight", dp(host, 18f));
-        shader.setFloatUniform("refractionAmount", -dp(host, 28f));
-        shader.setFloatUniform("chromaticAberration", dp(host, 1.8f));
+        shader.setFloatUniform("refractionHeight", refractHeight);
+        shader.setFloatUniform("refractionAmount", refractAmount);
+        shader.setFloatUniform("chromaticAberration", chromaticAberration);
+        shader.setFloatUniform("blurSpread", blurSpread);
         shader.setFloatUniform("blurMix", blurMix);
         shader.setFloatUniform("darkMode", isDarkTheme(host) ? 1.0f : 0.0f);
         shader.setFloatUniform("alphaScale", Math.max(0f, Math.min(1f, alphaScale)));
@@ -288,7 +381,11 @@ public final class LiquidGlassEngine {
         int save = canvas.save();
         canvas.translate(l, t);
         sPaint.setShader(shader);
-        canvas.drawRoundRect(0f, 0f, w, h, effRadius, effRadius, sPaint);
+        if (effRadius > 0.5f) {
+            canvas.drawRoundRect(0f, 0f, w, h, effRadius, effRadius, sPaint);
+        } else {
+            canvas.drawRect(0f, 0f, w, h, sPaint);
+        }
         sPaint.setShader(null);
         canvas.restoreToCount(save);
     }
