@@ -40,8 +40,8 @@ import de.robv.android.xposed.XposedBridge;
 public final class AgslLiquidGlassRenderer {
 
     private static final String TAG = "AgslLiquidGlassRenderer";
-    private static final float CAPTURE_SCALE = 0.5f;
-    private static final long CAPTURE_INTERVAL_MS = 32L;
+    private static final float CAPTURE_SCALE = 1.0f;
+    private static final long CAPTURE_INTERVAL_MS = 0L;
 
     // Kyant0 AGSL Lens + 7-Path ROYGCBP Chromatic Dispersion + Subtle Compact TL/BR Corner Rim
     private static final String KYANT0_LENS_AGSL =
@@ -356,8 +356,8 @@ public final class AgslLiquidGlassRenderer {
     private static boolean shouldCaptureWorkspace(View host) {
         if (host == null) return false;
         String cn = host.getClass().getName();
-        // Dock & Folder blur views sit directly over the wallpaper (capturing root.draw() would capture their own icons!)
-        if (cn.contains("NinePatchInsideBlurView") || cn.contains("OriginFolderIconBlurView")) {
+        // Dock blur view stays wallpaper-only to avoid capturing dock icons; Folder blur views sample live backdrop too
+        if (cn.contains("NinePatchInsideBlurView")) {
             return false;
         }
         return true;
@@ -384,7 +384,7 @@ public final class AgslLiquidGlassRenderer {
                         return true;
                     }
                     long now = SystemClock.uptimeMillis();
-                    if (now - hRef.lastCaptureMs < CAPTURE_INTERVAL_MS && hRef.shader != null) {
+                    if (CAPTURE_INTERVAL_MS > 0L && now - hRef.lastCaptureMs < CAPTURE_INTERVAL_MS && hRef.shader != null) {
                         return true;
                     }
                     int w = host.getWidth();

@@ -587,6 +587,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                                 int pt = (Integer) XposedHelpers.callMethod(v, "getIconToDrawablePaddingTop");
                                 if (iw > 16 && ih > 16) {
                                     float rad = AgslLiquidGlassRenderer.dp(v, 26f);
+                                    AgslLiquidGlassRenderer.drawLiquidGlass(c, v, pl, pt, pl + iw, pt + ih, rad, 1.0f);
                                     AgslLiquidGlassRenderer.drawSoftRefractedRim(c, v, pl, pt, pl + iw, pt + ih, rad, 1.0f);
                                 }
                             } catch (Throwable ignored) {}
@@ -599,6 +600,11 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                                 AgslLiquidGlassRenderer.applyLiveRefractionEffect(iconBox, rad);
                             }
                             float alpha = Math.max(targetBox.getAlpha(), 0.85f);
+                            AgslLiquidGlassRenderer.drawLiquidGlass(
+                                    c, v,
+                                    targetBox.getLeft(), targetBox.getTop(),
+                                    targetBox.getRight(), targetBox.getBottom(),
+                                    rad, alpha);
                             AgslLiquidGlassRenderer.drawSoftRefractedRim(
                                     c, v,
                                     targetBox.getLeft(), targetBox.getTop(),
@@ -888,7 +894,9 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             if (rfObj instanceof RectF) {
                                 RectF rf = (RectF) rfObj;
                                 if (rf.width() > 12f && rf.height() > 12f) {
-                                    AgslLiquidGlassRenderer.drawSoftRefractedRim(c, v, rf.left, rf.top, rf.right, rf.bottom, rf.width() * 0.26f, 1.0f);
+                                    float fRad = rf.width() * 0.26f;
+                                    AgslLiquidGlassRenderer.drawLiquidGlass(c, v, rf.left, rf.top, rf.right, rf.bottom, fRad, 1.0f);
+                                    AgslLiquidGlassRenderer.drawSoftRefractedRim(c, v, rf.left, rf.top, rf.right, rf.bottom, fRad, 1.0f);
                                 }
                             }
                         } catch (Throwable ignored) {}
