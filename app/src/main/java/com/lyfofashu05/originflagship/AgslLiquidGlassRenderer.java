@@ -431,39 +431,7 @@ public final class AgslLiquidGlassRenderer {
     }
 
     public static void drawLiquidGlass(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
-        if (canvas == null || host == null || r <= l || b <= t || alphaScale <= 0.01f) return;
-        if (isCapturingBackdrop()) return;
-        RuntimeShader lensShader = getLensShader();
-        if (lensShader == null) {
-            drawSoftRefractedRim(canvas, host, l, t, r, b, radius, alphaScale);
-            return;
-        }
-
-        BackdropHolder holder = ensurePreDrawCapture(host);
-        if (holder.shader != null && holder.lastW > 8 && holder.lastH > 8) {
-            float w = r - l;
-            float h = b - t;
-            float effRadius = (radius > 0f) ? radius : Math.min(h * 0.34f, dp(host, 28f));
-
-            lensShader.setInputShader("content", holder.shader);
-            lensShader.setFloatUniform("size", w, h);
-            lensShader.setFloatUniform("cornerRadius", effRadius);
-            lensShader.setFloatUniform("refractionHeight", dp(host, 18f));
-            lensShader.setFloatUniform("refractionAmount", -dp(host, 34f));
-            lensShader.setFloatUniform("depthEffect", 1.0f);
-            lensShader.setFloatUniform("chromaticAberration", dp(host, 2.2f));
-            lensShader.setFloatUniform("darkMode", isDarkTheme(host) ? 1.0f : 0.0f);
-            lensShader.setFloatUniform("alphaScale", Math.max(0f, Math.min(1f, alphaScale)));
-
-            int save = canvas.save();
-            canvas.translate(l, t);
-            sPaint.setShader(lensShader);
-            canvas.drawRoundRect(0f, 0f, w, h, effRadius, effRadius, sPaint);
-            sPaint.setShader(null);
-            canvas.restoreToCount(save);
-        } else {
-            drawSoftRefractedRim(canvas, host, l, t, r, b, radius, alphaScale);
-        }
+        LiquidGlassEngine.drawGlass(canvas, host, l, t, r, b, radius, alphaScale);
     }
 
     public static void drawSoftRefractedRim(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
