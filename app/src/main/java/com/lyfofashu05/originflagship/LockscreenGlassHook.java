@@ -2,11 +2,9 @@ package com.lyfofashu05.originflagship;
 
 import android.content.Context;
 import android.view.View;
-import android.widget.TextView;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -14,7 +12,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
-import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -29,63 +26,27 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class LockscreenGlassHook implements IXposedHookLoadPackage {
 
-    private static final String EXTRA_BYPASS = "ls_qs_bypass";
     private static final long SCREEN_OFF_DEFER_MS = 450L;
     private static final int MAX_HEADSUP_BLUR_RADIUS = 24;
 
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.newSetFromMap(new WeakHashMap<ClassLoader, Boolean>());
-    private static final Map<Object, Boolean> NON_LOCKSCREEN_BLUR_RENDERS =
-            Collections.synchronizedMap(new WeakHashMap<Object, Boolean>());
     private static final Map<View, Runnable> PENDING_GLASS_CLEARS =
             Collections.synchronizedMap(new WeakHashMap<View, Runnable>());
     private static final Map<View, Runnable> PENDING_RIM_CLEARS =
             Collections.synchronizedMap(new WeakHashMap<View, Runnable>());
 
-    private static final ThreadLocal<Integer> QS_BYPASS_DEPTH = new ThreadLocal<Integer>() {
-        @Override
-        protected Integer initialValue() {
-            return 0;
-        }
-    };
     private static final ThreadLocal<Boolean> IN_DEFERRED_CLEAR = new ThreadLocal<>();
-
-    private static final Pattern DATE_TEXT_PATTERN = Pattern.compile(
-            ".*\\b(mon|tue|wed|thu|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
-                    + "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|"
-                    + "january|february|march|april|june|july|august|september|october|november|december)\\b.*"
-    );
 
     private static volatile String sCachedLiquidGlassShader = null;
     private static volatile boolean sFrameworkHooked = false;
     private static volatile boolean sIsThemeEditorProcess = false;
     private static volatile int sDebugLogCount = 0;
 
-    private static volatile boolean sOrigSpaceCaptured = false;
-    private static volatile Object sOrigSupportSpace = Boolean.FALSE;
-    private static volatile Object sOrigVersionSpace = Integer.valueOf(0);
-
-    private static boolean isQsBypassActive() {
-        if (sIsThemeEditorProcess) return false;
-        Integer d = QS_BYPASS_DEPTH.get();
-        return d != null && d > 0;
-    }
-
-    private static void captureOriginalSpaceSettings(Class<?> blurSettings) {
-        if (sOrigSpaceCaptured || blurSettings == null) return;
-        synchronized (LockscreenGlassHook.class) {
-            if (sOrigSpaceCaptured) return;
-            try { sOrigSupportSpace = XposedHelpers.getStaticObjectField(blurSettings, "s_SUPPORT_SPACE_SYSTEM"); } catch (Throwable ignored) {}
-            try { sOrigVersionSpace = XposedHelpers.getStaticObjectField(blurSettings, "s_VERSION_SPACE_SYSTEM"); } catch (Throwable ignored) {}
-            sOrigSpaceCaptured = true;
-        }
-    }
-
     private static void patchFrameworkLiquidGlass(ClassLoader cl) {
         try {
             Class<?> blurSettings = XposedHelpers.findClassIfExists("android.view.blur.BlurRenderSettings", cl);
             if (blurSettings != null) {
-                captureOriginalSpaceSettings(blurSettings);
                 XposedHelpers.setStaticObjectField(blurSettings, "s_SUPPORT_LIQUID_GLASS", Boolean.TRUE);
                 XposedHelpers.setStaticObjectField(blurSettings, "s_SUPPORT_REALTIME_BLUR", Boolean.TRUE);
                 XposedHelpers.setStaticObjectField(blurSettings, "s_SUPPORT_NATIVE_BLUR", Boolean.TRUE);
@@ -105,38 +66,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 XposedHelpers.setStaticFloatField(lightConfig, "ampFactor", 1.65f);
             }
         } catch (Throwable ignored) {}
-    }
-
-    private static void enterQsBypass(ClassLoader cl) {
-        if (sIsThemeEditorProcess) return;
-        Integer cur = QS_BYPASS_DEPTH.get();
-        int next = (cur == null ? 0 : cur) + 1;
-        QS_BYPASS_DEPTH.set(next);
-        if (next == 1 && sOrigSpaceCaptured) {
-            try {
-                Class<?> blurSettings = XposedHelpers.findClassIfExists("android.view.blur.BlurRenderSettings", cl);
-                if (blurSettings != null) {
-                    XposedHelpers.setStaticObjectField(blurSettings, "s_SUPPORT_SPACE_SYSTEM", sOrigSupportSpace);
-                    XposedHelpers.setStaticObjectField(blurSettings, "s_VERSION_SPACE_SYSTEM", sOrigVersionSpace);
-                }
-            } catch (Throwable ignored) {}
-        }
-    }
-
-    private static void exitQsBypass(ClassLoader cl) {
-        if (sIsThemeEditorProcess) return;
-        Integer cur = QS_BYPASS_DEPTH.get();
-        int next = Math.max(0, (cur == null ? 0 : cur) - 1);
-        QS_BYPASS_DEPTH.set(next);
-        if (next == 0) {
-            try {
-                Class<?> blurSettings = XposedHelpers.findClassIfExists("android.view.blur.BlurRenderSettings", cl);
-                if (blurSettings != null) {
-                    XposedHelpers.setStaticObjectField(blurSettings, "s_SUPPORT_SPACE_SYSTEM", Boolean.TRUE);
-                    XposedHelpers.setStaticObjectField(blurSettings, "s_VERSION_SPACE_SYSTEM", Integer.valueOf(2));
-                }
-            } catch (Throwable ignored) {}
-        }
     }
 
     private static boolean isHeadsUpRowObject(Object rowObj) {
@@ -168,197 +97,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 return true;
             }
             cur = ((View) cur).getParent();
-        }
-        return false;
-    }
-
-    private static boolean isCallerQsOrNotif() {
-        if (isQsBypassActive()) return true;
-        if (sIsThemeEditorProcess) return false;
-        StackTraceElement[] trace = Thread.currentThread().getStackTrace();
-        int limit = Math.min(trace.length, 24);
-        for (int i = 3; i < limit; i++) {
-            String cn = trace[i].getClassName().toLowerCase(Locale.ROOT);
-            if (cn.contains("keyguard.time") || cn.contains("keyguard.appwidget")
-                    || cn.contains("keyguard.blur") || cn.contains("com.bbk.theme")) {
-                return false;
-            }
-            if (cn.contains(".qs.") || cn.contains("qscenter") || cn.contains("superqs")
-                    || cn.contains("quicksetting") || cn.contains("qspanel") || cn.contains("qstile")
-                    || cn.contains("qsseekbar") || cn.contains("controlcenter")
-                    || cn.contains("vivonotificationblur") || cn.contains("headsup")
-                    || cn.contains("expandablenotification") || cn.contains("notificationbackground")
-                    || cn.contains("notificationstack") || cn.contains("notificationrow")
-                    || cn.contains("activatablenotification")
-                    || cn.contains("island") || cn.contains("common_control")
-                    || cn.contains("bouncer") || cn.contains("wm.shell")
-                    || cn.contains("split") || cn.contains("freeform")
-                    || cn.contains("multiwindow") || cn.contains(".aod.")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isQsOrNotifView(Object viewObj) {
-        if (!(viewObj instanceof View)) return false;
-        Object cur = viewObj;
-        for (int depth = 0; depth < 12 && cur instanceof View; depth++) {
-            View v = (View) cur;
-            String cn = v.getClass().getName().toLowerCase(Locale.ROOT);
-
-            if (cn.contains("keyguard.time") || cn.contains("keyguard.appwidget")
-                    || cn.contains("timefont") || cn.contains("timecomponent")
-                    || cn.contains("s9time") || cn.contains("keyguardclock")
-                    || cn.contains("keyguardwidget") || cn.contains("lockwidget")
-                    || cn.contains("infowidget")) {
-                return false;
-            }
-
-            if (cn.contains(".qs.") || cn.contains("qscenter") || cn.contains("superqs")
-                    || cn.contains("quicksetting") || cn.contains("qstile") || cn.contains("qspanel")
-                    || cn.contains("qsseekbar") || cn.contains("controlcenter")
-                    || cn.contains("vivoeffect") || cn.contains("common_control")
-                    || cn.contains("vivopaneltile") || cn.contains("headsup")
-                    || cn.contains("expandablenotificationrow") || cn.contains("activatablenotificationview")
-                    || cn.contains("notificationbackgroundview") || cn.contains("notificationcontentview")
-                    || cn.contains("notificationstackscrolllayout") || cn.contains("notificationchildrencontainer")
-                    || cn.contains("island")
-                    || cn.contains("numpad") || cn.contains("keypad") || cn.contains("pinpad")
-                    || cn.contains("bouncer") || cn.contains("passwordkey") || cn.contains("keybutton")
-                    || cn.contains("split") || cn.contains("freeform") || cn.contains("multiwindow")
-                    || cn.contains("volume")) {
-                return true;
-            }
-
-            try {
-                int id = v.getId();
-                if (id != View.NO_ID && v.getResources() != null) {
-                    String entry = v.getResources().getResourceEntryName(id).toLowerCase(Locale.ROOT);
-                    if (entry.contains("keyguard_clock") || entry.contains("keyguard_widget")) {
-                        return false;
-                    }
-                    if (entry.contains("qs_") || entry.contains("qscenter") || entry.contains("super_qs")
-                            || entry.contains("quick_settings")
-                            || entry.contains("notification_stack") || entry.contains("notif_row")
-                            || entry.contains("bouncer") || entry.contains("keypad") || entry.contains("pin_")) {
-                        return true;
-                    }
-                }
-            } catch (Throwable ignored) {}
-            cur = v.getParent();
-        }
-        return false;
-    }
-
-    private static boolean isNonLockscreenBlurRender(Object blurRender) {
-        if (blurRender == null || sIsThemeEditorProcess) return false;
-        Boolean cached = NON_LOCKSCREEN_BLUR_RENDERS.get(blurRender);
-        if (cached != null) return cached;
-
-        boolean nonLockscreen = false;
-        try {
-            Class<?> c = blurRender.getClass();
-            while (c != null && c != Object.class) {
-                for (Field f : c.getDeclaredFields()) {
-                    try {
-                        f.setAccessible(true);
-                        Object val = f.get(blurRender);
-                        if (val == null) continue;
-                        String vcn = val.getClass().getName();
-                        if (vcn.contains("ViewRootImpl")) {
-                            Object titleObj = XposedHelpers.callMethod(val, "getTitle");
-                            if (titleObj != null) {
-                                String t = String.valueOf(titleObj).toLowerCase(Locale.ROOT);
-                                if (t.contains("qscenter") || t.contains("superqs")
-                                        || t.contains("controlcenter") || t.contains("qs_")
-                                        || t.contains("island") || t.contains("volume")
-                                        || t.contains("split") || t.contains("freeform")
-                                        || t.contains("multiwindow") || t.contains("aod")
-                                        || t.contains("bouncer")) {
-                                    nonLockscreen = true;
-                                }
-                            }
-                            break;
-                        }
-                    } catch (Throwable ignored) {}
-                }
-                c = c.getSuperclass();
-            }
-        } catch (Throwable ignored) {}
-
-        NON_LOCKSCREEN_BLUR_RENDERS.put(blurRender, nonLockscreen);
-        if (nonLockscreen) {
-            try { XposedHelpers.setIntField(blurRender, "mSpaceSystemVersion", 0); } catch (Throwable ignored) {}
-            try { XposedHelpers.setIntField(blurRender, "mSpaceSystemLevel", 0); } catch (Throwable ignored) {}
-        }
-        return nonLockscreen;
-    }
-
-    private static boolean isInsideWidgetContainer(View v) {
-        try {
-            Object cur = v;
-            for (int depth = 0; depth < 5 && cur instanceof View; depth++) {
-                View cv = (View) cur;
-                String cn = cv.getClass().getName().toLowerCase(Locale.ROOT);
-                if (cn.contains("widget") || cn.contains("infocard") || cn.contains("capsule")
-                        || cn.contains("appwidget")) {
-                    return true;
-                }
-                int id = cv.getId();
-                if (id != View.NO_ID && cv.getResources() != null) {
-                    try {
-                        String entry = cv.getResources().getResourceEntryName(id).toLowerCase(Locale.ROOT);
-                        if (entry.contains("widget") || entry.contains("capsule")) {
-                            return true;
-                        }
-                    } catch (Throwable ignored) {}
-                }
-                cur = cv.getParent();
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
-
-    private static boolean isDateOnlyView(Object viewObj) {
-        if (!(viewObj instanceof View)) return false;
-        View v = (View) viewObj;
-
-        if (isInsideWidgetContainer(v)) return false;
-
-        String clsName = v.getClass().getName().toLowerCase(Locale.ROOT);
-        if (clsName.contains("date") || clsName.contains("week")
-                || clsName.contains("lunar") || clsName.contains("owner")) {
-            return true;
-        }
-        try {
-            int id = v.getId();
-            if (id != View.NO_ID && v.getResources() != null) {
-                String entry = v.getResources().getResourceEntryName(id).toLowerCase(Locale.ROOT);
-                if (entry.contains("date") || entry.contains("week")
-                        || entry.contains("lunar") || entry.contains("owner")) {
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        if (v instanceof TextView) {
-            TextView tv = (TextView) v;
-            CharSequence cs = tv.getText();
-            if (cs != null) {
-                String txt = cs.toString().trim().toLowerCase(Locale.ROOT);
-                if (!txt.isEmpty() && txt.length() <= 36) {
-                    if (DATE_TEXT_PATTERN.matcher(txt).matches()
-                            || txt.contains("\u6708") || txt.contains("\u65e5")) {
-                        return true;
-                    }
-                }
-            }
-            if (tv.getTextSize() < 90f
-                    && !clsName.contains("timefont")
-                    && !clsName.contains("clock")) {
-                return true;
-            }
         }
         return false;
     }
@@ -424,37 +162,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private static void wrapQsNotifBlurMethods(Class<?> cls, final ClassLoader cl) {
-        if (cls == null) return;
-        for (Method m : cls.getDeclaredMethods()) {
-            if (m.isSynthetic() || m.isBridge()) continue;
-            String lower = m.getName().toLowerCase(Locale.ROOT);
-            if (lower.contains("blur") || lower.contains("material") || lower.contains("effect")
-                    || lower.contains("space") || lower.contains("glass") || lower.contains("bg")
-                    || lower.contains("background") || lower.contains("color")
-                    || lower.contains("theme") || lower.contains("style")
-                    || lower.contains("attached") || lower.contains("init")
-                    || lower.contains("update")) {
-                try {
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            enterQsBypass(cl);
-                            param.setObjectExtra(EXTRA_BYPASS, Boolean.TRUE);
-                        }
-
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            if (Boolean.TRUE.equals(param.getObjectExtra(EXTRA_BYPASS))) {
-                                exitQsBypass(cl);
-                            }
-                        }
-                    });
-                } catch (Throwable ignored) {}
-            }
-        }
-    }
-
     private static void installLockscreenFrameworkHooks(final ClassLoader cl, final boolean isSystemUi) {
         if (sFrameworkHooked) return;
         sFrameworkHooked = true;
@@ -502,92 +209,18 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        // Concrete VivoBlurRender: ON for lockscreen, BYPASSED for QS & Notifications
+        // Concrete VivoBlurRender: SpaceSystem & Glass enabled normally
         try {
             Class<?> vivoBlurRender = XposedHelpers.findClassIfExists("android.view.blur.VivoBlurRender", cl);
             if (vivoBlurRender != null) {
-                XC_MethodHook boolWithQsBypass = new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isQsBypassActive() || isNonLockscreenBlurRender(param.thisObject) || isCallerQsOrNotif()) {
-                            param.setResult(false);
-                        } else {
-                            param.setResult(true);
-                        }
-                    }
-                };
-                XC_MethodHook spaceVerWithQsBypass = new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isQsBypassActive() || isNonLockscreenBlurRender(param.thisObject) || isCallerQsOrNotif()) {
-                            param.setResult(0);
-                        } else {
-                            param.setResult(2);
-                        }
-                    }
-                };
-                XC_MethodHook spaceLvlWithQsBypass = new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isQsBypassActive() || isNonLockscreenBlurRender(param.thisObject) || isCallerQsOrNotif()) {
-                            param.setResult(0);
-                        } else {
-                            param.setResult(1);
-                        }
-                    }
-                };
-
-                try { XposedBridge.hookAllMethods(vivoBlurRender, "isSupportGlassEffect", boolWithQsBypass); } catch (Throwable ignored) {}
-                try { XposedBridge.hookAllMethods(vivoBlurRender, "isSpaceSystemEnabled", boolWithQsBypass); } catch (Throwable ignored) {}
-                try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemVersion", spaceVerWithQsBypass); } catch (Throwable ignored) {}
-                try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemLevel", spaceLvlWithQsBypass); } catch (Throwable ignored) {}
-
-                XC_MethodHook qsWindowFrameBypass = new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isNonLockscreenBlurRender(param.thisObject)) {
-                            enterQsBypass(cl);
-                            param.setObjectExtra(EXTRA_BYPASS, Boolean.TRUE);
-                        }
-                    }
-
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (Boolean.TRUE.equals(param.getObjectExtra(EXTRA_BYPASS))) {
-                            exitQsBypass(cl);
-                        }
-                    }
-                };
-                for (String mName : new String[]{"onPreDraw", "draw", "updateBlur", "updateBlurGeometry", "doFrame"}) {
-                    try { XposedBridge.hookAllMethods(vivoBlurRender, mName, qsWindowFrameBypass); } catch (Throwable ignored) {}
-                }
-            }
-
-            Class<?> frameCb = XposedHelpers.findClassIfExists("android.view.blur.VivoBlurRender$VivoBlurFrameCallback", cl);
-            if (frameCb != null) {
-                XposedBridge.hookAllMethods(frameCb, "doFrame", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        try {
-                            Object outer = XposedHelpers.getObjectField(param.thisObject, "this$0");
-                            if (isNonLockscreenBlurRender(outer)) {
-                                enterQsBypass(cl);
-                                param.setObjectExtra(EXTRA_BYPASS, Boolean.TRUE);
-                            }
-                        } catch (Throwable ignored) {}
-                    }
-
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (Boolean.TRUE.equals(param.getObjectExtra(EXTRA_BYPASS))) {
-                            exitQsBypass(cl);
-                        }
-                    }
-                });
+                try { XposedBridge.hookAllMethods(vivoBlurRender, "isSupportGlassEffect", XC_MethodReplacement.returnConstant(Boolean.TRUE)); } catch (Throwable ignored) {}
+                try { XposedBridge.hookAllMethods(vivoBlurRender, "isSpaceSystemEnabled", XC_MethodReplacement.returnConstant(Boolean.TRUE)); } catch (Throwable ignored) {}
+                try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemVersion", XC_MethodReplacement.returnConstant(2)); } catch (Throwable ignored) {}
+                try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemLevel", XC_MethodReplacement.returnConstant(1)); } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
 
-        // FtFeature: answer any glass key for lockscreen (never QS/Notifications/AOD/Split)
+        // FtFeature: answer glass feature keys normally everywhere
         try {
             Class<?> ftFeature = XposedHelpers.findClassIfExists("android.util.FtFeature", cl);
             if (ftFeature != null) {
@@ -597,9 +230,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         if (param.args == null || param.args.length == 0 || param.args[0] == null) return;
                         String key = String.valueOf(param.args[0]).toLowerCase(Locale.ROOT);
                         if (key.contains("glass")) {
-                            if (!isCallerQsOrNotif()) {
-                                param.setResult(true);
-                            }
+                            param.setResult(true);
                         }
                     }
                 });
@@ -613,7 +244,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 XposedBridge.hookAllMethods(rtShader, "setFloatUniform", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isQsBypassActive()) return;
                         if (param.args == null || param.args.length < 2 || !(param.args[0] instanceof String)) return;
                         String uName = (String) param.args[0];
                         if ("uLightIndensity".equals(uName) && param.args.length == 2 && param.args[1] instanceof Float) {
@@ -630,7 +260,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        // VivoViewImpl: Lockscreen Clock + Widgets get glass; Heads-Up gets light 24px untinted blur; QS bypassed
+        // VivoViewImpl: allow Liquid Glass / SpaceSystem normally on all views; keep light 24px blur cap on Heads-Up popups
         try {
             Class<?> vivoViewImpl = XposedHelpers.findClassIfExists("android.view.VivoViewImpl", cl);
             if (vivoViewImpl != null) {
@@ -644,18 +274,10 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if (obj instanceof View) v = (View) obj;
                         } catch (Throwable ignored) {}
 
-                        boolean blockedQs = isQsOrNotifView(v);
-                        boolean blockedDate = !blockedQs && isDateOnlyView(v);
                         if (sDebugLogCount < 8) {
                             sDebugLogCount++;
                             XposedBridge.log("LockscreenGlassHook -> setLiquidGlassEffect view="
-                                    + (v != null ? v.getClass().getName() : "null")
-                                    + " blockedQs=" + blockedQs + " blockedDate=" + blockedDate);
-                        }
-
-                        if (blockedQs || blockedDate) {
-                            param.setResult(null);
-                            return;
+                                    + (v != null ? v.getClass().getName() : "null"));
                         }
 
                         if (param.args != null && param.args.length > 0 && param.args[0] instanceof Float) {
@@ -687,11 +309,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if (obj instanceof View) v = (View) obj;
                         } catch (Throwable ignored) {}
 
-                        if (isQsOrNotifView(v) || isDateOnlyView(v)) {
-                            param.setResult(null);
-                            return;
-                        }
-
                         if (param.args != null && param.args.length >= 1 && param.args[0] instanceof Integer) {
                             int state = (Integer) param.args[0];
                             if (state == 0) {
@@ -709,53 +326,31 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     }
                 });
 
-                // Bypass SpaceSystem v2 on QS/Notif views AND cap heavy blur radius on Heads-Up popups
+                // Cap heavy blur radius on Heads-Up popups without blocking SpaceSystem or border/rim lights
                 for (Method m : vivoViewImpl.getDeclaredMethods()) {
                     if (m.isSynthetic() || m.isBridge()) continue;
                     String mName = m.getName();
                     if ("setLiquidGlassEffect".equals(mName) || "setLiquidGlassRimLight".equals(mName)) continue;
                     String lower = mName.toLowerCase(Locale.ROOT);
-                    if (lower.startsWith("set") || lower.startsWith("enable") || lower.startsWith("update")) {
-                        if (lower.contains("material") || lower.contains("blur")
-                                || lower.contains("space") || lower.contains("borderlight")
-                                || lower.contains("rimlight") || lower.contains("light")) {
-                            final boolean blockSpaceLight = lower.contains("space")
-                                    || lower.contains("borderlight") || lower.contains("rimlight");
-                            final boolean isRadiusSetter = lower.contains("blurradius");
-                            try {
-                                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                                    @Override
-                                    protected void beforeHookedMethod(MethodHookParam param) {
-                                        Object v = null;
-                                        try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
-                                        if (isQsOrNotifView(v)) {
-                                            if (blockSpaceLight) {
-                                                param.setResult(null);
-                                                return;
+                    if ((lower.startsWith("set") || lower.startsWith("update")) && lower.contains("blurradius")) {
+                        try {
+                            XposedBridge.hookMethod(m, new XC_MethodHook() {
+                                @Override
+                                protected void beforeHookedMethod(MethodHookParam param) {
+                                    Object v = null;
+                                    try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
+                                    if (isInsideHeadsUpRow(v) && param.args != null) {
+                                        for (int i = 0; i < param.args.length; i++) {
+                                            if (param.args[i] instanceof Integer && (Integer) param.args[i] > MAX_HEADSUP_BLUR_RADIUS) {
+                                                param.args[i] = MAX_HEADSUP_BLUR_RADIUS;
+                                            } else if (param.args[i] instanceof Float && (Float) param.args[i] > (float) MAX_HEADSUP_BLUR_RADIUS) {
+                                                param.args[i] = (float) MAX_HEADSUP_BLUR_RADIUS;
                                             }
-                                            if (isRadiusSetter && isInsideHeadsUpRow(v) && param.args != null) {
-                                                for (int i = 0; i < param.args.length; i++) {
-                                                    if (param.args[i] instanceof Integer && (Integer) param.args[i] > MAX_HEADSUP_BLUR_RADIUS) {
-                                                        param.args[i] = MAX_HEADSUP_BLUR_RADIUS;
-                                                    } else if (param.args[i] instanceof Float && (Float) param.args[i] > (float) MAX_HEADSUP_BLUR_RADIUS) {
-                                                        param.args[i] = (float) MAX_HEADSUP_BLUR_RADIUS;
-                                                    }
-                                                }
-                                            }
-                                            enterQsBypass(cl);
-                                            param.setObjectExtra(EXTRA_BYPASS, Boolean.TRUE);
                                         }
                                     }
-
-                                    @Override
-                                    protected void afterHookedMethod(MethodHookParam param) {
-                                        if (Boolean.TRUE.equals(param.getObjectExtra(EXTRA_BYPASS))) {
-                                            exitQsBypass(cl);
-                                        }
-                                    }
-                                });
-                            } catch (Throwable ignored) {}
-                        }
+                                }
+                            });
+                        } catch (Throwable ignored) {}
                     }
                 }
             }
@@ -830,7 +425,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             if (editThemeInfo != null) hooks += hookBooleanMethod(editThemeInfo, "is3DSupport", true);
         }
 
-        // 2. ACTIVE QS & HEADS-UP / NOTIFICATION BYPASS + TINT REMOVAL + SMOOTH BLUR CAP
+        // 2. HEADS-UP TINT REMOVAL + SMOOTH BLUR CAP
         if (isSystemUi) {
             // 2a. Heads-Up tint removal on NotificationBackgroundView
             Class<?> notifBgView = XposedHelpers.findClassIfExists(
@@ -872,10 +467,9 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 try { XposedBridge.hookAllMethods(rCls, "setTintColor", clearRowTint); hooks++; } catch (Throwable ignored) {}
             }
 
-            // 2c. VivoNotificationBlurController: bypass SpaceSystem v2 + cap heavy laggy blur radius to 24px
+            // 2c. VivoNotificationBlurController: cap heavy laggy blur radius to 24px
             Class<?> notifBlurCtrl = XposedHelpers.findClassIfExists("com.vivo.blur.VivoNotificationBlurController", cl);
             if (notifBlurCtrl != null) {
-                wrapQsNotifBlurMethods(notifBlurCtrl, cl);
                 XC_MethodHook capReturnRadius = new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
@@ -904,38 +498,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 try { XposedBridge.hookAllMethods(notifBlurCtrl, "getNotificationBlurRadius", capReturnRadius); hooks++; } catch (Throwable ignored) {}
                 try { XposedBridge.hookAllMethods(notifBlurCtrl, "setNotifBlurRadius", capArgRadius); hooks++; } catch (Throwable ignored) {}
                 hooks++;
-            }
-
-            String[] qsAndNotifClasses = {
-                    "com.vivo.systemuiplugin.systemui.vivoqscenter.QSCenterWindowView",
-                    "com.vivo.systemuiplugin.systemui.vivoqscenter.VivoSuperQSPanel",
-                    "com.vivo.systemuiplugin.systemui.vivoqscenter.view.VivoDetailCoverView",
-                    "com.vivo.systemuiplugin.systemui.vivoqscenter.view.VivoFocusDetailItemView",
-                    "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsSeekBar",
-                    "com.vivo.systemuiplugin.systemui.qs.utils.VivoEffectHelper",
-                    "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectConstraintLayout",
-                    "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectFrameLayout",
-                    "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectImageView",
-                    "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectSimpleView",
-                    "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectTextView",
-                    "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectListView",
-                    "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectRelativeLayout",
-                    "com.vivo.systemuiplugin.systemui.qs.ui.VivoEffectLinearLayout",
-                    "com.vivo.systemuiplugin.common_control.blur.CommonControlBlurHelper",
-                    "com.vivo.systemuiplugin.android.systemui.qs.paneltile.VivoPanelTileViewImpl",
-                    "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow",
-                    "com.android.systemui.statusbar.notification.row.ActivatableNotificationView",
-                    "com.android.systemui.statusbar.notification.row.NotificationBackgroundView",
-                    "com.android.systemui.statusbar.notification.stack.NotificationStackScrollLayout",
-                    "com.android.systemui.qs.QSPanel",
-                    "com.android.systemui.qs.QuickQSPanel"
-            };
-            for (String qn : qsAndNotifClasses) {
-                Class<?> qCls = XposedHelpers.findClassIfExists(qn, cl);
-                if (qCls != null) {
-                    wrapQsNotifBlurMethods(qCls, cl);
-                    hooks++;
-                }
             }
         }
 
@@ -1006,14 +568,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 XposedBridge.hookAllMethods(kgBlurDelegator, "setLiquidGlassEffect", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.args != null && param.args.length > 0) {
-                            if (isDateOnlyView(param.args[0]) || isQsOrNotifView(param.args[0])) {
-                                param.setResult(null);
-                                return;
-                            }
-                            if (param.args[0] instanceof View) {
-                                cancelPending(PENDING_GLASS_CLEARS, (View) param.args[0]);
-                            }
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof View) {
+                            cancelPending(PENDING_GLASS_CLEARS, (View) param.args[0]);
                         }
                         patchFrameworkLiquidGlass(cl);
                     }
@@ -1025,8 +581,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         if (Boolean.TRUE.equals(IN_DEFERRED_CLEAR.get())) return;
                         if (isSystemUi && param.args != null && param.args.length > 0 && param.args[0] instanceof View) {
                             View v = (View) param.args[0];
-                            if (!isDateOnlyView(v) && !isQsOrNotifView(v)
-                                    && v.isAttachedToWindow() && v.getVisibility() == View.VISIBLE) {
+                            if (v.isAttachedToWindow() && v.getVisibility() == View.VISIBLE) {
                                 scheduleDeferred(PENDING_GLASS_CLEARS, v, param);
                                 param.setResult(null);
                             }
@@ -1037,11 +592,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 XposedBridge.hookAllMethods(kgBlurDelegator, "setLiquidGlassRimLightIfNeeded", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.args != null && param.args.length > 0
-                                && (isDateOnlyView(param.args[0]) || isQsOrNotifView(param.args[0]))) {
-                            param.setResult(null);
-                            return;
-                        }
                         patchFrameworkLiquidGlass(cl);
                     }
                 });
