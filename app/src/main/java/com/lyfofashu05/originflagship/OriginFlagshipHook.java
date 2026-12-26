@@ -185,7 +185,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             if (r > 0) radius = r;
         } catch (Throwable ignored) {}
 
-        // 1. Keep active fill CRISP SOLID WHITE
+        // 1. Keep active fill CRISP SOLID WHITE with flat edge
         try {
             Object progObj = XposedHelpers.getObjectField(seekBar, "mProgressView");
             if (progObj instanceof View) {
@@ -193,7 +193,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                 try { XposedHelpers.callMethod(progView, "clearBlurBg"); } catch (Throwable ignored) {}
                 GradientDrawable fill = new GradientDrawable();
                 fill.setColor(0xEBFFFFFF);
-                fill.setCornerRadius(radius);
+                fill.setCornerRadius(0f);
                 progView.setBackground(fill);
                 progView.setAlpha(1.0f);
                 progView.setVisibility(View.VISIBLE);

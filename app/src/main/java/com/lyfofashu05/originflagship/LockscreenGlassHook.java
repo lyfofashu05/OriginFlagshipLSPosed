@@ -2,16 +2,21 @@ package com.lyfofashu05.originflagship;
 
 import android.content.Context;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -37,6 +42,146 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             Collections.synchronizedMap(new WeakHashMap<View, Runnable>());
 
     private static final ThreadLocal<Boolean> IN_DEFERRED_CLEAR = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> IN_DATE_GLASS = new ThreadLocal<>();
+
+    private static final Pattern DATE_TEXT_PATTERN = Pattern.compile(
+            ".*\\b(mon|tue|wed|thu|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+                    + "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|"
+                    + "january|february|march|april|june|july|august|september|october|november|december)\\b.*"
+    );
+
+    private static boolean isKeyguardTimeView(View v) {
+        Object cur = v;
+        for (int depth = 0; depth < 6 && cur instanceof View; depth++) {
+            String cn = cur.getClass().getName().toLowerCase(Locale.ROOT);
+            if (cn.contains("keyguard.time") || cn.contains("timecomponent")
+                    || cn.contains("s9time") || cn.contains("keyguardclock")
+                    || cn.contains("timefont")) {
+                return true;
+            }
+            cur = ((View) cur).getParent();
+        }
+        return false;
+    }
+
+    private static boolean isLockscreenDateView(View v) {
+        if (v == null) return false;
+        String clsName = v.getClass().getName().toLowerCase(Locale.ROOT);
+        if (clsName.contains("date") || clsName.contains("week") || clsName.contains("lunar")) {
+            return true;
+        }
+        try {
+            int id = v.getId();
+            if (id != View.NO_ID && v.getResources() != null) {
+                String entry = v.getResources().getResourceEntryName(id).toLowerCase(Locale.ROOT);
+                if (entry.contains("date") || entry.contains("week") || entry.contains("lunar")) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (v instanceof TextView) {
+            CharSequence cs = ((TextView) v).getText();
+            if (cs != null) {
+                String txt = cs.toString().trim().toLowerCase(Locale.ROOT);
+                if (!txt.isEmpty() && txt.length() <= 36
+                        && (DATE_TEXT_PATTERN.matcher(txt).matches()
+                        || txt.contains("\u6708") || txt.contains("\u65e5"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static View findKeyguardTimeContainer(View sourceView) {
+        View container = sourceView;
+        for (int i = 0; i < 3; i++) {
+            if (!(container.getParent() instanceof View)) break;
+            View parent = (View) container.getParent();
+            String pcn = parent.getClass().getName().toLowerCase(Locale.ROOT);
+            if (pcn.contains("keyguard.time") || pcn.contains("timecomponent")
+                    || pcn.contains("s9time") || pcn.contains("keyguardclock")
+                    || pcn.contains("time")) {
+                container = parent;
+            } else {
+                break;
+            }
+        }
+        return container;
+    }
+
+    private static void collectDateViews(View root, View skip, List<View> out, int depth) {
+        if (root == null || depth > 5) return;
+        if (root != skip && isLockscreenDateView(root)) {
+            out.add(root);
+            return;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                collectDateViews(vg.getChildAt(i), skip, out, depth + 1);
+            }
+        }
+    }
+
+    private static void propagateDelegatorGlassToDateViews(
+            final Object delegator,
+            final Method method,
+            final View sourceView,
+            final Object[] origArgs
+    ) {
+        if (delegator == null || method == null || sourceView == null || origArgs == null || origArgs.length == 0) return;
+        if (Boolean.TRUE.equals(IN_DATE_GLASS.get())) return;
+        if (!isKeyguardTimeView(sourceView)) return;
+
+        View container = findKeyguardTimeContainer(sourceView);
+        List<View> dateViews = new ArrayList<>();
+        collectDateViews(container, sourceView, dateViews, 0);
+        if (dateViews.isEmpty()) return;
+
+        IN_DATE_GLASS.set(Boolean.TRUE);
+        try {
+            for (View dv : dateViews) {
+                Object[] copy = origArgs.clone();
+                copy[0] = dv;
+                try {
+                    XposedBridge.invokeOriginalMethod(method, delegator, copy);
+                } catch (Throwable ignored) {}
+            }
+        } finally {
+            IN_DATE_GLASS.set(Boolean.FALSE);
+        }
+    }
+
+    private static void propagateVivoViewGlassToDateViews(
+            final View sourceView,
+            final Method method,
+            final Object[] origArgs
+    ) {
+        if (sourceView == null || method == null || origArgs == null) return;
+        if (Boolean.TRUE.equals(IN_DATE_GLASS.get())) return;
+        if (!isKeyguardTimeView(sourceView)) return;
+
+        View container = findKeyguardTimeContainer(sourceView);
+        List<View> dateViews = new ArrayList<>();
+        collectDateViews(container, sourceView, dateViews, 0);
+        if (dateViews.isEmpty()) return;
+
+        Object[] argsCopy = origArgs.clone();
+        IN_DATE_GLASS.set(Boolean.TRUE);
+        try {
+            for (View dv : dateViews) {
+                try {
+                    Object vivoView = XposedHelpers.getObjectField(dv, "mVivoView");
+                    if (vivoView != null && method.getDeclaringClass().isInstance(vivoView)) {
+                        XposedBridge.invokeOriginalMethod(method, vivoView, argsCopy);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } finally {
+            IN_DATE_GLASS.set(Boolean.FALSE);
+        }
+    }
 
     private static volatile String sCachedLiquidGlassShader = null;
     private static volatile boolean sFrameworkHooked = false;
@@ -297,6 +442,20 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             patchFrameworkLiquidGlass(cl);
                         }
                     }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(IN_DATE_GLASS.get()) || Boolean.TRUE.equals(IN_DEFERRED_CLEAR.get())) return;
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Float && (Float) param.args[0] <= 0f) {
+                            return;
+                        }
+                        try {
+                            Object obj = XposedHelpers.getObjectField(param.thisObject, "mView");
+                            if (obj instanceof View) {
+                                propagateVivoViewGlassToDateViews((View) obj, (Method) param.method, param.args);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
                 });
 
                 XposedBridge.hookAllMethods(vivoViewImpl, "setLiquidGlassRimLight", new XC_MethodHook() {
@@ -323,6 +482,20 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                 if (param.args.length >= 2) param.args[1] = 1.65f;
                             }
                         }
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (Boolean.TRUE.equals(IN_DATE_GLASS.get()) || Boolean.TRUE.equals(IN_DEFERRED_CLEAR.get())) return;
+                        if (param.args != null && param.args.length >= 1 && param.args[0] instanceof Integer && (Integer) param.args[0] == 0) {
+                            return;
+                        }
+                        try {
+                            Object obj = XposedHelpers.getObjectField(param.thisObject, "mView");
+                            if (obj instanceof View) {
+                                propagateVivoViewGlassToDateViews((View) obj, (Method) param.method, param.args);
+                            }
+                        } catch (Throwable ignored) {}
                     }
                 });
 
@@ -573,6 +746,13 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         }
                         patchFrameworkLiquidGlass(cl);
                     }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof View) {
+                            propagateDelegatorGlassToDateViews(param.thisObject, (Method) param.method, (View) param.args[0], param.args);
+                        }
+                    }
                 });
 
                 XposedBridge.hookAllMethods(kgBlurDelegator, "clearLiquidGlassEffect", new XC_MethodHook() {
@@ -593,6 +773,13 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         patchFrameworkLiquidGlass(cl);
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof View) {
+                            propagateDelegatorGlassToDateViews(param.thisObject, (Method) param.method, (View) param.args[0], param.args);
+                        }
                     }
                 });
 
