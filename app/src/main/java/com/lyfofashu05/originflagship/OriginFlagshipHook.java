@@ -271,6 +271,11 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
     private static void applyNativeBlur(View target, ClassLoader cl, float radiusPx, float alpha) {
         if (target == null || cl == null) return;
+        if (AgslLiquidGlassRenderer.shouldReplaceVivoBlur()) {
+            // Use Android's native BackgroundBlurDrawable + Liquid Glass specular rim instead of Vivo blur
+            AgslLiquidGlassRenderer.applySystemBackgroundBlur(target, radiusPx);
+            return;
+        }
         if (RendererTuner.getMaxRadiusPx() <= 0 || !RendererTuner.isTargetEnabled(RendererTuner.TARGET_IVIVOBLUR)) return;
         try {
             Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
@@ -563,10 +568,9 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             RendererTuner.recordGate("SystemUI", "SystemPropertiesFacade.perf", "opt/tier");
         }
 
-        // Always install centralized native blur funnel on SystemUI/Plugin so sliders &
-        // Tune SystemUI toggle take effect live without restarting SystemUI.
-        if (source.contains("systemui") || source.contains("SystemUIPlugin")) {
-            RendererTuner.installNativeBlurFunnel(cl, source, RendererTuner.SCOPE_SYSTEMUI);
+        // Install Android 16-17 Liquid Glass system blur interceptor (replaces Vivo native blur funnel)
+        if (source.contains("systemui") || source.contains("SystemUIPlugin") || source.contains("launcher")) {
+            AgslLiquidGlassRenderer.installSystemBlurInterceptor(cl, source);
         }
 
         Class<?> qsCenterWin = XposedHelpers.findClassIfExists(

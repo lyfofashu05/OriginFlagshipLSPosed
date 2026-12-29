@@ -14,10 +14,13 @@ import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.LayerDrawable;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
@@ -25,19 +28,35 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.ViewTreeObserver;
+import android.view.Window;
+import android.view.WindowManager;
 
+import java.lang.reflect.Method;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.WeakHashMap;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 
+/**
+ * Unified Android 16-17 Native Liquid Glass Renderer.
+ *
+ * Uses official Android graphics & windowing APIs instead of Vivo's unoptimized blur stack:
+ *  - RenderEffect.createBlurEffect (Skia/Ganesh GPU blur)
+ *  - RenderEffect.createRuntimeShaderEffect + createChainEffect (AGSL SDF refraction lens)
+ *  - ViewRootImpl.createBackgroundBlurDrawable & Window.setBackgroundBlurRadius (live cross-window blur)
+ *  - Downsampled, FPS-throttled backdrop capture for canvas-based glass surfaces
+ */
 public final class AgslLiquidGlassRenderer {
 
-    private static final String TAG = "AgslLiquidGlassRenderer";
-    private static final float CAPTURE_SCALE = 0.5f;
-    private static final long CAPTURE_INTERVAL_MS = 64L;
+    private static final String TAG = "LiquidGlassEngine";
+    private static final float WALLPAPER_SCALE = 0.5f;
+    private static final int TAG_RIM_ATTACHED = 0x7F0A1609;
+    private static final int TAG_SYS_BLUR_DRAWABLE = 0x7F0A1610;
 
-    private static final String KYANT0_LENS_AGSL =
+    // 1:1 Liquid Glass AGSL refraction + chromatic dispersion + vibrance + frosted tint + specular rim
+    private static final String LIQUID_LENS_AGSL =
             "uniform shader content;\n" +
             "uniform float2 size;\n" +
             "uniform float cornerRadius;\n" +
@@ -45,6 +64,9 @@ public final class AgslLiquidGlassRenderer {
             "uniform float refractionAmount;\n" +
             "uniform float depthEffect;\n" +
             "uniform float chromaticAberration;\n" +
+            "uniform float vibrance;\n" +
+            "uniform float tintOpacity;\n" +
+            "uniform float rimIntensity;\n" +
             "uniform float darkMode;\n" +
             "uniform float alphaScale;\n" +
             "\n" +
@@ -56,7 +78,7 @@ public final class AgslLiquidGlassRenderer {
             "}\n" +
             "\n" +
             "float2 gradSdRoundedRectangle(float2 coord, float2 halfSize, float radius) {\n" +
-            "    float2 inner = halfSize - float2(radius);\n" +
+            "    float2 inner = max(halfSize - float2(radius), float2(0.001));\n" +
             "    float2 q = abs(coord) - inner;\n" +
             "    float2 s = float2(coord.x >= 0.0 ? 1.0 : -1.0, coord.y >= 0.0 ? 1.0 : -1.0);\n" +
             "    if (q.x >= 0.0 && q.y >= 0.0) {\n" +
@@ -70,7 +92,7 @@ public final class AgslLiquidGlassRenderer {
             "}\n" +
             "\n" +
             "half4 sampleClamped(float2 uv) {\n" +
-            "    return content.eval(clamp(uv, float2(0.5), size - float2(0.5)));\n" +
+            "    return content.eval(clamp(uv, float2(0.5), max(size - float2(0.5), float2(1.0))));\n" +
             "}\n" +
             "\n" +
             "half4 main(float2 coord) {\n" +
@@ -79,7 +101,7 @@ public final class AgslLiquidGlassRenderer {
             "    float2 centered = coord - halfSize;\n" +
             "    float d = sdRoundedRectangle(centered, halfSize, r);\n" +
             "\n" +
-            "    float edgeAlpha = smoothstep(0.5, -0.5, d);\n" +
+            "    float edgeAlpha = smoothstep(0.6, -0.6, d);\n" +
             "    if (edgeAlpha <= 0.001) return half4(0.0);\n" +
             "\n" +
             "    float rh = max(refractionHeight, 1.0);\n" +
@@ -92,33 +114,34 @@ public final class AgslLiquidGlassRenderer {
             "    float2 baseUv = coord + refractDir * dispMag;\n" +
             "\n" +
             "    float ca = chromaticAberration * circleMap(edgeRatio);\n" +
-            "    half4 cR = sampleClamped(baseUv + refractDir * (ca *  1.00));\n" +
+            "    half4 cR = sampleClamped(baseUv + refractDir * ca);\n" +
             "    half4 cG = sampleClamped(baseUv);\n" +
-            "    half4 cB = sampleClamped(baseUv + refractDir * (ca * -1.00));\n" +
+            "    half4 cB = sampleClamped(baseUv - refractDir * ca);\n" +
             "\n" +
             "    half3 rgb = half3(cR.r, cG.g, cB.b);\n" +
             "    half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    rgb = clamp(mix(half3(luma), rgb, half(1.30)), half3(0.0), half3(1.0));\n" +
+            "    rgb = clamp(mix(half3(luma), rgb, half(vibrance)), half3(0.0), half3(1.0));\n" +
             "\n" +
-            "    half3 tintRgb = mix(half3(1.0, 1.0, 1.0), half3(0.05, 0.07, 0.11), half(darkMode));\n" +
-            "    rgb = mix(rgb, tintRgb, half(mix(0.09, 0.14, darkMode)));\n" +
+            "    half3 tintRgb = mix(half3(1.0, 1.0, 1.0), half3(0.06, 0.09, 0.14), half(darkMode));\n" +
+            "    rgb = mix(rgb, tintRgb, half(clamp(tintOpacity, 0.0, 0.85)));\n" +
             "\n" +
-            "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
-            "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
-            "    float tlArc = pow(smoothstep(0.42, 0.98, dot(nSmooth, tlDir)), 2.3);\n" +
-            "    float brArc = pow(smoothstep(0.46, 0.98, dot(nSmooth, brDir)), 2.5);\n" +
-            "    float arcWeight = tlArc * 0.95 + brArc * 0.75;\n" +
-            "\n" +
-            "    float inward = max(-d, 0.0);\n" +
-            "    float rimGain = clamp((exp(-pow(inward / 4.6, 1.75)) + exp(-pow(inward / 11.5, 1.6)) * 0.30) * arcWeight * 0.46, 0.0, 0.56);\n" +
-            "    half3 rimColor = clamp(rgb * half(1.30) + half3(0.14, 0.17, 0.20), half3(0.0), half3(1.0));\n" +
-            "    rgb = mix(rgb, rimColor, half(rimGain));\n" +
+            "    if (rimIntensity > 0.01) {\n" +
+            "        float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
+            "        float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
+            "        float tlArc = pow(smoothstep(0.38, 0.98, dot(nSmooth, tlDir)), 2.2);\n" +
+            "        float brArc = pow(smoothstep(0.44, 0.98, dot(nSmooth, brDir)), 2.4);\n" +
+            "        float arcWeight = tlArc * 0.95 + brArc * 0.75;\n" +
+            "        float inward = max(-d, 0.0);\n" +
+            "        float rimGain = clamp((exp(-pow(inward / 4.2, 1.75)) + exp(-pow(inward / 11.0, 1.6)) * 0.30) * arcWeight * 0.48 * rimIntensity, 0.0, 0.65);\n" +
+            "        half3 rimColor = clamp(rgb * half(1.28) + half3(0.16, 0.19, 0.24), half3(0.0), half3(1.0));\n" +
+            "        rgb = mix(rgb, rimColor, half(rimGain));\n" +
+            "    }\n" +
             "\n" +
             "    float outAlpha = edgeAlpha * clamp(alphaScale, 0.0, 1.0);\n" +
             "    return half4(clamp(rgb, half3(0.0), half3(1.0)) * half(outAlpha), half(outAlpha));\n" +
             "}\n";
 
-    private static final String KYANT0_RIM_AGSL =
+    private static final String LIQUID_RIM_AGSL =
             "uniform float4 uRect;\n" +
             "uniform float uRadius;\n" +
             "uniform float uDarkBg;\n" +
@@ -154,15 +177,15 @@ public final class AgslLiquidGlassRenderer {
             "    float2 n2 = smoothGlassNormal(rel, halfSize, r);\n" +
             "    float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
             "    float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
-            "    float tlArc = pow(smoothstep(0.42, 0.98, dot(n2, tlDir)), 2.3);\n" +
-            "    float brArc = pow(smoothstep(0.46, 0.98, dot(n2, brDir)), 2.5);\n" +
+            "    float tlArc = pow(smoothstep(0.38, 0.98, dot(n2, tlDir)), 2.2);\n" +
+            "    float brArc = pow(smoothstep(0.44, 0.98, dot(n2, brDir)), 2.4);\n" +
             "    float arcWeight = tlArc * 0.95 + brArc * 0.75;\n" +
             "\n" +
             "    float inward = max(-d, 0.0);\n" +
-            "    float rimCore = exp(-pow(inward / 4.6, 1.75));\n" +
-            "    float rimFeather = exp(-pow(inward / 11.5, 1.6)) * 0.32;\n" +
-            "    float alpha = clamp((rimCore + rimFeather) * arcWeight * 0.44, 0.0, 0.54) * aa * clamp(uAlphaScale, 0.0, 1.0);\n" +
-            "    half3 rimColor = half3(0.90, 0.96, 1.0);\n" +
+            "    float rimCore = exp(-pow(inward / 4.2, 1.75));\n" +
+            "    float rimFeather = exp(-pow(inward / 11.0, 1.6)) * 0.34;\n" +
+            "    float alpha = clamp((rimCore + rimFeather) * arcWeight * 0.46, 0.0, 0.58) * aa * clamp(uAlphaScale, 0.0, 1.0);\n" +
+            "    half3 rimColor = mix(half3(0.95, 0.98, 1.0), half3(0.86, 0.93, 1.0), half(uDarkBg));\n" +
             "    return half4(rimColor * half(alpha), half(alpha));\n" +
             "}\n";
 
@@ -174,13 +197,14 @@ public final class AgslLiquidGlassRenderer {
         int lastW = 0;
         int lastH = 0;
         long lastCaptureMs = 0L;
+        float lastScale = 0f;
         boolean hookedPreDraw = false;
         boolean includeWorkspace = false;
     }
 
     private static volatile RuntimeShader sLensShader = null;
     private static volatile RuntimeShader sRimShader = null;
-    private static volatile boolean sFailed = false;
+    private static volatile boolean sShaderFailed = false;
     private static final Paint sPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint sWpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private static final WeakHashMap<View, BackdropHolder> sHolders = new WeakHashMap<>();
@@ -195,6 +219,134 @@ public final class AgslLiquidGlassRenderer {
     private static volatile long sLastWpCheckMs = 0L;
 
     private AgslLiquidGlassRenderer() {}
+
+    // ---- Live Liquid Glass Engine Config Getters ----
+
+    public static String getEngineMode() {
+        String mode = FlagshipPrefs.getString(FlagshipPrefs.LG_ENGINE_MODE, FlagshipPrefs.DEF_LG_ENGINE_MODE);
+        if (FlagshipPrefs.LG_MODE_SYSTEM_BLUR.equals(mode) || FlagshipPrefs.LG_MODE_STOCK.equals(mode)) {
+            return mode;
+        }
+        return FlagshipPrefs.LG_MODE_LIQUID;
+    }
+
+    public static boolean isEngineActive() {
+        return FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)
+                && !FlagshipPrefs.LG_MODE_STOCK.equals(getEngineMode());
+    }
+
+    public static boolean shouldReplaceVivoBlur() {
+        return isEngineActive()
+                && FlagshipPrefs.isEnabled(FlagshipPrefs.LG_REPLACE_VIVO_BLUR, FlagshipPrefs.DEF_LG_REPLACE_VIVO_BLUR);
+    }
+
+    public static boolean useSystemBgBlur() {
+        return isEngineActive()
+                && FlagshipPrefs.isEnabled(FlagshipPrefs.LG_USE_SYSTEM_BG_BLUR, FlagshipPrefs.DEF_LG_USE_SYSTEM_BG_BLUR);
+    }
+
+    public static boolean useRefraction() {
+        return isEngineActive()
+                && FlagshipPrefs.LG_MODE_LIQUID.equals(getEngineMode())
+                && FlagshipPrefs.isEnabled(FlagshipPrefs.LG_USE_REFRACTION, FlagshipPrefs.DEF_LG_USE_REFRACTION);
+    }
+
+    public static boolean useRim() {
+        return isEngineActive()
+                && FlagshipPrefs.isEnabled(FlagshipPrefs.LG_USE_RIM, FlagshipPrefs.DEF_LG_USE_RIM);
+    }
+
+    public static float getBlurRadiusPx() {
+        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.LG_BLUR_RADIUS_PX, FlagshipPrefs.DEF_LG_BLUR_RADIUS_PX), 0f, 60f);
+    }
+
+    public static float getRenderScale() {
+        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.LG_RENDER_SCALE, FlagshipPrefs.DEF_LG_RENDER_SCALE), 0.15f, 0.55f);
+    }
+
+    public static int getFpsLimit() {
+        return Math.max(0, Math.min(120, FlagshipPrefs.getInt(FlagshipPrefs.LG_FPS_LIMIT, FlagshipPrefs.DEF_LG_FPS_LIMIT)));
+    }
+
+    public static long getCaptureIntervalMs() {
+        int fps = getFpsLimit();
+        if (fps <= 0) return 16L;
+        return Math.max(8L, Math.min(100L, Math.round(1000.0 / fps)));
+    }
+
+    public static float getGlassOpacity() {
+        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.LG_GLASS_OPACITY, FlagshipPrefs.DEF_LG_GLASS_OPACITY), 0f, 0.65f);
+    }
+
+    public static float getRefractionStrength() {
+        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.LG_REFRACTION_STRENGTH, FlagshipPrefs.DEF_LG_REFRACTION_STRENGTH), 0f, 2.5f);
+    }
+
+    public static float getChromaticAberration() {
+        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.LG_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_LG_CHROMATIC_ABERRATION), 0f, 10f);
+    }
+
+    public static float getVibrance() {
+        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.LG_VIBRANCE, FlagshipPrefs.DEF_LG_VIBRANCE), 1.0f, 1.7f);
+    }
+
+    public static Map<String, Object> buildLiquidPresetMap(String preset) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put(FlagshipPrefs.RENDERER_PRESET, preset);
+        m.put(FlagshipPrefs.LG_REPLACE_VIVO_BLUR, true);
+        m.put(FlagshipPrefs.LG_USE_SYSTEM_BG_BLUR, true);
+        m.put(FlagshipPrefs.LG_USE_RIM, true);
+
+        if (FlagshipPrefs.PRESET_ULTRA_SMOOTH.equals(preset)) {
+            m.put(FlagshipPrefs.LG_ENGINE_MODE, FlagshipPrefs.LG_MODE_SYSTEM_BLUR);
+            m.put(FlagshipPrefs.LG_USE_REFRACTION, false);
+            m.put(FlagshipPrefs.LG_BLUR_RADIUS_PX, 12f);
+            m.put(FlagshipPrefs.LG_RENDER_SCALE, 0.18f);
+            m.put(FlagshipPrefs.LG_FPS_LIMIT, 30);
+            m.put(FlagshipPrefs.LG_GLASS_OPACITY, 0.16f);
+            m.put(FlagshipPrefs.LG_REFRACTION_STRENGTH, 0.0f);
+            m.put(FlagshipPrefs.LG_CHROMATIC_ABERRATION, 0.0f);
+            m.put(FlagshipPrefs.LG_VIBRANCE, 1.18f);
+            m.put(FlagshipPrefs.RENDERER_RIM_INTENSITY, 0.85f);
+        } else if (FlagshipPrefs.PRESET_SMOOTH_GLASS.equals(preset)) {
+            m.put(FlagshipPrefs.LG_ENGINE_MODE, FlagshipPrefs.LG_MODE_LIQUID);
+            m.put(FlagshipPrefs.LG_USE_REFRACTION, true);
+            m.put(FlagshipPrefs.LG_BLUR_RADIUS_PX, 28f);
+            m.put(FlagshipPrefs.LG_RENDER_SCALE, 0.35f);
+            m.put(FlagshipPrefs.LG_FPS_LIMIT, 60);
+            m.put(FlagshipPrefs.LG_GLASS_OPACITY, 0.13f);
+            m.put(FlagshipPrefs.LG_REFRACTION_STRENGTH, 1.25f);
+            m.put(FlagshipPrefs.LG_CHROMATIC_ABERRATION, 3.0f);
+            m.put(FlagshipPrefs.LG_VIBRANCE, 1.38f);
+            m.put(FlagshipPrefs.RENDERER_RIM_INTENSITY, 1.20f);
+        } else if (FlagshipPrefs.PRESET_FLAGSHIP.equals(preset)) {
+            m.put(FlagshipPrefs.LG_ENGINE_MODE, FlagshipPrefs.LG_MODE_LIQUID);
+            m.put(FlagshipPrefs.LG_USE_REFRACTION, true);
+            m.put(FlagshipPrefs.LG_BLUR_RADIUS_PX, 42f);
+            m.put(FlagshipPrefs.LG_RENDER_SCALE, 0.50f);
+            m.put(FlagshipPrefs.LG_FPS_LIMIT, 0);
+            m.put(FlagshipPrefs.LG_GLASS_OPACITY, 0.11f);
+            m.put(FlagshipPrefs.LG_REFRACTION_STRENGTH, 1.75f);
+            m.put(FlagshipPrefs.LG_CHROMATIC_ABERRATION, 4.5f);
+            m.put(FlagshipPrefs.LG_VIBRANCE, 1.48f);
+            m.put(FlagshipPrefs.RENDERER_RIM_INTENSITY, 1.45f);
+        } else {
+            m.put(FlagshipPrefs.RENDERER_PRESET, FlagshipPrefs.PRESET_BALANCED);
+            m.put(FlagshipPrefs.LG_ENGINE_MODE, FlagshipPrefs.DEF_LG_ENGINE_MODE);
+            m.put(FlagshipPrefs.LG_USE_REFRACTION, FlagshipPrefs.DEF_LG_USE_REFRACTION);
+            m.put(FlagshipPrefs.LG_BLUR_RADIUS_PX, FlagshipPrefs.DEF_LG_BLUR_RADIUS_PX);
+            m.put(FlagshipPrefs.LG_RENDER_SCALE, FlagshipPrefs.DEF_LG_RENDER_SCALE);
+            m.put(FlagshipPrefs.LG_FPS_LIMIT, FlagshipPrefs.DEF_LG_FPS_LIMIT);
+            m.put(FlagshipPrefs.LG_GLASS_OPACITY, FlagshipPrefs.DEF_LG_GLASS_OPACITY);
+            m.put(FlagshipPrefs.LG_REFRACTION_STRENGTH, FlagshipPrefs.DEF_LG_REFRACTION_STRENGTH);
+            m.put(FlagshipPrefs.LG_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_LG_CHROMATIC_ABERRATION);
+            m.put(FlagshipPrefs.LG_VIBRANCE, FlagshipPrefs.DEF_LG_VIBRANCE);
+            m.put(FlagshipPrefs.RENDERER_RIM_INTENSITY, FlagshipPrefs.DEF_RIM_INTENSITY);
+        }
+        return m;
+    }
+
+    // ---- Core Utility Helpers ----
 
     public static boolean isCapturingBackdrop() {
         return Boolean.TRUE.equals(sCapturingBackdrop.get());
@@ -211,31 +363,194 @@ public final class AgslLiquidGlassRenderer {
         return dpVal * d;
     }
 
+    private static float clamp(float v, float min, float max) {
+        if (Float.isNaN(v) || Float.isInfinite(v)) return min;
+        return Math.max(min, Math.min(max, v));
+    }
+
     private static RuntimeShader getLensShader() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || sFailed) return null;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || sShaderFailed) return null;
         if (sLensShader == null) {
             try {
-                sLensShader = new RuntimeShader(KYANT0_LENS_AGSL);
+                sLensShader = new RuntimeShader(LIQUID_LENS_AGSL);
             } catch (Throwable t) {
-                sFailed = true;
-                XposedBridge.log(TAG + ": Lens AGSL err: " + t);
+                sShaderFailed = true;
+                XposedBridge.log(TAG + ": Lens AGSL compile failed: " + t);
             }
         }
         return sLensShader;
     }
 
     private static RuntimeShader getRimShader() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || sFailed) return null;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || sShaderFailed) return null;
         if (sRimShader == null) {
             try {
-                sRimShader = new RuntimeShader(KYANT0_RIM_AGSL);
+                sRimShader = new RuntimeShader(LIQUID_RIM_AGSL);
             } catch (Throwable t) {
-                sFailed = true;
-                XposedBridge.log(TAG + ": Rim AGSL err: " + t);
+                sShaderFailed = true;
+                XposedBridge.log(TAG + ": Rim AGSL compile failed: " + t);
             }
         }
         return sRimShader;
     }
+
+    // ---- Android 12-16+ Native RenderEffect & System Background Blur APIs ----
+
+    /**
+     * Builds a real Android GPU RenderEffect (Gaussian blur + optional AGSL refraction lens).
+     */
+    public static RenderEffect createGlassRenderEffect(float w, float h, float cornerRadius, boolean darkMode, float alphaScale) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !isEngineActive()) return null;
+        float blurPx = getBlurRadiusPx();
+        RenderEffect blur = blurPx > 0.25f
+                ? RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+                : null;
+
+        if (!useRefraction() || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || w <= 4f || h <= 4f) {
+            return blur;
+        }
+        RuntimeShader lens = getLensShader();
+        if (lens == null) return blur;
+
+        float refStrength = getRefractionStrength();
+        float r = Math.max(1f, Math.min(cornerRadius, Math.min(w, h) * 0.5f));
+        lens.setFloatUniform("size", w, h);
+        lens.setFloatUniform("cornerRadius", r);
+        lens.setFloatUniform("refractionHeight", Math.max(12f, Math.min(r * 0.85f, 36f)));
+        lens.setFloatUniform("refractionAmount", 14f * refStrength);
+        lens.setFloatUniform("depthEffect", 1.0f);
+        lens.setFloatUniform("chromaticAberration", getChromaticAberration());
+        lens.setFloatUniform("vibrance", getVibrance());
+        lens.setFloatUniform("tintOpacity", getGlassOpacity());
+        lens.setFloatUniform("rimIntensity", useRim() ? RendererTuner.getRimIntensity() : 0f);
+        lens.setFloatUniform("darkMode", darkMode ? 1.0f : 0.0f);
+        lens.setFloatUniform("alphaScale", clamp(alphaScale, 0f, 1f));
+
+        RenderEffect lensEffect = RenderEffect.createRuntimeShaderEffect(lens, "content");
+        if (blur != null) {
+            return RenderEffect.createChainEffect(lensEffect, blur);
+        }
+        return lensEffect;
+    }
+
+    /**
+     * Applies live Android 16-17 Liquid Glass RenderEffect to a view whose own content is the backdrop.
+     * Safe for cards/containers with pre-blurred or backdrop-layer children.
+     */
+    public static void applyLiveRefractionEffect(View target, float radiusPx) {
+        if (target == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        if (!isEngineActive() || !useRefraction()) {
+            target.setRenderEffect(null);
+            return;
+        }
+        int w = target.getWidth();
+        int h = target.getHeight();
+        if (w <= 16 || h <= 16) return;
+        try {
+            // Only apply refraction lens without double-blurring foreground text on content views.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                RuntimeShader lens = getLensShader();
+                if (lens != null) {
+                    float refStrength = getRefractionStrength();
+                    float r = Math.max(1f, Math.min(radiusPx > 0f ? radiusPx : dp(target, 24f), Math.min(w, h) * 0.5f));
+                    lens.setFloatUniform("size", w, h);
+                    lens.setFloatUniform("cornerRadius", r);
+                    lens.setFloatUniform("refractionHeight", Math.max(10f, Math.min(r * 0.8f, 32f)));
+                    lens.setFloatUniform("refractionAmount", 10f * refStrength);
+                    lens.setFloatUniform("depthEffect", 1.0f);
+                    lens.setFloatUniform("chromaticAberration", getChromaticAberration() * 0.65f);
+                    lens.setFloatUniform("vibrance", getVibrance());
+                    lens.setFloatUniform("tintOpacity", getGlassOpacity() * 0.5f);
+                    lens.setFloatUniform("rimIntensity", useRim() ? RendererTuner.getRimIntensity() : 0f);
+                    lens.setFloatUniform("darkMode", isDarkTheme(target) ? 1.0f : 0.0f);
+                    lens.setFloatUniform("alphaScale", target.getAlpha());
+                    target.setRenderEffect(RenderEffect.createRuntimeShaderEffect(lens, "content"));
+                    return;
+                }
+            }
+            target.setRenderEffect(null);
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Uses Android's native system cross-window blur (ViewRootImpl.createBackgroundBlurDrawable)
+     * with our configured radius & corner radius — zero Vivo blur stack calls.
+     */
+    public static boolean applySystemBackgroundBlur(View target, float cornerRadiusPx) {
+        if (target == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false;
+        if (!useSystemBgBlur()) {
+            removeSystemBackgroundBlur(target);
+            return false;
+        }
+        try {
+            Object existing = target.getTag(TAG_SYS_BLUR_DRAWABLE);
+            Drawable blurDrawable = (existing instanceof Drawable) ? (Drawable) existing : null;
+            if (blurDrawable == null) {
+                Method getViewRoot = View.class.getMethod("getViewRootImpl");
+                Object viewRoot = getViewRoot.invoke(target);
+                if (viewRoot == null) {
+                    if (target.isAttachedToWindow()) return false;
+                    target.post(() -> applySystemBackgroundBlur(target, cornerRadiusPx));
+                    return false;
+                }
+                Method createBbd = viewRoot.getClass().getMethod("createBackgroundBlurDrawable");
+                Object bbdObj = createBbd.invoke(viewRoot);
+                if (!(bbdObj instanceof Drawable)) return false;
+                blurDrawable = (Drawable) bbdObj;
+                target.setTag(TAG_SYS_BLUR_DRAWABLE, blurDrawable);
+
+                Drawable origBg = target.getBackground();
+                if (origBg != null) {
+                    target.setBackground(new LayerDrawable(new Drawable[]{blurDrawable, origBg}));
+                } else {
+                    target.setBackground(blurDrawable);
+                }
+            }
+
+            int blurRadius = Math.max(0, Math.round(getBlurRadiusPx()));
+            Class<?> bbdCls = blurDrawable.getClass();
+            bbdCls.getMethod("setBlurRadius", int.class).invoke(blurDrawable, blurRadius);
+            if (cornerRadiusPx > 0f) {
+                bbdCls.getMethod("setCornerRadius", float.class).invoke(blurDrawable, cornerRadiusPx);
+            }
+            int tintColor = isDarkTheme(target)
+                    ? Color.argb(Math.round(getGlassOpacity() * 255f), 16, 22, 34)
+                    : Color.argb(Math.round(getGlassOpacity() * 255f), 255, 255, 255);
+            bbdCls.getMethod("setColor", int.class).invoke(blurDrawable, tintColor);
+            target.invalidate();
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static void removeSystemBackgroundBlur(View target) {
+        if (target == null) return;
+        Object existing = target.getTag(TAG_SYS_BLUR_DRAWABLE);
+        if (existing instanceof Drawable) {
+            try {
+                existing.getClass().getMethod("setBlurRadius", int.class).invoke(existing, 0);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    /**
+     * Applies Android's official Window.setBackgroundBlurRadius API.
+     */
+    public static void applyWindowBackgroundBlur(Window window) {
+        if (window == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        try {
+            int radius = useSystemBgBlur() ? Math.max(0, Math.round(getBlurRadiusPx())) : 0;
+            window.setBackgroundBlurRadius(radius);
+            WindowManager.LayoutParams lp = window.getAttributes();
+            if (lp != null) {
+                lp.setBlurBehindRadius(Math.round(radius * 0.6f));
+                window.setAttributes(lp);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    // ---- Wallpaper & Downsampled Backdrop Capture ----
 
     private static synchronized Bitmap ensureWallpaperBitmap(View anchor) {
         if (anchor == null || anchor.getContext() == null) return sScaledWp;
@@ -291,8 +606,8 @@ public final class AgslLiquidGlassRenderer {
         }
 
         try {
-            int tw = Math.max(16, Math.round(sw * CAPTURE_SCALE));
-            int th = Math.max(16, Math.round(sh * CAPTURE_SCALE));
+            int tw = Math.max(16, Math.round(sw * WALLPAPER_SCALE));
+            int th = Math.max(16, Math.round(sh * WALLPAPER_SCALE));
             Bitmap scaled = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
             Canvas sc = new Canvas(scaled);
             float scale = Math.max((float) tw / raw.getWidth(), (float) th / raw.getHeight());
@@ -332,10 +647,7 @@ public final class AgslLiquidGlassRenderer {
     private static boolean shouldCaptureWorkspace(View host) {
         if (host == null) return false;
         String cn = host.getClass().getName();
-        if (cn.contains("NinePatchInsideBlurView") || cn.contains("OriginFolderIconBlurView")) {
-            return false;
-        }
-        return true;
+        return !cn.contains("NinePatchInsideBlurView") && !cn.contains("OriginFolderIconBlurView");
     }
 
     private static BackdropHolder ensurePreDrawCapture(final View host) {
@@ -355,11 +667,11 @@ public final class AgslLiquidGlassRenderer {
             host.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
                 @Override
                 public boolean onPreDraw() {
-                    if (isCapturingBackdrop() || !host.isAttachedToWindow() || host.getVisibility() != View.VISIBLE) {
+                    if (!isEngineActive() || isCapturingBackdrop() || !host.isAttachedToWindow() || host.getVisibility() != View.VISIBLE) {
                         return true;
                     }
                     long now = SystemClock.uptimeMillis();
-                    if (now - hRef.lastCaptureMs < RendererTuner.getCaptureIntervalMs() && hRef.shader != null) {
+                    if (now - hRef.lastCaptureMs < getCaptureIntervalMs() && hRef.shader != null) {
                         return true;
                     }
                     int w = host.getWidth();
@@ -367,15 +679,18 @@ public final class AgslLiquidGlassRenderer {
                     if (w <= 8 || h <= 8) return true;
 
                     try {
-                        float effScale = Math.max(0.15f, Math.min(0.6f, RendererTuner.getRenderScale()));
+                        float effScale = getRenderScale();
                         int bw = Math.max(4, Math.round(w * effScale));
                         int bh = Math.max(4, Math.round(h * effScale));
-                        if (hRef.bitmap == null || hRef.bitmap.isRecycled() || hRef.bitmap.getWidth() != bw || hRef.bitmap.getHeight() != bh) {
+                        if (hRef.bitmap == null || hRef.bitmap.isRecycled()
+                                || hRef.bitmap.getWidth() != bw || hRef.bitmap.getHeight() != bh
+                                || Math.abs(hRef.lastScale - effScale) > 0.01f) {
                             hRef.bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
                             hRef.canvas = new Canvas(hRef.bitmap);
                             hRef.shader = new BitmapShader(hRef.bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
                             hRef.shaderMatrix.setScale(1f / effScale, 1f / effScale);
                             hRef.shader.setLocalMatrix(hRef.shaderMatrix);
+                            hRef.lastScale = effScale;
                         }
                         hRef.lastW = w;
                         hRef.lastH = h;
@@ -389,7 +704,9 @@ public final class AgslLiquidGlassRenderer {
                         Bitmap wp = ensureWallpaperBitmap(host);
                         if (wp != null && !wp.isRecycled()) {
                             int saveWp = hRef.canvas.save();
-                            hRef.canvas.translate(-screenLoc[0] * effScale, -screenLoc[1] * effScale);
+                            float sRatio = effScale / WALLPAPER_SCALE;
+                            hRef.canvas.scale(sRatio, sRatio);
+                            hRef.canvas.translate(-screenLoc[0] * WALLPAPER_SCALE, -screenLoc[1] * WALLPAPER_SCALE);
                             hRef.canvas.drawBitmap(wp, 0f, 0f, sWpPaint);
                             hRef.canvas.restoreToCount(saveWp);
                         }
@@ -431,11 +748,78 @@ public final class AgslLiquidGlassRenderer {
         return holder;
     }
 
+    // ---- Primary Liquid Glass Canvas Draw (1:1 AGSL Lens + Blurred Backdrop) ----
+
     public static void drawLiquidGlass(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
-        // Nuked custom renderer - using Vivo stock blur engine
+        if (canvas == null || host == null || r <= l || b <= t || alphaScale <= 0.01f) return;
+        if (!isEngineActive() || isCapturingBackdrop()) return;
+
+        float w = r - l;
+        float h = b - t;
+        float effRadius = (radius > 0f) ? radius : Math.min(h * 0.34f, dp(host, 28f));
+        boolean dark = isDarkTheme(host);
+
+        BackdropHolder holder = ensurePreDrawCapture(host);
+        if (holder == null || holder.shader == null || holder.bitmap == null || holder.bitmap.isRecycled()) {
+            // Fast translucent glass fallback before first backdrop capture
+            int tint = dark
+                    ? Color.argb(Math.round(Math.min(1f, getGlassOpacity() + 0.14f) * 255f * alphaScale), 18, 26, 40)
+                    : Color.argb(Math.round(Math.min(1f, getGlassOpacity() + 0.16f) * 255f * alphaScale), 245, 250, 255);
+            sPaint.setShader(null);
+            sPaint.setColor(tint);
+            canvas.drawRoundRect(l, t, r, b, effRadius, effRadius, sPaint);
+            drawSoftRefractedRim(canvas, host, l, t, r, b, effRadius, alphaScale);
+            return;
+        }
+
+        // Mode 1: Pure System Blur fallback (no refraction shader cost)
+        if (!useRefraction() || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            int save = canvas.save();
+            canvas.translate(l, t);
+            sPaint.setShader(holder.shader);
+            sPaint.setAlpha(Math.round(clamp(alphaScale, 0f, 1f) * 255f));
+            canvas.drawRoundRect(0f, 0f, w, h, effRadius, effRadius, sPaint);
+            sPaint.setShader(null);
+            sPaint.setAlpha(Math.round(clamp(getGlassOpacity() * alphaScale, 0f, 0.85f) * 255f));
+            sPaint.setColor(dark ? 0xFF0E1522 : 0xFFFFFFFF);
+            canvas.drawRoundRect(0f, 0f, w, h, effRadius, effRadius, sPaint);
+            sPaint.setAlpha(255);
+            canvas.restoreToCount(save);
+            drawSoftRefractedRim(canvas, host, l, t, r, b, effRadius, alphaScale);
+            return;
+        }
+
+        // Mode 2: Full 1:1 AGSL Liquid Glass Lens + Chromatic Dispersion + Vibrance + Rim
+        RuntimeShader lens = getLensShader();
+        if (lens == null) {
+            drawSoftRefractedRim(canvas, host, l, t, r, b, effRadius, alphaScale);
+            return;
+        }
+
+        lens.setInputShader("content", holder.shader);
+        lens.setFloatUniform("size", w, h);
+        lens.setFloatUniform("cornerRadius", effRadius);
+        lens.setFloatUniform("refractionHeight", Math.max(12f, Math.min(effRadius * 0.85f, 36f)));
+        lens.setFloatUniform("refractionAmount", 14f * getRefractionStrength());
+        lens.setFloatUniform("depthEffect", 1.0f);
+        lens.setFloatUniform("chromaticAberration", getChromaticAberration());
+        lens.setFloatUniform("vibrance", getVibrance());
+        lens.setFloatUniform("tintOpacity", getGlassOpacity());
+        lens.setFloatUniform("rimIntensity", useRim() ? RendererTuner.getRimIntensity() : 0f);
+        lens.setFloatUniform("darkMode", dark ? 1.0f : 0.0f);
+        lens.setFloatUniform("alphaScale", clamp(alphaScale, 0f, 1f));
+
+        int save = canvas.save();
+        canvas.translate(l, t);
+        sPaint.setShader(lens);
+        sPaint.setAlpha(255);
+        canvas.drawRoundRect(0f, 0f, w, h, effRadius, effRadius, sPaint);
+        sPaint.setShader(null);
+        canvas.restoreToCount(save);
     }
 
     public static void drawSoftRefractedRim(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
+        if (!useRim()) return;
         float rimScale = RendererTuner.getRimIntensity();
         float finalAlpha = Math.max(0f, Math.min(1f, alphaScale * rimScale));
         if (canvas == null || r <= l || b <= t || finalAlpha <= 0.01f || isCapturingBackdrop()) return;
@@ -449,14 +833,9 @@ public final class AgslLiquidGlassRenderer {
         shader.setFloatUniform("uAlphaScale", finalAlpha);
 
         sPaint.setShader(shader);
+        sPaint.setAlpha(255);
         canvas.drawRoundRect(l, t, r, b, effRadius, effRadius, sPaint);
         sPaint.setShader(null);
-    }
-
-    public static void applyLiveRefractionEffect(View target, float radiusPx) {
-        if (target != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            target.setRenderEffect(null);
-        }
     }
 
     public static boolean injectRimIntoPaintBefore(
@@ -466,7 +845,7 @@ public final class AgslLiquidGlassRenderer {
             float l, float t, float r, float b,
             float drawRx,
             float fallbackRadius) {
-        if (p == null || isCapturingBackdrop()) return false;
+        if (p == null || isCapturingBackdrop() || !useRim()) return false;
         if (p.getStyle() == Paint.Style.STROKE) {
             param.setObjectExtra("agsl_paint", p);
             param.setObjectExtra("agsl_alpha", p.getAlpha());
@@ -511,8 +890,8 @@ public final class AgslLiquidGlassRenderer {
 
     public static void attachForegroundRim(final View target, final float radDp) {
         if (target == null) return;
-        if (Boolean.TRUE.equals(target.getTag(0x7F0A1609))) return;
-        target.setTag(0x7F0A1609, Boolean.TRUE);
+        if (Boolean.TRUE.equals(target.getTag(TAG_RIM_ATTACHED))) return;
+        target.setTag(TAG_RIM_ATTACHED, Boolean.TRUE);
 
         target.setElevation(dp(target, 10f));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -541,7 +920,7 @@ public final class AgslLiquidGlassRenderer {
                     origBg.setBounds(getBounds());
                     origBg.draw(canvas);
                 }
-                if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                if (!isEngineActive()) return;
                 if (target.getVisibility() != View.VISIBLE || target.getAlpha() <= 0.05f) return;
                 Rect b = getBounds();
                 int w = b.width() > 0 ? b.width() : target.getWidth();
@@ -559,8 +938,7 @@ public final class AgslLiquidGlassRenderer {
         target.setForeground(new Drawable() {
             @Override
             public void draw(Canvas canvas) {
-                if (isCapturingBackdrop()) return;
-                if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                if (isCapturingBackdrop() || !useRim()) return;
                 if (target.getVisibility() != View.VISIBLE || target.getAlpha() <= 0.05f) return;
                 Rect b = getBounds();
                 int w = b.width() > 0 ? b.width() : target.getWidth();
@@ -574,5 +952,84 @@ public final class AgslLiquidGlassRenderer {
             @Override public void setColorFilter(ColorFilter colorFilter) {}
             @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
         });
+    }
+
+    /**
+     * Convenience helper to install our clean Android 16-17 Liquid Glass interceptor on
+     * SystemUI / Plugin / Launcher — redirects Vivo's stock blur calls to system APIs.
+     */
+    public static void installSystemBlurInterceptor(ClassLoader cl, String label) {
+        if (cl == null) return;
+        int hooked = 0;
+
+        // 1. Intercept Vivo's VBlurUtils.setBlurEffect -> route to Android system BackgroundBlurDrawable
+        try {
+            Class<?> vBlur = Class.forName("com.originui.core.utils.VBlurUtils", false, cl);
+            for (Method m : vBlur.getDeclaredMethods()) {
+                if (!"setBlurEffect".equals(m.getName())) continue;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!shouldReplaceVivoBlur()) return;
+                        if (param.args == null || param.args.length == 0) return;
+                        if (!(param.args[0] instanceof View)) return;
+                        View v = (View) param.args[0];
+                        // Clear Vivo's unoptimized blur style (0) and apply Android system BackgroundBlurDrawable
+                        if (param.args.length >= 2 && param.args[1] instanceof Integer) {
+                            int style = (Integer) param.args[1];
+                            if (style != 0) {
+                                param.args[1] = 0;
+                                applySystemBackgroundBlur(v, dp(v, 22f));
+                            }
+                        }
+                    }
+                });
+                hooked++;
+            }
+        } catch (Throwable ignored) {}
+
+        // 2. Cleanly cap Android's native BackgroundBlurDrawable.setBlurRadius to our slider
+        try {
+            Class<?> bbd = Class.forName("com.android.internal.graphics.drawable.BackgroundBlurDrawable", false, cl);
+            Method mSetR = bbd.getDeclaredMethod("setBlurRadius", int.class);
+            XposedBridge.hookMethod(mSetR, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!isEngineActive() || param.args == null || param.args.length < 1) return;
+                    if (!(param.args[0] instanceof Integer)) return;
+                    int raw = (Integer) param.args[0];
+                    if (raw <= 0) return;
+                    int target = Math.max(0, Math.round(getBlurRadiusPx()));
+                    if (raw != target) {
+                        param.args[0] = target;
+                    }
+                }
+            });
+            hooked++;
+        } catch (Throwable ignored) {}
+
+        // 3. Cleanly tune Window.setBackgroundBlurRadius using Android's official API
+        try {
+            Method mWin = Window.class.getDeclaredMethod("setBackgroundBlurRadius", int.class);
+            XposedBridge.hookMethod(mWin, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (!isEngineActive() || param.args == null || param.args.length < 1) return;
+                    if (!(param.args[0] instanceof Integer)) return;
+                    int raw = (Integer) param.args[0];
+                    if (raw <= 0) return;
+                    int target = useSystemBgBlur() ? Math.max(0, Math.round(getBlurRadiusPx())) : 0;
+                    if (raw != target) {
+                        param.args[0] = target;
+                    }
+                }
+            });
+            hooked++;
+        } catch (Throwable ignored) {}
+
+        // Keep RenderNode class reference warm for future GPU offscreen passes
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && RenderNode.class != null) {
+            XposedBridge.log(TAG + ": Android 16-17 Liquid Glass Engine active for " + label + " (hooks=" + hooked + ")");
+        }
     }
 }

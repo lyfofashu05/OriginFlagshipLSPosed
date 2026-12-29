@@ -131,6 +131,39 @@ public final class FlagshipPrefs {
     public static final boolean DEF_OPT_ALGORITHM = true;
     public static final boolean DEF_DELTA_SKIP = true;
 
+    // Android 16-17 Native Liquid Glass Engine (AGSL + RenderEffect + System Background Blur)
+    public static final String LG_ENGINE_MODE = "lg_engine_mode";
+    public static final String LG_MODE_LIQUID = "liquid";         // AGSL Refraction + RenderEffect Blur + Rim
+    public static final String LG_MODE_SYSTEM_BLUR = "system_blur"; // Pure Android RenderEffect/System Blur + Rim
+    public static final String LG_MODE_STOCK = "stock";           // Pass-through (disable custom renderer)
+
+    public static final String LG_REPLACE_VIVO_BLUR = "lg_replace_vivo_blur";
+    public static final String LG_USE_SYSTEM_BG_BLUR = "lg_use_system_bg_blur";
+    public static final String LG_USE_REFRACTION = "lg_use_refraction";
+    public static final String LG_USE_RIM = "lg_use_rim";
+
+    public static final String LG_BLUR_RADIUS_PX = "lg_blur_radius_px";             // float 0..60
+    public static final String LG_RENDER_SCALE = "lg_render_scale";                 // float 0.15..0.55
+    public static final String LG_FPS_LIMIT = "lg_fps_limit";                       // int 0..120 (0=unlimited)
+    public static final String LG_GLASS_OPACITY = "lg_glass_opacity";               // float 0.0..0.65
+    public static final String LG_REFRACTION_STRENGTH = "lg_refraction_strength";   // float 0.0..2.5
+    public static final String LG_CHROMATIC_ABERRATION = "lg_chromatic_aberration"; // float 0.0..10.0
+    public static final String LG_VIBRANCE = "lg_vibrance";                         // float 1.0..1.7
+
+    public static final String DEF_LG_ENGINE_MODE = LG_MODE_LIQUID;
+    public static final boolean DEF_LG_REPLACE_VIVO_BLUR = true;
+    public static final boolean DEF_LG_USE_SYSTEM_BG_BLUR = true;
+    public static final boolean DEF_LG_USE_REFRACTION = true;
+    public static final boolean DEF_LG_USE_RIM = true;
+
+    public static final float DEF_LG_BLUR_RADIUS_PX = 22f;
+    public static final float DEF_LG_RENDER_SCALE = 0.30f;
+    public static final int DEF_LG_FPS_LIMIT = 60;
+    public static final float DEF_LG_GLASS_OPACITY = 0.14f;
+    public static final float DEF_LG_REFRACTION_STRENGTH = 1.0f;
+    public static final float DEF_LG_CHROMATIC_ABERRATION = 2.5f;
+    public static final float DEF_LG_VIBRANCE = 1.32f;
+
     private static final Map<String, String> RAW_CACHE = new ConcurrentHashMap<>();
     private static volatile long sLastSyncMs = 0L;
     private static volatile boolean sSyncing = false;

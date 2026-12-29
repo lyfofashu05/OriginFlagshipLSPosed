@@ -359,142 +359,82 @@ private fun RendererTunerSection(
     val cardShape = RoundedCornerShape(30.dp)
     val accent = Color(0xFF2B7FFF)
 
+    var engineMode by remember {
+        mutableStateOf(
+            prefs.getString(FlagshipPrefs.LG_ENGINE_MODE, FlagshipPrefs.DEF_LG_ENGINE_MODE)
+                ?: FlagshipPrefs.DEF_LG_ENGINE_MODE
+        )
+    }
     var preset by remember {
-        mutableStateOf(prefs.getString(FlagshipPrefs.RENDERER_PRESET, FlagshipPrefs.PRESET_BALANCED) ?: FlagshipPrefs.PRESET_BALANCED)
+        mutableStateOf(
+            prefs.getString(FlagshipPrefs.RENDERER_PRESET, FlagshipPrefs.PRESET_BALANCED)
+                ?: FlagshipPrefs.PRESET_BALANCED
+        )
     }
-    var radiusScale by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.RENDERER_BLUR_RADIUS_SCALE, FlagshipPrefs.DEF_BLUR_RADIUS_SCALE))
-    }
-    var maxRadiusPx by remember {
-        mutableIntStateOf(prefs.getInt(FlagshipPrefs.RENDERER_MAX_RADIUS_PX, FlagshipPrefs.DEF_MAX_RADIUS_PX))
+    var blurRadiusPx by remember {
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LG_BLUR_RADIUS_PX, FlagshipPrefs.DEF_LG_BLUR_RADIUS_PX))
     }
     var renderScale by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.RENDERER_RENDER_SCALE, FlagshipPrefs.DEF_RENDER_SCALE))
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LG_RENDER_SCALE, FlagshipPrefs.DEF_LG_RENDER_SCALE))
     }
     var fpsLimit by remember {
-        mutableIntStateOf(prefs.getInt(FlagshipPrefs.RENDERER_FPS_LIMIT, FlagshipPrefs.DEF_FPS_LIMIT))
+        mutableIntStateOf(prefs.getInt(FlagshipPrefs.LG_FPS_LIMIT, FlagshipPrefs.DEF_LG_FPS_LIMIT))
     }
-    var qualityLevel by remember {
-        mutableIntStateOf(prefs.getInt(FlagshipPrefs.RENDERER_QUALITY_LEVEL, FlagshipPrefs.DEF_QUALITY_LEVEL))
+    var glassOpacity by remember {
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LG_GLASS_OPACITY, FlagshipPrefs.DEF_LG_GLASS_OPACITY))
     }
-    var materialAlphaCap by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.RENDERER_MATERIAL_ALPHA_CAP, FlagshipPrefs.DEF_MATERIAL_ALPHA_CAP))
+    var refractionStrength by remember {
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LG_REFRACTION_STRENGTH, FlagshipPrefs.DEF_LG_REFRACTION_STRENGTH))
     }
-    var darkenCap by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.RENDERER_DARKEN_CAP, FlagshipPrefs.DEF_DARKEN_CAP))
-    }
-
-    // Advanced sliders
-    var showAdvanced by remember { mutableStateOf(false) }
-    var glassIntensity by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.RENDERER_GLASS_INTENSITY, FlagshipPrefs.DEF_GLASS_INTENSITY))
+    var chromaticAberration by remember {
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LG_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_LG_CHROMATIC_ABERRATION))
     }
     var rimIntensity by remember {
         mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.RENDERER_RIM_INTENSITY, FlagshipPrefs.DEF_RIM_INTENSITY))
     }
-    var launcherCapPx by remember {
-        mutableIntStateOf(prefs.getInt(FlagshipPrefs.RENDERER_LAUNCHER_CAP_PX, FlagshipPrefs.DEF_LAUNCHER_CAP_PX))
-    }
-    var systemUiCapPx by remember {
-        mutableIntStateOf(prefs.getInt(FlagshipPrefs.RENDERER_SYSTEMUI_CAP_PX, FlagshipPrefs.DEF_SYSTEMUI_CAP_PX))
-    }
-    var headsUpRadiusPx by remember {
-        mutableIntStateOf(prefs.getInt(FlagshipPrefs.RENDERER_HEADSUP_RADIUS_PX, FlagshipPrefs.DEF_HEADSUP_RADIUS_PX))
-    }
-    var shortcutSigma by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.RENDERER_SHORTCUT_BLUR_SIGMA, FlagshipPrefs.DEF_SHORTCUT_BLUR_SIGMA))
-    }
-    var deltaEpsilon by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.RENDERER_DELTA_EPSILON, FlagshipPrefs.DEF_DELTA_EPSILON))
-    }
-    var blurLevelMode by remember {
-        mutableIntStateOf(prefs.getInt(FlagshipPrefs.RENDERER_BLUR_LEVEL_MODE, FlagshipPrefs.DEF_BLUR_LEVEL_MODE))
-    }
-    var lrFrameRateLevel by remember {
-        mutableIntStateOf(prefs.getInt(FlagshipPrefs.RENDERER_LR_FRAME_RATE_LEVEL, FlagshipPrefs.DEF_LR_FRAME_RATE_LEVEL))
+    var vibrance by remember {
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LG_VIBRANCE, FlagshipPrefs.DEF_LG_VIBRANCE))
     }
 
-    val gateItems = remember {
-        listOf(
-            GateToggleItem(FlagshipPrefs.RENDERER_STATIC_BLUR, "Static Recents & Drawer Blur", "Big smoothness boost (disables dynamic transition blur)", FlagshipPrefs.DEF_STATIC_BLUR),
-            GateToggleItem(FlagshipPrefs.RENDERER_OPT_KAWASE, "Optimized Kawase (BlurGeometry)", "mOptimizedKawaseBlurEnabled in VivoBlurRender", FlagshipPrefs.DEF_OPT_KAWASE),
-            GateToggleItem(FlagshipPrefs.RENDERER_DUAL_KAWASE, "Dual-Pass Kawase (HWUI)", "debug.hwui.vivo_blur_dualKawase (OFF = faster 1-pass)", FlagshipPrefs.DEF_DUAL_KAWASE),
-            GateToggleItem(FlagshipPrefs.RENDERER_HWUI_BLUR_OPT, "HWUI Blur Opt", "debug.hwui.vivo_blur_opt in libhwui.so", FlagshipPrefs.DEF_HWUI_BLUR_OPT),
-            GateToggleItem(FlagshipPrefs.RENDERER_DRAW_ON_UNDERLAY, "Draw Blur on HW Underlay", "debug.hwui.vivo_blur_draw_on_underlay", FlagshipPrefs.DEF_DRAW_ON_UNDERLAY),
-            GateToggleItem(FlagshipPrefs.RENDERER_SF_BLUR_CACHE, "SF Blur Cache", "persist.debug.sfblurcache_supported in surfaceflinger", FlagshipPrefs.DEF_SF_BLUR_CACHE),
-            GateToggleItem(FlagshipPrefs.RENDERER_WIN_BLUR_EXT, "SF Window Blur Extension", "debug.renderengine.window_blur_extension", FlagshipPrefs.DEF_WIN_BLUR_EXT),
-            GateToggleItem(FlagshipPrefs.RENDERER_GPU_FREQ_BOOST, "Blur GPU Freq Boost", "Allow setSuppressedBlurGpuFreq(false) & GPU boost", FlagshipPrefs.DEF_GPU_FREQ_BOOST),
-            GateToggleItem(FlagshipPrefs.RENDERER_FORCE_RECORDING, "Force LayerRecorder", "IVivoBlurRender.setForceRecording (keep OFF to save GPU)", FlagshipPrefs.DEF_FORCE_RECORDING),
-            GateToggleItem(FlagshipPrefs.RENDERER_BLUR_NOISE, "Blur Noise / Dither Pass", "persist.sys.add_blurnoise_supported", FlagshipPrefs.DEF_BLUR_NOISE),
-            GateToggleItem(FlagshipPrefs.RENDERER_GPU_BLUR, "GPU Blur Acceleration", "persist.blur.GPU.enable", FlagshipPrefs.DEF_GPU_BLUR),
-            GateToggleItem(FlagshipPrefs.RENDERER_EXPENSIVE_GUARD, "SF Expensive Blur Guard", "Tells SurfaceFlinger blurs are heavy", FlagshipPrefs.DEF_EXPENSIVE_GUARD),
-            GateToggleItem(FlagshipPrefs.RENDERER_FALLBACK_COLOR, "Window Fallback Color", "Draw flat tint if window blur skips", FlagshipPrefs.DEF_FALLBACK_COLOR),
-            GateToggleItem(FlagshipPrefs.RENDERER_SHADER_BOOST, "Shader Uniform Boost Hook", "Hook RuntimeShader.setFloatUniform (Lockscreen)", FlagshipPrefs.DEF_SHADER_BOOST),
-            GateToggleItem(FlagshipPrefs.RENDERER_TUNE_SYSTEMUI, "Tune SystemUI / QS Funnel", "Apply native blur caps in Control Center & Shade", FlagshipPrefs.DEF_TUNE_SYSTEMUI),
-            GateToggleItem(FlagshipPrefs.RENDERER_OPT_ALGORITHM, "Optimized Blur Algorithm", "Vivo optimized blur & skip below-view invalidate", FlagshipPrefs.DEF_OPT_ALGORITHM),
-            GateToggleItem(FlagshipPrefs.RENDERER_DELTA_SKIP, "Skip Micro-Delta Updates", "Suppress tiny repeated blur radius IPC calls", FlagshipPrefs.DEF_DELTA_SKIP)
-        )
+    var replaceVivoBlur by remember {
+        mutableStateOf(prefs.getBoolean(FlagshipPrefs.LG_REPLACE_VIVO_BLUR, FlagshipPrefs.DEF_LG_REPLACE_VIVO_BLUR))
+    }
+    var useSystemBgBlur by remember {
+        mutableStateOf(prefs.getBoolean(FlagshipPrefs.LG_USE_SYSTEM_BG_BLUR, FlagshipPrefs.DEF_LG_USE_SYSTEM_BG_BLUR))
+    }
+    var useRefraction by remember {
+        mutableStateOf(prefs.getBoolean(FlagshipPrefs.LG_USE_REFRACTION, FlagshipPrefs.DEF_LG_USE_REFRACTION))
+    }
+    var useRim by remember {
+        mutableStateOf(prefs.getBoolean(FlagshipPrefs.LG_USE_RIM, FlagshipPrefs.DEF_LG_USE_RIM))
     }
 
-    val gateStates = remember {
-        mutableStateMapOf<String, Boolean>().apply {
-            gateItems.forEach { put(it.key, prefs.getBoolean(it.key, it.defaultValue)) }
-        }
-    }
-
-    val targetItems = remember {
-        listOf(
-            TargetToggleItem(FlagshipPrefs.RENDERER_TARGET_VIEW, "View"),
-            TargetToggleItem(FlagshipPrefs.RENDERER_TARGET_RENDERNODE, "RenderNode"),
-            TargetToggleItem(FlagshipPrefs.RENDERER_TARGET_SURFACECONTROL, "SurfaceControl"),
-            TargetToggleItem(FlagshipPrefs.RENDERER_TARGET_WINDOW, "Window"),
-            TargetToggleItem(FlagshipPrefs.RENDERER_TARGET_RENDEREFFECT, "RenderEffect"),
-            TargetToggleItem(FlagshipPrefs.RENDERER_TARGET_IVIVOBLUR, "IVivoBlur")
-        )
-    }
-
-    val targetStates = remember {
-        mutableStateMapOf<String, Boolean>().apply {
-            targetItems.forEach { put(it.key, prefs.getBoolean(it.key, true)) }
-        }
-    }
-
-    val presets = remember {
-        listOf(
-            PresetOption(FlagshipPrefs.PRESET_ULTRA_SMOOTH, "Ultra Smooth", Color(0xFF10B981)),
-            PresetOption(FlagshipPrefs.PRESET_BALANCED, "Balanced", Color(0xFF2B7FFF)),
-            PresetOption(FlagshipPrefs.PRESET_SMOOTH_GLASS, "Smooth Glass", Color(0xFF00B4D8)),
-            PresetOption(FlagshipPrefs.PRESET_FLAGSHIP, "Flagship", Color(0xFF5E60CE))
-        )
+    fun presetLabel(id: String): String = when (id) {
+        FlagshipPrefs.PRESET_ULTRA_SMOOTH -> "Ultra Smooth"
+        FlagshipPrefs.PRESET_SMOOTH_GLASS -> "Liquid Pro"
+        FlagshipPrefs.PRESET_FLAGSHIP -> "Max Glass"
+        FlagshipPrefs.PRESET_CUSTOM -> "Custom"
+        else -> "Balanced"
     }
 
     fun applyPreset(id: String) {
-        val map = RendererTuner.buildPresetMap(id)
+        val map = AgslLiquidGlassRenderer.buildLiquidPresetMap(id)
         FlagshipPrefs.commitAndMirror(context, map)
         preset = id
-        radiusScale = (map[FlagshipPrefs.RENDERER_BLUR_RADIUS_SCALE] as? Float) ?: radiusScale
-        maxRadiusPx = (map[FlagshipPrefs.RENDERER_MAX_RADIUS_PX] as? Int) ?: maxRadiusPx
-        renderScale = (map[FlagshipPrefs.RENDERER_RENDER_SCALE] as? Float) ?: renderScale
-        fpsLimit = (map[FlagshipPrefs.RENDERER_FPS_LIMIT] as? Int) ?: fpsLimit
-        qualityLevel = (map[FlagshipPrefs.RENDERER_QUALITY_LEVEL] as? Int) ?: qualityLevel
-        materialAlphaCap = (map[FlagshipPrefs.RENDERER_MATERIAL_ALPHA_CAP] as? Float) ?: materialAlphaCap
-        darkenCap = (map[FlagshipPrefs.RENDERER_DARKEN_CAP] as? Float) ?: darkenCap
-        glassIntensity = (map[FlagshipPrefs.RENDERER_GLASS_INTENSITY] as? Float) ?: glassIntensity
+        engineMode = (map[FlagshipPrefs.LG_ENGINE_MODE] as? String) ?: engineMode
+        blurRadiusPx = (map[FlagshipPrefs.LG_BLUR_RADIUS_PX] as? Float) ?: blurRadiusPx
+        renderScale = (map[FlagshipPrefs.LG_RENDER_SCALE] as? Float) ?: renderScale
+        fpsLimit = (map[FlagshipPrefs.LG_FPS_LIMIT] as? Int) ?: fpsLimit
+        glassOpacity = (map[FlagshipPrefs.LG_GLASS_OPACITY] as? Float) ?: glassOpacity
+        refractionStrength = (map[FlagshipPrefs.LG_REFRACTION_STRENGTH] as? Float) ?: refractionStrength
+        chromaticAberration = (map[FlagshipPrefs.LG_CHROMATIC_ABERRATION] as? Float) ?: chromaticAberration
+        vibrance = (map[FlagshipPrefs.LG_VIBRANCE] as? Float) ?: vibrance
         rimIntensity = (map[FlagshipPrefs.RENDERER_RIM_INTENSITY] as? Float) ?: rimIntensity
-        launcherCapPx = (map[FlagshipPrefs.RENDERER_LAUNCHER_CAP_PX] as? Int) ?: launcherCapPx
-        systemUiCapPx = (map[FlagshipPrefs.RENDERER_SYSTEMUI_CAP_PX] as? Int) ?: systemUiCapPx
-        headsUpRadiusPx = (map[FlagshipPrefs.RENDERER_HEADSUP_RADIUS_PX] as? Int) ?: headsUpRadiusPx
-        shortcutSigma = (map[FlagshipPrefs.RENDERER_SHORTCUT_BLUR_SIGMA] as? Float) ?: shortcutSigma
-        deltaEpsilon = (map[FlagshipPrefs.RENDERER_DELTA_EPSILON] as? Float) ?: deltaEpsilon
-        blurLevelMode = (map[FlagshipPrefs.RENDERER_BLUR_LEVEL_MODE] as? Int) ?: blurLevelMode
-        lrFrameRateLevel = (map[FlagshipPrefs.RENDERER_LR_FRAME_RATE_LEVEL] as? Int) ?: lrFrameRateLevel
-        gateItems.forEach { gate ->
-            (map[gate.key] as? Boolean)?.let { gateStates[gate.key] = it }
-        }
-        targetItems.forEach { target ->
-            (map[target.key] as? Boolean)?.let { targetStates[target.key] = it }
-        }
-        Toast.makeText(context, "Preset applied: ${presetLabel(id)}", Toast.LENGTH_SHORT).show()
+        replaceVivoBlur = (map[FlagshipPrefs.LG_REPLACE_VIVO_BLUR] as? Boolean) ?: replaceVivoBlur
+        useSystemBgBlur = (map[FlagshipPrefs.LG_USE_SYSTEM_BG_BLUR] as? Boolean) ?: useSystemBgBlur
+        useRefraction = (map[FlagshipPrefs.LG_USE_REFRACTION] as? Boolean) ?: useRefraction
+        useRim = (map[FlagshipPrefs.LG_USE_RIM] as? Boolean) ?: useRim
+        Toast.makeText(context, "Liquid Glass: ${presetLabel(id)}", Toast.LENGTH_SHORT).show()
     }
 
     fun markCustomAndSync(key: String, value: Any) {
@@ -517,7 +457,6 @@ private fun RendererTunerSection(
             .padding(20.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -532,7 +471,7 @@ private fun RendererTunerSection(
                             .size(40.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(
-                                Brush.linearGradient(listOf(Color(0xFF00B4D8), Color(0xFF2B7FFF)))
+                                Brush.linearGradient(listOf(Color(0xFF00B4D8), Color(0xFF7C3AED)))
                             ),
                         contentAlignment = Alignment.Center
                     ) {
@@ -545,217 +484,46 @@ private fun RendererTunerSection(
                     }
                     Column {
                         Text(
-                            text = "Renderer Tuner",
-                            fontSize = 18.sp,
+                            text = "Liquid Glass Engine",
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                             color = titleColor
                         )
                         Text(
-                            text = "Tune Vivo Native Blur Gates Live",
+                            text = "Android AGSL + RenderEffect · ${presetLabel(preset)}",
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
                             color = subColor
                         )
                     }
                 }
-
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(accent.copy(alpha = 0.16f))
-                        .border(1.dp, accent.copy(alpha = 0.45f), CircleShape)
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .background(accent.copy(alpha = if (isDark) 0.28f else 0.14f))
+                        .border(1.dp, accent.copy(alpha = 0.5f), CircleShape)
+                        .clickable { onApplyReload() }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        text = presetLabel(preset),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
+                        text = "Apply",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
                         color = accent
                     )
                 }
             }
 
-            // Preset Chips
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                presets.forEach { option ->
-                    val selected = preset == option.id
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(
-                                if (selected) option.accent.copy(alpha = if (isDark) 0.34f else 0.18f)
-                                else if (isDark) Color(0x20FFFFFF) else Color(0x66FFFFFF)
-                            )
-                            .border(
-                                1.dp,
-                                if (selected) option.accent else if (isDark) Color(0x33FFFFFF) else Color(0xAAFFFFFF),
-                                CircleShape
-                            )
-                            .clickable { applyPreset(option.id) }
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Text(
-                            text = option.label,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) option.accent else titleColor
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = if (isDark) Color(0x1FFFFFFF) else Color(0x1A0F172A))
-
-            if (gateStates[FlagshipPrefs.RENDERER_TUNE_SYSTEMUI] == false) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0x33F59E0B))
-                        .border(1.dp, Color(0x88F59E0B), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "SystemUI tuning is OFF — sliders won't affect Control Center/Shade.",
-                        fontSize = 11.sp,
-                        color = if (isDark) Color(0xFFFDE68A) else Color(0xFF92400E),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0xFFF59E0B))
-                            .clickable {
-                                gateStates[FlagshipPrefs.RENDERER_TUNE_SYSTEMUI] = true
-                                markCustomAndSync(FlagshipPrefs.RENDERER_TUNE_SYSTEMUI, true)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = "Enable",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.Black
-                        )
-                    }
-                }
-            }
-
-            // Primary Sliders
-            TunerSliderRow(
-                label = "Blur Radius Scale",
-                valueText = "${(radiusScale * 100f).roundToInt()}%",
-                value = radiusScale,
-                range = 0f..1f,
-                accent = accent,
-                isDark = isDark,
-                onValueChange = { radiusScale = it },
-                onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_BLUR_RADIUS_SCALE, radiusScale) }
-            )
-
-            TunerSliderRow(
-                label = "Max Blur Radius Cap",
-                valueText = if (maxRadiusPx == 0) "OFF (0 px)" else "$maxRadiusPx px",
-                value = maxRadiusPx.toFloat(),
-                range = 0f..120f,
-                steps = 23,
-                accent = accent,
-                isDark = isDark,
-                onValueChange = { maxRadiusPx = it.roundToInt() },
-                onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_MAX_RADIUS_PX, maxRadiusPx) }
-            )
-
-            TunerSliderRow(
-                label = "Render Scale (Resolution)",
-                valueText = "${(renderScale * 100f).roundToInt()}%",
-                value = renderScale,
-                range = 0.05f..1f,
-                accent = Color(0xFF00B4D8),
-                isDark = isDark,
-                onValueChange = { renderScale = it },
-                onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_RENDER_SCALE, renderScale) }
-            )
-
-            TunerSliderRow(
-                label = "Update Rate Limit",
-                valueText = if (fpsLimit == 0) "Unlimited" else "$fpsLimit Hz",
-                value = fpsLimit.toFloat(),
-                range = 0f..120f,
-                steps = 7,
-                accent = Color(0xFF10B981),
-                isDark = isDark,
-                onValueChange = {
-                    val snapped = when {
-                        it < 8f -> 0
-                        it < 22f -> 15
-                        it < 27f -> 24
-                        it < 38f -> 30
-                        it < 53f -> 45
-                        it < 75f -> 60
-                        it < 105f -> 90
-                        else -> 120
-                    }
-                    fpsLimit = snapped
-                },
-                onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_FPS_LIMIT, fpsLimit) }
-            )
-
-            TunerSliderRow(
-                label = "Quality / Pass Level",
-                valueText = qualityLabel(qualityLevel),
-                value = qualityLevel.toFloat(),
-                range = 0f..4f,
-                steps = 3,
-                accent = Color(0xFF5E60CE),
-                isDark = isDark,
-                onValueChange = { qualityLevel = it.roundToInt().coerceIn(0, 4) },
-                onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_QUALITY_LEVEL, qualityLevel) }
-            )
-
-            TunerSliderRow(
-                label = "Material Alpha Cap",
-                valueText = "${(materialAlphaCap * 100f).roundToInt()}%",
-                value = materialAlphaCap,
-                range = 0f..1f,
-                accent = accent,
-                isDark = isDark,
-                onValueChange = { materialAlphaCap = it },
-                onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_MATERIAL_ALPHA_CAP, materialAlphaCap) }
-            )
-
-            TunerSliderRow(
-                label = "Darken / Gray Overlay",
-                valueText = "${(darkenCap * 100f).roundToInt()}%",
-                value = darkenCap,
-                range = 0f..1f,
-                accent = Color(0xFF64748B),
-                isDark = isDark,
-                onValueChange = { darkenCap = it },
-                onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_DARKEN_CAP, darkenCap) }
-            )
-
-            // Verified Vivo mBlurLevel / chooseBlurIteration Mode Chips
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "VIVO BLUR LEVEL (mBlurLevel)",
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp,
+                    text = "Renderer Backend",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = subColor
                 )
-                val levelModes = listOf(
-                    -1 to "Stock",
-                    8 to "0.10x Mosaic",
-                    0 to "0.125x Kawase",
-                    12 to "0.50x Gaussian"
+                val modes = listOf(
+                    Triple(FlagshipPrefs.LG_MODE_LIQUID, "Liquid Glass (AGSL)", Color(0xFF7C3AED)),
+                    Triple(FlagshipPrefs.LG_MODE_SYSTEM_BLUR, "System Blur", Color(0xFF10B981)),
+                    Triple(FlagshipPrefs.LG_MODE_STOCK, "Stock (Off)", Color(0xFF64748B))
                 )
                 Row(
                     modifier = Modifier
@@ -763,309 +531,247 @@ private fun RendererTunerSection(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    levelModes.forEach { (modeVal, label) ->
-                        val selected = blurLevelMode == modeVal
+                    modes.forEach { (id, label, chipColor) ->
+                        val selected = engineMode == id
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(
-                                    if (selected) accent.copy(alpha = if (isDark) 0.34f else 0.18f)
+                                    if (selected) chipColor.copy(alpha = if (isDark) 0.34f else 0.18f)
                                     else if (isDark) Color(0x20FFFFFF) else Color(0x66FFFFFF)
                                 )
                                 .border(
                                     1.dp,
-                                    if (selected) accent else if (isDark) Color(0x33FFFFFF) else Color(0xAAFFFFFF),
+                                    if (selected) chipColor else if (isDark) Color(0x33FFFFFF) else Color(0xAAFFFFFF),
                                     CircleShape
                                 )
                                 .clickable {
-                                    blurLevelMode = modeVal
-                                    markCustomAndSync(FlagshipPrefs.RENDERER_BLUR_LEVEL_MODE, modeVal)
+                                    engineMode = id
+                                    markCustomAndSync(FlagshipPrefs.LG_ENGINE_MODE, id)
                                 }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             Text(
                                 text = label,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) accent else titleColor
+                                color = if (selected) chipColor else titleColor
                             )
                         }
                     }
                 }
             }
 
-            TunerSliderRow(
-                label = "LayerRecorder FPS Level",
-                valueText = when (lrFrameRateLevel) {
-                    -1 -> "Stock"
-                    0 -> "0 · Uncapped"
-                    1 -> "1 · High"
-                    2 -> "2 · Throttled"
-                    else -> "3 · Lowest"
-                },
-                value = lrFrameRateLevel.toFloat(),
-                range = -1f..3f,
-                steps = 3,
-                accent = Color(0xFF10B981),
-                isDark = isDark,
-                onValueChange = { lrFrameRateLevel = it.roundToInt().coerceIn(-1, 3) },
-                onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_LR_FRAME_RATE_LEVEL, lrFrameRateLevel) }
+            val presets = listOf(
+                Triple(FlagshipPrefs.PRESET_ULTRA_SMOOTH, "Ultra Smooth", Color(0xFF10B981)),
+                Triple(FlagshipPrefs.PRESET_BALANCED, "Balanced", Color(0xFF2B7FFF)),
+                Triple(FlagshipPrefs.PRESET_SMOOTH_GLASS, "Liquid Pro", Color(0xFF00B4D8)),
+                Triple(FlagshipPrefs.PRESET_FLAGSHIP, "Max Glass", Color(0xFF7C3AED))
             )
-
-            // Expandable Advanced Section
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (isDark) Color(0x1CFFFFFF) else Color(0x55FFFFFF))
-                    .clickable { showAdvanced = !showAdvanced }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "Advanced & Per-Target Gates",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = titleColor
-                )
-                Icon(
-                    imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = titleColor
-                )
-            }
-
-            AnimatedVisibility(visible = showAdvanced) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TunerSliderRow(
-                        label = "Glass Effect Intensity",
-                        valueText = "${(glassIntensity * 100f).roundToInt()}%",
-                        value = glassIntensity,
-                        range = 0f..2f,
-                        accent = Color(0xFF3A86FF),
-                        isDark = isDark,
-                        onValueChange = { glassIntensity = it },
-                        onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_GLASS_INTENSITY, glassIntensity) }
-                    )
-
-                    TunerSliderRow(
-                        label = "Rim Light Intensity",
-                        valueText = "${(rimIntensity * 100f).roundToInt()}%",
-                        value = rimIntensity,
-                        range = 0f..2f,
-                        accent = Color(0xFF0096C7),
-                        isDark = isDark,
-                        onValueChange = { rimIntensity = it },
-                        onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_RIM_INTENSITY, rimIntensity) }
-                    )
-
-                    TunerSliderRow(
-                        label = "Launcher & Recents Cap",
-                        valueText = "$launcherCapPx px",
-                        value = launcherCapPx.toFloat(),
-                        range = 0f..80f,
-                        steps = 15,
-                        accent = Color(0xFF4361EE),
-                        isDark = isDark,
-                        onValueChange = { launcherCapPx = it.roundToInt() },
-                        onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_LAUNCHER_CAP_PX, launcherCapPx) }
-                    )
-
-                    TunerSliderRow(
-                        label = "SystemUI & QS Cap",
-                        valueText = "$systemUiCapPx px",
-                        value = systemUiCapPx.toFloat(),
-                        range = 0f..100f,
-                        steps = 19,
-                        accent = accent,
-                        isDark = isDark,
-                        onValueChange = { systemUiCapPx = it.roundToInt() },
-                        onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_SYSTEMUI_CAP_PX, systemUiCapPx) }
-                    )
-
-                    TunerSliderRow(
-                        label = "Heads-Up Banner Radius",
-                        valueText = "$headsUpRadiusPx px",
-                        value = headsUpRadiusPx.toFloat(),
-                        range = 0f..80f,
-                        steps = 15,
-                        accent = Color(0xFF5E60CE),
-                        isDark = isDark,
-                        onValueChange = { headsUpRadiusPx = it.roundToInt() },
-                        onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_HEADSUP_RADIUS_PX, headsUpRadiusPx) }
-                    )
-
-                    TunerSliderRow(
-                        label = "Lockscreen Shortcut Blur",
-                        valueText = String.format(Locale.US, "%.1f σ", shortcutSigma),
-                        value = shortcutSigma,
-                        range = 0f..16f,
-                        accent = Color(0xFF0096C7),
-                        isDark = isDark,
-                        onValueChange = { shortcutSigma = it },
-                        onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_SHORTCUT_BLUR_SIGMA, shortcutSigma) }
-                    )
-
-                    TunerSliderRow(
-                        label = "Delta Skip Threshold",
-                        valueText = String.format(Locale.US, "%.1f px", deltaEpsilon),
-                        value = deltaEpsilon,
-                        range = 0f..6f,
-                        accent = Color(0xFF10B981),
-                        isDark = isDark,
-                        onValueChange = { deltaEpsilon = it },
-                        onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_DELTA_EPSILON, deltaEpsilon) }
-                    )
-
-                    HorizontalDivider(color = if (isDark) Color(0x1FFFFFFF) else Color(0x1A0F172A))
-
-                    Text(
-                        text = "FEATURE GATES",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                        color = subColor
-                    )
-
-                    gateItems.forEach { item ->
-                        val checked = gateStates[item.key] ?: item.defaultValue
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val next = !checked
-                                    gateStates[item.key] = next
-                                    markCustomAndSync(item.key, next)
-                                }
-                                .padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                Text(
-                                    text = item.title,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = titleColor
-                                )
-                                Text(
-                                    text = item.subtitle,
-                                    fontSize = 11.sp,
-                                    color = subColor,
-                                    lineHeight = 14.sp
-                                )
-                            }
-                            KyantLiquidGlassToggle(
-                                checked = checked,
-                                accentColor = accent,
-                                isDark = isDark,
-                                onCheckedChange = { next ->
-                                    gateStates[item.key] = next
-                                    markCustomAndSync(item.key, next)
-                                }
+                presets.forEach { (id, label, chipColor) ->
+                    val selected = preset == id
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (selected) chipColor.copy(alpha = if (isDark) 0.34f else 0.18f)
+                                else if (isDark) Color(0x20FFFFFF) else Color(0x66FFFFFF)
                             )
-                        }
-                    }
-
-                    HorizontalDivider(color = if (isDark) Color(0x1FFFFFFF) else Color(0x1A0F172A))
-
-                    Text(
-                        text = "NATIVE BLUR TARGETS (TAP TO MUTE)",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
-                        color = subColor
-                    )
-
-                    // 2-column chip rows for the 6 targets
-                    targetItems.chunked(2).forEach { pair ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            pair.forEach { target ->
-                                val enabled = targetStates[target.key] ?: true
-                                val chipAccent = if (enabled) Color(0xFF10B981) else Color(0xFFEF4444)
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(chipAccent.copy(alpha = if (isDark) 0.20f else 0.12f))
-                                        .border(1.dp, chipAccent.copy(alpha = 0.50f), RoundedCornerShape(14.dp))
-                                        .clickable {
-                                            val next = !enabled
-                                            targetStates[target.key] = next
-                                            markCustomAndSync(target.key, next)
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = target.label,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = titleColor
-                                    )
-                                    Text(
-                                        text = if (enabled) "ON" else "OFF",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = chipAccent
-                                    )
-                                }
-                            }
-                        }
+                            .border(
+                                1.dp,
+                                if (selected) chipColor else if (isDark) Color(0x33FFFFFF) else Color(0xAAFFFFFF),
+                                CircleShape
+                            )
+                            .clickable { applyPreset(id) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) chipColor else titleColor
+                        )
                     }
                 }
             }
 
-            // Bottom Action Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(CircleShape)
-                        .background(if (isDark) Color(0x22FFFFFF) else Color(0x88FFFFFF))
-                        .border(1.dp, if (isDark) Color(0x44FFFFFF) else Color(0xFFFFFFFF), CircleShape)
-                        .clickable { applyPreset(FlagshipPrefs.PRESET_BALANCED) }
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Reset",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = titleColor
-                    )
-                }
+            HorizontalDivider(color = if (isDark) Color(0x1FFFFFFF) else Color(0x1A0F172A))
 
-                Box(
-                    modifier = Modifier
-                        .weight(1.4f)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(listOf(Color(0xFF2B7FFF), Color(0xFF00B4D8)))
-                        )
-                        .clickable { onApplyReload() }
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center
+            TunerSliderRow(
+                label = "Blur Radius",
+                valueText = "${blurRadiusPx.roundToInt()} px",
+                value = blurRadiusPx,
+                range = 0f..60f,
+                accent = accent,
+                isDark = isDark,
+                onValueChange = { blurRadiusPx = it },
+                onFinished = { markCustomAndSync(FlagshipPrefs.LG_BLUR_RADIUS_PX, blurRadiusPx) }
+            )
+
+            TunerSliderRow(
+                label = "Backdrop Scale (Smoothness)",
+                valueText = "${(renderScale * 100f).roundToInt()}%",
+                value = renderScale,
+                range = 0.15f..0.55f,
+                accent = Color(0xFF00B4D8),
+                isDark = isDark,
+                onValueChange = { renderScale = it },
+                onFinished = { markCustomAndSync(FlagshipPrefs.LG_RENDER_SCALE, renderScale) }
+            )
+
+            TunerSliderRow(
+                label = "Capture FPS Limit",
+                valueText = if (fpsLimit <= 0) "Unlimited" else "$fpsLimit fps",
+                value = fpsLimit.toFloat(),
+                range = 0f..120f,
+                steps = 7,
+                accent = Color(0xFF10B981),
+                isDark = isDark,
+                onValueChange = {
+                    val v = it.roundToInt()
+                    fpsLimit = when {
+                        v < 15 -> 0
+                        v < 38 -> 30
+                        v < 52 -> 45
+                        v < 75 -> 60
+                        v < 105 -> 90
+                        else -> 120
+                    }
+                },
+                onFinished = { markCustomAndSync(FlagshipPrefs.LG_FPS_LIMIT, fpsLimit) }
+            )
+
+            TunerSliderRow(
+                label = "Glass Tint Opacity",
+                valueText = "${(glassOpacity * 100f).roundToInt()}%",
+                value = glassOpacity,
+                range = 0f..0.65f,
+                accent = Color(0xFF3B82F6),
+                isDark = isDark,
+                onValueChange = { glassOpacity = it },
+                onFinished = { markCustomAndSync(FlagshipPrefs.LG_GLASS_OPACITY, glassOpacity) }
+            )
+
+            TunerSliderRow(
+                label = "Refraction Strength",
+                valueText = String.format(java.util.Locale.US, "%.2fx", refractionStrength),
+                value = refractionStrength,
+                range = 0f..2.5f,
+                accent = Color(0xFF7C3AED),
+                isDark = isDark,
+                onValueChange = { refractionStrength = it },
+                onFinished = { markCustomAndSync(FlagshipPrefs.LG_REFRACTION_STRENGTH, refractionStrength) }
+            )
+
+            TunerSliderRow(
+                label = "Chromatic Aberration",
+                valueText = String.format(java.util.Locale.US, "%.1f px", chromaticAberration),
+                value = chromaticAberration,
+                range = 0f..10f,
+                accent = Color(0xFFEC4899),
+                isDark = isDark,
+                onValueChange = { chromaticAberration = it },
+                onFinished = { markCustomAndSync(FlagshipPrefs.LG_CHROMATIC_ABERRATION, chromaticAberration) }
+            )
+
+            TunerSliderRow(
+                label = "Specular Rim Intensity",
+                valueText = "${(rimIntensity * 100f).roundToInt()}%",
+                value = rimIntensity,
+                range = 0f..2f,
+                accent = Color(0xFF06B6D4),
+                isDark = isDark,
+                onValueChange = { rimIntensity = it },
+                onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_RIM_INTENSITY, rimIntensity) }
+            )
+
+            TunerSliderRow(
+                label = "Color Vibrance",
+                valueText = String.format(java.util.Locale.US, "%.2fx", vibrance),
+                value = vibrance,
+                range = 1.0f..1.7f,
+                accent = Color(0xFFF59E0B),
+                isDark = isDark,
+                onValueChange = { vibrance = it },
+                onFinished = { markCustomAndSync(FlagshipPrefs.LG_VIBRANCE, vibrance) }
+            )
+
+            HorizontalDivider(color = if (isDark) Color(0x1FFFFFFF) else Color(0x1A0F172A))
+
+            val toggles = listOf(
+                Triple(
+                    "Replace Stock Vivo Blur",
+                    "Intercept VBlurUtils and route to our native renderer",
+                    replaceVivoBlur to { v: Boolean ->
+                        replaceVivoBlur = v
+                        markCustomAndSync(FlagshipPrefs.LG_REPLACE_VIVO_BLUR, v)
+                    }
+                ),
+                Triple(
+                    "System Background Blur",
+                    "Use Android BackgroundBlurDrawable & Window blur API",
+                    useSystemBgBlur to { v: Boolean ->
+                        useSystemBgBlur = v
+                        markCustomAndSync(FlagshipPrefs.LG_USE_SYSTEM_BG_BLUR, v)
+                    }
+                ),
+                Triple(
+                    "AGSL Refraction Lens",
+                    "Real-time SDF edge bending & prism dispersion shader",
+                    useRefraction to { v: Boolean ->
+                        useRefraction = v
+                        markCustomAndSync(FlagshipPrefs.LG_USE_REFRACTION, v)
+                    }
+                ),
+                Triple(
+                    "Dual Specular Rim",
+                    "Crisp top-left & bottom-right liquid glass caustics",
+                    useRim to { v: Boolean ->
+                        useRim = v
+                        markCustomAndSync(FlagshipPrefs.LG_USE_RIM, v)
+                    }
+                )
+            )
+            toggles.forEach { (title, subtitle, statePair) ->
+                val (checked, onToggle) = statePair
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Apply & Reload",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = titleColor
+                        )
+                        Text(
+                            text = subtitle,
+                            fontSize = 11.sp,
+                            color = subColor
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = checked,
+                        onCheckedChange = onToggle,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = accent
+                        )
                     )
                 }
             }
 
             Text(
-                text = "Sliders sync live (~1s). Tap Apply after toggling Static/Noise/GPU gates.",
+                text = "Changes sync live (~1s). Tap Apply after switching Replace Stock Vivo Blur.",
                 fontSize = 11.sp,
                 color = subColor
             )
