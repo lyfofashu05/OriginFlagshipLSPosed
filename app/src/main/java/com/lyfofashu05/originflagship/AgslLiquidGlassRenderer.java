@@ -359,7 +359,7 @@ public final class AgslLiquidGlassRenderer {
                         return true;
                     }
                     long now = SystemClock.uptimeMillis();
-                    if (now - hRef.lastCaptureMs < CAPTURE_INTERVAL_MS && hRef.shader != null) {
+                    if (now - hRef.lastCaptureMs < RendererTuner.getCaptureIntervalMs() && hRef.shader != null) {
                         return true;
                     }
                     int w = host.getWidth();
@@ -367,13 +367,14 @@ public final class AgslLiquidGlassRenderer {
                     if (w <= 8 || h <= 8) return true;
 
                     try {
-                        int bw = Math.max(4, Math.round(w * CAPTURE_SCALE));
-                        int bh = Math.max(4, Math.round(h * CAPTURE_SCALE));
+                        float effScale = Math.max(0.15f, Math.min(0.6f, RendererTuner.getRenderScale()));
+                        int bw = Math.max(4, Math.round(w * effScale));
+                        int bh = Math.max(4, Math.round(h * effScale));
                         if (hRef.bitmap == null || hRef.bitmap.isRecycled() || hRef.bitmap.getWidth() != bw || hRef.bitmap.getHeight() != bh) {
                             hRef.bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
                             hRef.canvas = new Canvas(hRef.bitmap);
                             hRef.shader = new BitmapShader(hRef.bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-                            hRef.shaderMatrix.setScale(1f / CAPTURE_SCALE, 1f / CAPTURE_SCALE);
+                            hRef.shaderMatrix.setScale(1f / effScale, 1f / effScale);
                             hRef.shader.setLocalMatrix(hRef.shaderMatrix);
                         }
                         hRef.lastW = w;
@@ -388,7 +389,7 @@ public final class AgslLiquidGlassRenderer {
                         Bitmap wp = ensureWallpaperBitmap(host);
                         if (wp != null && !wp.isRecycled()) {
                             int saveWp = hRef.canvas.save();
-                            hRef.canvas.translate(-screenLoc[0] * CAPTURE_SCALE, -screenLoc[1] * CAPTURE_SCALE);
+                            hRef.canvas.translate(-screenLoc[0] * effScale, -screenLoc[1] * effScale);
                             hRef.canvas.drawBitmap(wp, 0f, 0f, sWpPaint);
                             hRef.canvas.restoreToCount(saveWp);
                         }
@@ -406,7 +407,7 @@ public final class AgslLiquidGlassRenderer {
                                 View popupRoot = findPopupRoot(host);
                                 float prevAlpha = popupRoot != null ? popupRoot.getAlpha() : 1f;
                                 int saveRoot = hRef.canvas.save();
-                                hRef.canvas.scale(CAPTURE_SCALE, CAPTURE_SCALE);
+                                hRef.canvas.scale(effScale, effScale);
                                 hRef.canvas.translate(-dx, -dy);
 
                                 sCapturingBackdrop.set(Boolean.TRUE);
@@ -435,7 +436,9 @@ public final class AgslLiquidGlassRenderer {
     }
 
     public static void drawSoftRefractedRim(Canvas canvas, View host, float l, float t, float r, float b, float radius, float alphaScale) {
-        if (canvas == null || r <= l || b <= t || alphaScale <= 0.01f || isCapturingBackdrop()) return;
+        float rimScale = RendererTuner.getRimIntensity();
+        float finalAlpha = Math.max(0f, Math.min(1f, alphaScale * rimScale));
+        if (canvas == null || r <= l || b <= t || finalAlpha <= 0.01f || isCapturingBackdrop()) return;
         RuntimeShader shader = getRimShader();
         if (shader == null) return;
 
@@ -443,7 +446,7 @@ public final class AgslLiquidGlassRenderer {
         shader.setFloatUniform("uRect", l, t, r, b);
         shader.setFloatUniform("uRadius", effRadius);
         shader.setFloatUniform("uDarkBg", isDarkTheme(host) ? 1.0f : 0.0f);
-        shader.setFloatUniform("uAlphaScale", Math.max(0f, Math.min(1f, alphaScale)));
+        shader.setFloatUniform("uAlphaScale", finalAlpha);
 
         sPaint.setShader(shader);
         canvas.drawRoundRect(l, t, r, b, effRadius, effRadius, sPaint);

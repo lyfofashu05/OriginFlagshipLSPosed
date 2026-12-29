@@ -90,20 +90,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 "isOriginUiSupportBlur", "isSystemSupportBlur",
                 "getGlobalBlurEnabled", "getGlobalViewBlurEnabled", "isSystemBlurSwitchOpened"
         });
-
-        R8_TRUE_METHODS.put("com.android.quickstep.gesture.TransitionBlurType", new String[]{
-                "isAllScreenDynamicBlur", "isOnlyRecentsDynamicBlur"
-        });
-        R8_FALSE_METHODS.put("com.android.quickstep.gesture.TransitionBlurType", new String[]{
-                "isOnlyRecentsStaticBlur"
-        });
-
-        R8_FALSE_METHODS.put("com.android.quickstep.utils.FeatureUtils", new String[]{
-                "isAnimationGrade2", "isAnimationGrade3", "isAnimationGrade3Or4", "isAnimationGrade4"
-        });
-        R8_TRUE_METHODS.put("com.android.quickstep.utils.FeatureUtils", new String[]{
-                "isAnimationGrade1", "shouldSupportAnimationTrial"
-        });
     }
 
     private static volatile boolean sGlobalInstalled = false;
@@ -186,30 +172,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
     }
 
     private static void lightenVBlurParamsObject(Object paramsObj) {
-        if (paramsObj == null) return;
-        Class<?> c = paramsObj.getClass();
-        while (c != null && c != Object.class) {
-            for (Field f : c.getDeclaredFields()) {
-                try {
-                    if (Modifier.isStatic(f.getModifiers())) continue;
-                    f.setAccessible(true);
-                    if (f.getType() == float.class) {
-                        float val = f.getFloat(paramsObj);
-                        if (val > 2.5f) {
-                            f.setFloat(paramsObj, 2.5f);
-                        } else if (val > 0.08f && val <= 1.0f) {
-                            f.setFloat(paramsObj, 0.06f);
-                        }
-                    } else if (f.getType() == int.class) {
-                        int iv = f.getInt(paramsObj);
-                        if (iv >= 4 && iv <= 500) {
-                            f.setInt(paramsObj, 3);
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
-            c = c.getSuperclass();
-        }
+        RendererTuner.tuneParamsObject(paramsObj, RendererTuner.SCOPE_LAUNCHER);
     }
 
     private static void installCleanCapabilityHooks(String pkg) {
@@ -302,99 +265,35 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // Ultra-low blur radius (4.5px / 6px) so optical lens & bending refraction dominate over blur
+        // Tunable native blur caps via RendererTuner (zero hardcoded 2.5px/3px clamps)
         if (LAUNCHER_ONLY_PACKAGES.contains(pkg)) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                try {
-                    XposedBridge.hookAllMethods(RenderEffect.class, "createBlurEffect", new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                            if (param.args != null && param.args.length >= 2) {
-                                if (param.args[0] instanceof Float && (Float) param.args[0] > 2.5f) param.args[0] = 2.5f;
-                                if (param.args[1] instanceof Float && (Float) param.args[1] > 2.5f) param.args[1] = 2.5f;
-                            }
-                        }
-                    });
-                } catch (Throwable ignored) {}
-
-                try {
-                    XposedBridge.hookAllMethods(SurfaceControl.Transaction.class, "setBackgroundBlurRadius", new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                            if (param.args != null && param.args.length >= 2 && param.args[1] instanceof Integer) {
-                                int r = (Integer) param.args[1];
-                                if (r > 3) param.args[1] = 3;
-                            }
-                        }
-                    });
-                } catch (Throwable ignored) {}
-
-                try {
-                    XposedBridge.hookAllMethods(Window.class, "setBackgroundBlurRadius", new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                            if (param.args != null && param.args.length >= 1 && param.args[0] instanceof Integer) {
-                                int r = (Integer) param.args[0];
-                                if (r > 3) param.args[0] = 3;
-                            }
-                        }
-                    });
-                } catch (Throwable ignored) {}
+                RendererTuner.installRenderEffectHook("LauncherJNI", RendererTuner.SCOPE_LAUNCHER);
             }
 
             // TARGETED_POPUP_BLUR_ZERO: disable Vivo native blur ONLY on context menu popup views (leaves Recents & Editing untouched)
-        for (String popupBlurMethod : new String[]{"setBlurRadius", "setBackgroundBlurRadius", "setVivoBlurRadius"}) {
-            try {
-                XposedBridge.hookAllMethods(View.class, popupBlurMethod, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                        if (!(param.thisObject instanceof View) || param.args == null || param.args.length == 0) return;
-                        View cur = (View) param.thisObject;
-                        boolean inPopup = false;
-                        int depth = 0;
-                        while (cur != null && depth < 6) {
-                            String cn = cur.getClass().getName();
-                            if (cn.contains("PopupContainer") || cn.contains("ArrowPopup")) {
-                                inPopup = true;
-                                break;
-                            }
-                            cur = (cur.getParent() instanceof View) ? (View) cur.getParent() : null;
-                            depth++;
-                        }
-                        if (!inPopup) return;
-                        if (param.args[0] instanceof Float) param.args[0] = 0f;
-                        else if (param.args[0] instanceof Integer) param.args[0] = 0;
-                    }
-                });
-            } catch (Throwable ignored) {}
-        }
-
-        for (String viewBlurMethod : new String[]{
-                    "setBlurRadius", "setBackgroundBlurRadius", "setWallpaperBlurRadius",
-                    "setVivoBlurRadius", "setBlurBehindRadius", "setBlurEffectCustomized"
-            }) {
+            for (String popupBlurMethod : new String[]{"setBlurRadius", "setBackgroundBlurRadius", "setVivoBlurRadius"}) {
                 try {
-                    XposedBridge.hookAllMethods(View.class, viewBlurMethod, new XC_MethodHook() {
+                    XposedBridge.hookAllMethods(View.class, popupBlurMethod, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
-                            if (param.args == null) return;
-                            for (int i = 0; i < param.args.length; i++) {
-                                Object arg = param.args[i];
-                                if (arg == null) continue;
-                                String cn = arg.getClass().getName();
-                                if (cn.equals("uf.gdf") || (cn.endsWith("VBlurParams") || cn.contains("BlurGeometry") || cn.contains("BlurParams"))) {
-                                    lightenVBlurParamsObject(arg);
-                                } else if (arg instanceof Float && (Float) arg > 2.5f) {
-                                    param.args[i] = 2.5f;
-                                } else if (arg instanceof Integer && (Integer) arg > 3 && (Integer) arg < 1000) {
-                                    param.args[i] = 3;
+                            if (!(param.thisObject instanceof View) || param.args == null || param.args.length == 0) return;
+                            View cur = (View) param.thisObject;
+                            boolean inPopup = false;
+                            int depth = 0;
+                            while (cur != null && depth < 6) {
+                                String cn = cur.getClass().getName();
+                                if (cn.contains("PopupContainer") || cn.contains("ArrowPopup")) {
+                                    inPopup = true;
+                                    break;
                                 }
+                                cur = (cur.getParent() instanceof View) ? (View) cur.getParent() : null;
+                                depth++;
                             }
+                            if (!inPopup) return;
+                            if (param.args[0] instanceof Float) param.args[0] = 0f;
+                            else if (param.args[0] instanceof Integer) param.args[0] = 0;
                         }
                     });
                 } catch (Throwable ignored) {}
@@ -405,8 +304,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
     private static void installUnifiedLiquidGlassHooks(ClassLoader cl, String pkg) {
         if (!LAUNCHER_ONLY_PACKAGES.contains(pkg)) return;
 
-        // 1. Lighten VBlurUtils params & Vivo blur views (4.5px ultra-light blur so refraction & lens stand out)
-        // LAUNCHER_DELEGATOR_LIGHT_BLUR: remove heavy darken/gray tint on launcher blur surfaces
+        // 1. Tune VBlurUtils params & Vivo blur views dynamically via RendererTuner
         Class<?> blurDelegator = XposedHelpers.findClassIfExists("com.vivo.blur.VivoMaterialBlurDelegator", cl);
         if (blurDelegator != null) {
             for (String mName : new String[]{"setMaterialDarkenPercent", "setMaterialGrayRatio"}) {
@@ -416,15 +314,18 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                         protected void beforeHookedMethod(MethodHookParam param) {
                             if (param.args != null) {
                                 for (int i = 0; i < param.args.length; i++) {
-                                    if (param.args[i] instanceof Float) param.args[i] = 0.0f;
+                                    if (param.args[i] instanceof Float) {
+                                        param.args[i] = RendererTuner.tuneDarkenPercent((Float) param.args[i]);
+                                    }
                                 }
                             }
                         }
                     });
                 } catch (Throwable ignored) {}
             }
+            RendererTuner.recordGate("Launcher", "VivoMaterialBlurDelegator.darken", "darken");
         }
-        // BBK_NEW_BLUR_UTILS_HOOKED: clamp BBKLauncher2 NewBlurEffectUtils / BasicNewBlurEffectUtils / IconNewBlurEffectUtils
+        // BBK_NEW_BLUR_UTILS_HOOKED: tune BBKLauncher2 NewBlurEffectUtils / BasicNewBlurEffectUtils / IconNewBlurEffectUtils
         String[] bbkBlurUtilClasses = {
                 "com.bbk.launcher2.blur.NewBlurEffectUtils",
                 "com.bbk.launcher2.blur.BasicNewBlurEffectUtils",
@@ -445,10 +346,14 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             @Override
                             protected void afterHookedMethod(MethodHookParam param) {
                                 Object res = param.getResult();
-                                if (res instanceof Float && (Float) res > 2.5f) param.setResult(2.5f);
-                                else if (res instanceof Integer && (Integer) res > 3) param.setResult(3);
+                                if (res instanceof Float) {
+                                    param.setResult(RendererTuner.tuneRadiusFloat((Float) res, RendererTuner.SCOPE_LAUNCHER));
+                                } else if (res instanceof Integer) {
+                                    param.setResult(RendererTuner.tuneRadiusInt((Integer) res, RendererTuner.SCOPE_LAUNCHER));
+                                }
                             }
                         });
+                        RendererTuner.recordGate("Launcher", utilCls.getSimpleName() + "." + mn, "radius");
                     } else if (mn.contains("Blur") || mn.contains("Darken") || mn.contains("Material")) {
                         XposedBridge.hookMethod(m, new XC_MethodHook() {
                             @Override
@@ -460,7 +365,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
         }
-        // QUICKSTEP_BLUR_CONTROLLERS_HOOKED: clamp BBKLauncher2 Quickstep blur managers & controllers
+        // QUICKSTEP_BLUR_CONTROLLERS_HOOKED: tune BBKLauncher2 Quickstep blur managers & controllers
         String[] qsBlurControllers = new String[]{
                 "com.android.quickstep.recents.utils.BlurManager",
                 "com.android.quickstep.views.DynamicBlurHelper",
@@ -484,13 +389,16 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             @Override
                             protected void afterHookedMethod(MethodHookParam param) {
                                 Object res = param.getResult();
-                                if (res instanceof Float && (Float) res > 2.5f) {
-                                    param.setResult(lightenBlurFloat((Float) res));
-                                } else if (res instanceof Integer && (Integer) res > 3 && (Integer) res < 800) {
+                                if (res instanceof Float) {
+                                    float v = (Float) res;
+                                    if (v > 1.0f) param.setResult(lightenBlurFloat(v));
+                                    else if (v > 0f) param.setResult(RendererTuner.tuneMaterialAlpha(v));
+                                } else if (res instanceof Integer && (Integer) res > 0 && (Integer) res < 800) {
                                     param.setResult(lightenBlurRadius((Integer) res));
                                 }
                             }
                         });
+                        RendererTuner.recordGate("Quickstep", ctrlCls.getSimpleName() + "." + m.getName(), "blur");
                     } catch (Throwable ignored) {}
                 }
             }
@@ -498,6 +406,9 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.vivo.originui.core.utils.VBlurUtils", cl);
         if (vBlurUtils != null) {
             for (Method m : vBlurUtils.getDeclaredMethods()) {
+                final String mName = m.getName();
+                final boolean isCornerMethod = mName.toLowerCase().contains("corner");
+                if (isCornerMethod) continue;
                 try {
                     XposedBridge.hookMethod(m, new XC_MethodHook() {
                         @Override
@@ -506,16 +417,16 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             if (param.args == null) return;
                             for (int i = 0; i < param.args.length; i++) {
                                 Object arg = param.args[i];
-                                if (arg == null) continue;
-                                String cn = arg.getClass().getName();
-                                if (cn.equals("uf.gdf") || (cn.endsWith("VBlurParams") || cn.contains("BlurGeometry") || cn.contains("BlurParams"))) {
-                                    lightenVBlurParamsObject(arg);
-                                } else if (arg instanceof Float) {
+                                if (arg == null || arg instanceof Long) continue;
+                                if (RendererTuner.tuneParamsObject(arg, RendererTuner.SCOPE_LAUNCHER)) {
+                                    continue;
+                                }
+                                if (arg instanceof Float) {
                                     float f = (Float) arg;
-                                    if (f > 2.5f) {
-                                        param.args[i] = 2.5f;
-                                    } else if (f > 0.12f && f <= 1.0f) {
-                                        param.args[i] = 0.04f;
+                                    if (f > 1.0f && f <= 400f) {
+                                        param.args[i] = RendererTuner.tuneRadiusFloat(f, RendererTuner.SCOPE_LAUNCHER);
+                                    } else if (f > 0f && f <= 1.0f) {
+                                        param.args[i] = RendererTuner.tuneMaterialAlpha(f);
                                     }
                                 }
                             }
@@ -523,6 +434,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                     });
                 } catch (Throwable ignored) {}
             }
+            RendererTuner.recordGate("Launcher", "VBlurUtils.methods", "smart");
         }
 
         String[] blurViewClasses = {
@@ -546,7 +458,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             if (param.args != null && param.args.length > 0 && param.args[0] instanceof Boolean) {
-                                param.args[0] = true;
+                                param.args[0] = RendererTuner.isOptAlgorithmEnabled();
                             }
                         }
                     });
@@ -561,8 +473,10 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
                             if (param.args == null) return;
                             for (int i = 0; i < param.args.length; i++) {
-                                if (param.args[i] instanceof Float && (Float) param.args[i] > 2.5f) {
-                                    param.args[i] = 2.5f;
+                                if (param.args[i] instanceof Float) {
+                                    param.args[i] = RendererTuner.tuneRadiusFloat((Float) param.args[i], RendererTuner.SCOPE_LAUNCHER);
+                                } else if (param.args[i] instanceof Integer) {
+                                    param.args[i] = RendererTuner.tuneRadiusInt((Integer) param.args[i], RendererTuner.SCOPE_LAUNCHER);
                                 }
                             }
                         }
@@ -579,7 +493,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                             try {
                                 Object scrim = XposedHelpers.getObjectField(param.thisObject, "mScrim");
                                 if (scrim instanceof ColorDrawable) {
-                                    ((ColorDrawable) scrim).setAlpha(0);
+                                    ((ColorDrawable) scrim).setAlpha(Math.round(RendererTuner.getDarkenCap() * 255f));
                                 }
                             } catch (Throwable ignored) {}
                         }
@@ -594,11 +508,15 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
                     if (param.args != null && param.args.length >= 4) {
-                        if (param.args[0] instanceof Float && (Float) param.args[0] > 0.04f) param.args[0] = 0.04f;
-                        if (param.args[3] instanceof Float) param.args[3] = 0.0f;
+                        if (param.args[0] instanceof Float) {
+                            param.args[0] = RendererTuner.tuneMaterialAlpha((Float) param.args[0]);
+                        }
+                        if (param.args[3] instanceof Float) {
+                            param.args[3] = RendererTuner.tuneDarkenPercent((Float) param.args[3]);
+                        }
                     }
                     if (param.args != null && param.args.length >= 7 && param.args[6] instanceof Float) {
-                        param.args[6] = 0.0f;
+                        param.args[6] = RendererTuner.tuneDarkenPercent((Float) param.args[6]);
                     }
                 }
             });
@@ -1141,6 +1059,80 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
             }
         }
 
+        // Dynamic TransitionBlurType: Static vs Dynamic Recents/Drawer Blur
+        Class<?> transBlurCls = XposedHelpers.findClassIfExists("com.android.quickstep.gesture.TransitionBlurType", cl);
+        if (transBlurCls != null) {
+            for (Method m : transBlurCls.getDeclaredMethods()) {
+                if (m.getReturnType() != boolean.class) continue;
+                final String mn = m.getName();
+                if ("isAllScreenDynamicBlur".equals(mn) || "isOnlyRecentsDynamicBlur".equals(mn)) {
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) {
+                                    param.setResult(!RendererTuner.isStaticBlurEnabled());
+                                }
+                            }
+                        });
+                        count++;
+                        RendererTuner.recordGate("Launcher", "TransitionBlurType." + mn, "static/dyn");
+                    } catch (Throwable ignored) {}
+                } else if ("isOnlyRecentsStaticBlur".equals(mn)) {
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) {
+                                    param.setResult(RendererTuner.isStaticBlurEnabled());
+                                }
+                            }
+                        });
+                        count++;
+                        RendererTuner.recordGate("Launcher", "TransitionBlurType." + mn, "static/dyn");
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+
+        // Dynamic FeatureUtils animation grade mapped from RendererTuner quality slider (0..4)
+        Class<?> featCls = XposedHelpers.findClassIfExists("com.android.quickstep.utils.FeatureUtils", cl);
+        if (featCls != null) {
+            try {
+                Field noBlur = XposedHelpers.findFieldIfExists(featCls, "NO_BLUR");
+                if (noBlur != null && Modifier.isStatic(noBlur.getModifiers())) {
+                    noBlur.setAccessible(true);
+                    noBlur.setBoolean(null, false);
+                    count++;
+                }
+            } catch (Throwable ignored) {}
+            for (Method m : featCls.getDeclaredMethods()) {
+                if (m.getReturnType() != boolean.class) continue;
+                final String mn = m.getName();
+                if ("isAnimationGrade1".equals(mn) || "isAnimationGrade2".equals(mn)
+                        || "isAnimationGrade3".equals(mn) || "isAnimationGrade4".equals(mn)
+                        || "isAnimationGrade3Or4".equals(mn) || "shouldSupportAnimationTrial".equals(mn)) {
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)) return;
+                                int q = RendererTuner.getQualityLevel();
+                                if ("shouldSupportAnimationTrial".equals(mn)) param.setResult(true);
+                                else if ("isAnimationGrade1".equals(mn)) param.setResult(q >= 3);
+                                else if ("isAnimationGrade2".equals(mn)) param.setResult(q == 2);
+                                else if ("isAnimationGrade3".equals(mn)) param.setResult(q == 1);
+                                else if ("isAnimationGrade4".equals(mn)) param.setResult(q == 0);
+                                else if ("isAnimationGrade3Or4".equals(mn)) param.setResult(q <= 1);
+                            }
+                        });
+                        count++;
+                    } catch (Throwable ignored) {}
+                }
+            }
+            RendererTuner.recordGate("Launcher", "FeatureUtils.animationGrade", "quality");
+        }
+
         Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.vivo.originui.core.utils.VBlurUtils", cl);
         if (vBlurUtils != null) {
             try {
@@ -1155,7 +1147,7 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                         protected void afterHookedMethod(MethodHookParam param) {
                             if (FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LAUNCHER_FLAGSHIP, true)
                                     && param.getResult() instanceof Integer) {
-                                param.setResult(2);
+                                param.setResult(RendererTuner.getQualityLevel() >= 1 ? 2 : 1);
                             }
                         }
                     });
@@ -1171,17 +1163,6 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
                 count++;
             } catch (Throwable ignored) {}
         }
-        Class<?> featCls = XposedHelpers.findClassIfExists("com.android.quickstep.utils.FeatureUtils", cl);
-        if (featCls != null) {
-            try {
-                Field noBlur = XposedHelpers.findFieldIfExists(featCls, "NO_BLUR");
-                if (noBlur != null && Modifier.isStatic(noBlur.getModifiers())) {
-                    noBlur.setAccessible(true);
-                    noBlur.setBoolean(null, false);
-                    count++;
-                }
-            } catch (Throwable ignored) {}
-        }
 
         return count;
     }
@@ -1190,6 +1171,11 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         if (cl == null || !PATCHED_CLS.add(cl)) return;
         int count = applyCapabilityGates(cl);
         installUnifiedLiquidGlassHooks(cl, pkg);
+        if (LAUNCHER_ONLY_PACKAGES.contains(pkg)) {
+            RendererTuner.installNativeBlurFunnel(cl, label, RendererTuner.SCOPE_LAUNCHER);
+        } else if (RendererTuner.shouldTuneSystemUi()) {
+            RendererTuner.installNativeBlurFunnel(cl, label, RendererTuner.SCOPE_SYSTEMUI);
+        }
         XposedBridge.log(TAG + ": patched " + label + " (gates=" + count + ")");
 
         try {
@@ -1251,150 +1237,39 @@ public class LauncherRecentsFlagshipHook implements IXposedHookLoadPackage {
         try { XposedBridge.hookAllConstructors(DexClassLoader.class, clHook); } catch (Throwable ignored) {}
     }
 
-
-    private static final java.util.concurrent.atomic.AtomicInteger sJniHitLogCount = new java.util.concurrent.atomic.AtomicInteger(0);
-
     private static int lightenBlurRadius(int rawRadius) {
-        if (rawRadius <= 0) return 0;
-        return Math.min(3, Math.max(2, Math.round(rawRadius * 0.06f)));
+        return RendererTuner.tuneRadiusInt(rawRadius, RendererTuner.SCOPE_LAUNCHER);
     }
 
     private static float lightenBlurFloat(float rawRadius) {
-        if (rawRadius <= 0f) return 0f;
-        return Math.min(2.5f, Math.max(1.5f, rawRadius * 0.06f));
+        return RendererTuner.tuneRadiusFloat(rawRadius, RendererTuner.SCOPE_LAUNCHER);
     }
 
-    private static void clampArgsArray(Object[] args, boolean zeroDarken) {
+    private static void clampArgsArray(Object[] args, boolean tuneDarken) {
         if (args == null) return;
         for (int i = 0; i < args.length; i++) {
             Object a = args[i];
             if (a == null || a instanceof Long) continue; // Skip native C++ RenderNode/SurfaceControl pointers
-            String cn = a.getClass().getName();
-            if (cn.equals("uf.gdf") || cn.endsWith("VBlurParams") || cn.contains("BlurGeometry") || cn.contains("BlurParams")) {
-                lightenVBlurParamsObject(a);
-            } else if (a instanceof Float) {
+            if (RendererTuner.tuneParamsObject(a, RendererTuner.SCOPE_LAUNCHER)) continue;
+            if (a instanceof Float) {
                 float v = (Float) a;
-                if (v > 2.5f) {
-                    args[i] = lightenBlurFloat(v);
-                } else if (zeroDarken && v > 0.12f && v <= 1.0f) {
-                    args[i] = 0.04f;
+                if (v > 1.0f && v <= 400f) {
+                    args[i] = RendererTuner.tuneRadiusFloat(v, RendererTuner.SCOPE_LAUNCHER);
+                } else if (tuneDarken && v > 0f && v <= 1.0f) {
+                    args[i] = RendererTuner.tuneMaterialAlpha(v);
                 }
             } else if (a instanceof Integer) {
                 int iv = (Integer) a;
-                if (iv > 3 && iv < 800) {
-                    args[i] = lightenBlurRadius(iv);
+                if (iv > 0 && iv < 800) {
+                    args[i] = RendererTuner.tuneRadiusInt(iv, RendererTuner.SCOPE_LAUNCHER);
                 }
             }
         }
     }
 
-    private static void hookNativeBlurMethod(Class<?> cls, String methodName, final String mode) {
-        if (cls == null) return;
-        try {
-            XposedBridge.hookAllMethods(cls, methodName, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.args == null) return;
-                    boolean changed = false;
-                    for (int i = 0; i < param.args.length; i++) {
-                        Object a = param.args[i];
-                        if (a == null || a instanceof Long) continue; // Never touch native pointer args
-                        if ("radius".equals(mode)) {
-                            if (a instanceof Float) {
-                                float v = (Float) a;
-                                if (v > 2.5f) {
-                                    param.args[i] = lightenBlurFloat(v);
-                                    changed = true;
-                                }
-                            } else if (a instanceof Integer) {
-                                int iv = (Integer) a;
-                                if (iv > 3 && iv < 1000) {
-                                    param.args[i] = lightenBlurRadius(iv);
-                                    changed = true;
-                                }
-                            } else {
-                                lightenVBlurParamsObject(a);
-                            }
-                        } else if ("zero".equals(mode)) {
-                            if (a instanceof Float && (Float) a > 0.0f) {
-                                param.args[i] = 0.0f;
-                                changed = true;
-                            } else if (a instanceof Integer && (Integer) a > 0 && (Integer) a <= 100) {
-                                param.args[i] = 0;
-                                changed = true;
-                            }
-                        } else if ("alpha".equals(mode)) {
-                            if (a instanceof Float) {
-                                float v = (Float) a;
-                                if (v > 0.25f && v <= 1.0f) {
-                                    param.args[i] = 0.25f;
-                                    changed = true;
-                                }
-                            }
-                        }
-                    }
-                    if (changed && sJniHitLogCount.getAndIncrement() < 12) {
-                        XposedBridge.log(TAG + ": Clamped JNI " + cls.getSimpleName() + "." + methodName);
-                    }
-                }
-            });
-        } catch (Throwable ignored) {}
-    }
-
     private static void installUltraLightVivoStockBlur() {
         try {
-            // 1. JNI Funnel on View, RenderNode, SurfaceControl.Transaction, IVivoBlurRender, BlurRenderSettings
-            String[] jniTargetClasses = new String[]{
-                    "android.view.View",
-                    "android.graphics.RenderNode",
-                    "android.view.SurfaceControl$Transaction",
-                    "android.view.blur.IVivoBlurRender",
-                    "android.view.blur.BlurRenderSettings"
-            };
-            String[] radiusMethods = new String[]{
-                    "nSetBlurRadius",
-                    "nativeSetBackgroundBlurRadius",
-                    "nativeSetBackgroundBlurParams",
-                    "setBackgroundBlurRadius",
-                    "setBackgroundBlurParams",
-                    "setBlurRadius",
-                    "setVivoBlurRadius",
-                    "setBlurBehindRadius",
-                    "setWallpaperBlurRadius",
-                    "setBgBlur",
-                    "setBlurEffect",
-                    "setBlurEffectCustomized",
-                    "setBlurEffectWithAlpha"
-            };
-            String[] zeroDarkenMethods = new String[]{
-                    "nSetBlurDarkenPercent",
-                    "nSetBlurGrayRatio",
-                    "nSetBlurFallbackMaskOpacity",
-                    "setBlurDarkenPercent"
-            };
-            String[] alphaScaleMethods = new String[]{
-                    "nSetBlurAlpha",
-                    "nSetBlurCrossFadeAlpha",
-                    "nSetBlurScale",
-                    "nSetBlurBackgroundScale",
-                    "setBlurAlpha",
-                    "setBlurScale",
-                    "setBlurBgAlpha",
-                    "setBlurAlphaAndMaterialAlpha"
-            };
-
-            for (String clsName : jniTargetClasses) {
-                Class<?> c = XposedHelpers.findClassIfExists(clsName, null);
-                if (c == null) continue;
-                for (String m : radiusMethods) hookNativeBlurMethod(c, m, "radius");
-                for (String m : zeroDarkenMethods) hookNativeBlurMethod(c, m, "zero");
-                for (String m : alphaScaleMethods) hookNativeBlurMethod(c, m, "alpha");
-            }
-
-            // 2. Window blur
-            hookNativeBlurMethod(Window.class, "setBackgroundBlurRadius", "radius");
-
-            XposedBridge.log(TAG + ": JNI native blur funnel hooks installed (View/RenderNode/SurfaceControl/IVivoBlurRender)");
+            RendererTuner.installNativeBlurFunnel(null, "launcher:boot", RendererTuner.SCOPE_LAUNCHER);
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": installUltraLightVivoStockBlur err: " + t);
         }

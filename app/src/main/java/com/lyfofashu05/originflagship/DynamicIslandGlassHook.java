@@ -427,14 +427,26 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
         try {
             Class<?> utils = XposedHelpers.findClass("com.vivo.island.animation.IslandAnimationConfigUtils", cl);
-            XposedBridge.hookAllMethods(utils, "isRealtimeBlurSwitchEnable", XC_MethodReplacement.returnConstant(true));
-            XposedBridge.hookAllMethods(utils, "isSupportRealtimeBlurSwitch", XC_MethodReplacement.returnConstant(true));
-            XposedBridge.hookAllMethods(utils, "supportRealtimeBlurSwitch", XC_MethodReplacement.returnConstant(true));
+            XC_MethodHook rtHook = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    param.setResult(RendererTuner.getMaxRadiusPx() > 0 && !RendererTuner.isStaticBlurEnabled());
+                }
+            };
+            XposedBridge.hookAllMethods(utils, "isRealtimeBlurSwitchEnable", rtHook);
+            XposedBridge.hookAllMethods(utils, "isSupportRealtimeBlurSwitch", rtHook);
+            XposedBridge.hookAllMethods(utils, "supportRealtimeBlurSwitch", rtHook);
+            RendererTuner.recordGate("Island", "IslandAnimationConfigUtils.realtimeBlur", "bool");
         } catch (Throwable ignored) {}
 
         try {
             Class<?> container = XposedHelpers.findClass("com.vivo.island.view.DynamicCapsuleContainer", cl);
-            XposedBridge.hookAllMethods(container, "needUseBlurScene", XC_MethodReplacement.returnConstant(true));
+            XposedBridge.hookAllMethods(container, "needUseBlurScene", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    param.setResult(RendererTuner.getMaxRadiusPx() > 0);
+                }
+            });
             hookDarkChangedOn(container);
         } catch (Throwable ignored) {}
     }
@@ -449,7 +461,7 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
 
         forceEnableIslandBlurFlags(cl);
 
-        // 1. Ultra-clear backdrop blur (0.06f) with ZERO milky white/black mask
+        // 1. Backdrop blur tuned by RendererTuner material alpha / darken sliders
         try {
             XposedBridge.hookAllMethods(View.class, "setMaterialCustomized", new XC_MethodHook() {
                 @Override
@@ -457,14 +469,20 @@ public class DynamicIslandGlassHook implements IXposedHookLoadPackage {
                     if (param.thisObject == null) return;
                     if (!param.thisObject.getClass().getName().contains("DynamicCapsuleContainer")) return;
                     if (param.args.length >= 4) {
-                        if (param.args[0] instanceof Float) param.args[0] = 0.06f;
-                        if (param.args[3] instanceof Float) param.args[3] = 0.0f;
+                        if (param.args[0] instanceof Float) {
+                            float raw = (Float) param.args[0];
+                            param.args[0] = RendererTuner.tuneMaterialAlpha(Math.min(raw, 0.06f));
+                        }
+                        if (param.args[3] instanceof Float) {
+                            param.args[3] = RendererTuner.tuneDarkenPercent((Float) param.args[3]);
+                        }
                     }
                     if (param.args.length >= 7 && param.args[6] instanceof Float) {
-                        param.args[6] = 0.0f;
+                        param.args[6] = RendererTuner.tuneDarkenPercent((Float) param.args[6]);
                     }
                 }
             });
+            RendererTuner.recordGate("Island", "DynamicCapsuleContainer.setMaterialCustomized", "alpha/darken");
         } catch (Throwable ignored) {}
 
         // 2. ContainerAnimatorCommon

@@ -76,6 +76,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "uniform float uIsDark;\n" +
             "\n" +
             "half4 sampleCrystal17(float2 uv, float radius) {\n" +
+            "    if (radius <= 0.05) return uWallpaper.eval(uv);\n" +
             "    half4 sum = uWallpaper.eval(uv) * 0.24;\n" +
             "    float r1 = radius * 0.45;\n" +
             "    float r2 = radius;\n" +
@@ -549,7 +550,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         float scaleX = (float) wp.getWidth() / (float) screenW;
         float scaleY = (float) wp.getHeight() / (float) screenH;
 
-        int pad = Math.round(BLUR_SIGMA * 2.5f);
+        float sigma = RendererTuner.getShortcutBlurSigma();
+        int boxR = Math.min(12, Math.max(0, Math.round(sigma)));
+        int pad = Math.max(4, Math.round(sigma * 2.5f));
         int srcLeft = Math.max(0, Math.round((clampedX - pad) * scaleX));
         int srcTop = Math.max(0, Math.round((clampedY - pad) * scaleY));
         int srcRight = Math.min(wp.getWidth(), Math.round((clampedX + patchSize + pad) * scaleX));
@@ -561,7 +564,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
         Canvas tc = new Canvas(target);
         tc.drawBitmap(cropped, null, new Rect(0, 0, target.getWidth(), target.getHeight()), BLUR_PAINT);
-        fastBoxBlurInPlace(target, 7);
+        if (boxR >= 1) {
+            fastBoxBlurInPlace(target, boxR);
+        }
 
         if (cropped != wp) cropped.recycle();
         Bitmap finalPatch = Bitmap.createBitmap(target, pad, pad, patchSize, patchSize);
@@ -846,7 +851,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             shader.setInputShader("uWallpaper", wpShader);
             shader.setFloatUniform("uViewPos", posX, posY);
             shader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
-            shader.setFloatUniform("uBlurRadius", 6.5f);
+            shader.setFloatUniform("uBlurRadius", RendererTuner.getShortcutBlurSigma());
             shader.setFloatUniform("uTouchBend", touchBend);
             shader.setFloatUniform("uTouchDir", 0f, 0f);
             shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
@@ -928,7 +933,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 shader.setFloatUniform("uSize", (float) sizePx, (float) sizePx);
                 float tDirX = (tsForGlass != null) ? tsForGlass.touchNormX : 0f;
                 float tDirY = (tsForGlass != null) ? tsForGlass.touchNormY : 0f;
-                shader.setFloatUniform("uBlurRadius", 6.5f);
+                shader.setFloatUniform("uBlurRadius", RendererTuner.getShortcutBlurSigma());
                 shader.setFloatUniform("uTouchBend", touchBend);
                 shader.setFloatUniform("uTouchDir", tDirX, tDirY);
                 shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
