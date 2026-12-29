@@ -954,81 +954,167 @@ public final class AgslLiquidGlassRenderer {
         });
     }
 
+    private static final java.util.Set<String> HOOKED_KEYS =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+    private static final java.util.concurrent.atomic.AtomicInteger HIT_LOGS =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+
+    private static void logHitOnce(String msg) {
+        if (HIT_LOGS.getAndIncrement() < 24) {
+            XposedBridge.log(TAG + ": " + msg);
+        }
+    }
+
+    private static void attachGlassToInterceptedView(View v, float fallbackRadDp) {
+        if (v == null) return;
+        float radPx = dp(v, fallbackRadDp);
+        if (useSystemBgBlur()) {
+            applySystemBackgroundBlur(v, radPx);
+        }
+        if (useRim()) {
+            attachForegroundRim(v, fallbackRadDp);
+        }
+    }
+
     /**
-     * Convenience helper to install our clean Android 16-17 Liquid Glass interceptor on
-     * SystemUI / Plugin / Launcher — redirects Vivo's stock blur calls to system APIs.
+     * Hooks every verified blur call site discovered on V2336 / OriginOS 6 (vivo_blur_callsites-dbdsd7.txt):
+     *  - com.originui.core.utils.VBlurUtils (setBlurEffect / setBlurEffectCustomized)
+     *  - com.vivo.blur.VivoMaterialBlurDelegator (setMaterial / setMaterialForce / setMaterialCustomized)
+     *  - com.vivo.systemuiplugin.keyguard.blur.VivoMaterialBlurDelegator (wrapper)
+     *  - android.graphics.RenderNode (setBlurRadius / nSetBlurRadius)
+     *  - com.android.internal.graphics.drawable.BackgroundBlurDrawable (setBlurRadius)
+     *  - android.view.Window (setBackgroundBlurRadius)
      */
     public static void installSystemBlurInterceptor(ClassLoader cl, String label) {
         if (cl == null) return;
         int hooked = 0;
 
-        // 1. Intercept Vivo's VBlurUtils.setBlurEffect -> route to Android system BackgroundBlurDrawable
-        try {
-            Class<?> vBlur = Class.forName("com.originui.core.utils.VBlurUtils", false, cl);
-            for (Method m : vBlur.getDeclaredMethods()) {
-                if (!"setBlurEffect".equals(m.getName())) continue;
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
+        // 1. com.originui.core.utils.VBlurUtils
+        String vBlurKey = label + ":VBlurUtils:" + System.identityHashCode(cl);
+        if (HOOKED_KEYS.add(vBlurKey)) {
+            try {
+                Class<?> vBlur = Class.forName("com.originui.core.utils.VBlurUtils", false, cl);
+                for (final String mName : new String[]{"setBlurEffect", "setBlurEffectCustomized"}) {
+                    XposedBridge.hookAllMethods(vBlur, mName, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!shouldReplaceVivoBlur()) return;
+                            if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof View)) return;
+                            View v = (View) param.args[0];
+                            if ("setBlurEffect".equals(mName) && param.args.length >= 2 && param.args[1] instanceof Integer) {
+                                int style = (Integer) param.args[1];
+                                if (style == 0) return;
+                            }
+                            attachGlassToInterceptedView(v, 22f);
+                            param.setResult(null);
+                            logHitOnce("replaced VBlurUtils." + mName + " on " + v.getClass().getSimpleName());
+                        }
+                    });
+                    hooked++;
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 2. VivoMaterialBlurDelegator (framework + keyguard wrapper)
+        for (final String delegatorName : new String[]{
+                "com.vivo.blur.VivoMaterialBlurDelegator",
+                "com.vivo.systemuiplugin.keyguard.blur.VivoMaterialBlurDelegator"
+        }) {
+            String dKey = label + ":" + delegatorName + ":" + System.identityHashCode(cl);
+            if (!HOOKED_KEYS.add(dKey)) continue;
+            try {
+                Class<?> delegator = Class.forName(delegatorName, false, cl);
+                for (final String mName : new String[]{"setMaterial", "setMaterialForce", "setMaterialCustomized"}) {
+                    XposedBridge.hookAllMethods(delegator, mName, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!shouldReplaceVivoBlur()) return;
+                            if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof View)) return;
+                            View v = (View) param.args[0];
+                            attachGlassToInterceptedView(v, 22f);
+                            param.setResult(null);
+                            logHitOnce("replaced " + delegator.getSimpleName() + "." + mName + " on " + v.getClass().getSimpleName());
+                        }
+                    });
+                    hooked++;
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 3. RenderNode.setBlurRadius(float) & nSetBlurRadius(long, float) — verified active in vivo_blur_callsites!
+        String rnKey = "RenderNode:blurRadius";
+        if (HOOKED_KEYS.add(rnKey)) {
+            try {
+                Class<?> rn = RenderNode.class;
+                for (final String mName : new String[]{"setBlurRadius", "nSetBlurRadius"}) {
+                    XposedBridge.hookAllMethods(rn, mName, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!isEngineActive() || param.args == null) return;
+                            int idx = "nSetBlurRadius".equals(mName) ? 1 : 0;
+                            if (param.args.length <= idx || !(param.args[idx] instanceof Float)) return;
+                            float raw = (Float) param.args[idx];
+                            if (raw <= 0f) return;
+                            float targetPx = getBlurRadiusPx();
+                            // Vivo passes normalized 0..1 ratio to RenderNode.setBlurRadius / nSetBlurRadius
+                            float tuned = (raw <= 1.0f) ? clamp(targetPx / 60f, 0f, 1f) : targetPx;
+                            if (Math.abs(raw - tuned) > 0.005f) {
+                                param.args[idx] = tuned;
+                                logHitOnce("RenderNode." + mName + " " + raw + " -> " + tuned);
+                            }
+                        }
+                    });
+                    hooked++;
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 4. Cleanly cap Android's native BackgroundBlurDrawable.setBlurRadius to our slider
+        String bbdKey = "BackgroundBlurDrawable:setBlurRadius";
+        if (HOOKED_KEYS.add(bbdKey)) {
+            try {
+                Class<?> bbd = Class.forName("com.android.internal.graphics.drawable.BackgroundBlurDrawable", false, cl);
+                XposedBridge.hookAllMethods(bbd, "setBlurRadius", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!shouldReplaceVivoBlur()) return;
-                        if (param.args == null || param.args.length == 0) return;
-                        if (!(param.args[0] instanceof View)) return;
-                        View v = (View) param.args[0];
-                        // Clear Vivo's unoptimized blur style (0) and apply Android system BackgroundBlurDrawable
-                        if (param.args.length >= 2 && param.args[1] instanceof Integer) {
-                            int style = (Integer) param.args[1];
-                            if (style != 0) {
-                                param.args[1] = 0;
-                                applySystemBackgroundBlur(v, dp(v, 22f));
-                            }
+                        if (!isEngineActive() || param.args == null || param.args.length < 1) return;
+                        if (!(param.args[0] instanceof Integer)) return;
+                        int raw = (Integer) param.args[0];
+                        if (raw <= 0) return;
+                        int target = Math.max(0, Math.round(getBlurRadiusPx()));
+                        if (raw != target) {
+                            param.args[0] = target;
+                            logHitOnce("BackgroundBlurDrawable.setBlurRadius " + raw + " -> " + target);
                         }
                     }
                 });
                 hooked++;
-            }
-        } catch (Throwable ignored) {}
-
-        // 2. Cleanly cap Android's native BackgroundBlurDrawable.setBlurRadius to our slider
-        try {
-            Class<?> bbd = Class.forName("com.android.internal.graphics.drawable.BackgroundBlurDrawable", false, cl);
-            XposedBridge.hookAllMethods(bbd, "setBlurRadius", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!isEngineActive() || param.args == null || param.args.length < 1) return;
-                    if (!(param.args[0] instanceof Integer)) return;
-                    int raw = (Integer) param.args[0];
-                    if (raw <= 0) return;
-                    int target = Math.max(0, Math.round(getBlurRadiusPx()));
-                    if (raw != target) {
-                        param.args[0] = target;
-                    }
-                }
-            });
-            hooked++;
-        } catch (Throwable ignored) {}
-
-        // 3. Cleanly tune Window.setBackgroundBlurRadius using Android's official API
-        try {
-            Method mWin = Window.class.getDeclaredMethod("setBackgroundBlurRadius", int.class);
-            XposedBridge.hookMethod(mWin, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!isEngineActive() || param.args == null || param.args.length < 1) return;
-                    if (!(param.args[0] instanceof Integer)) return;
-                    int raw = (Integer) param.args[0];
-                    if (raw <= 0) return;
-                    int target = useSystemBgBlur() ? Math.max(0, Math.round(getBlurRadiusPx())) : 0;
-                    if (raw != target) {
-                        param.args[0] = target;
-                    }
-                }
-            });
-            hooked++;
-        } catch (Throwable ignored) {}
-
-        // Keep RenderNode class reference warm for future GPU offscreen passes
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && RenderNode.class != null) {
-            XposedBridge.log(TAG + ": Android 16-17 Liquid Glass Engine active for " + label + " (hooks=" + hooked + ")");
+            } catch (Throwable ignored) {}
         }
+
+        // 5. Android official Window.setBackgroundBlurRadius API
+        String winKey = "Window:setBackgroundBlurRadius";
+        if (HOOKED_KEYS.add(winKey)) {
+            try {
+                Method mWin = Window.class.getDeclaredMethod("setBackgroundBlurRadius", int.class);
+                XposedBridge.hookMethod(mWin, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isEngineActive() || param.args == null || param.args.length < 1) return;
+                        if (!(param.args[0] instanceof Integer)) return;
+                        int raw = (Integer) param.args[0];
+                        if (raw <= 0) return;
+                        int target = useSystemBgBlur() ? Math.max(0, Math.round(getBlurRadiusPx())) : 0;
+                        if (raw != target) {
+                            param.args[0] = target;
+                            logHitOnce("Window.setBackgroundBlurRadius " + raw + " -> " + target);
+                        }
+                    }
+                });
+                hooked++;
+            } catch (Throwable ignored) {}
+        }
+
+        XposedBridge.log(TAG + ": Liquid Glass interceptor active for " + label + " (hooks=" + hooked + ")");
     }
 }
