@@ -563,9 +563,9 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             RendererTuner.recordGate("SystemUI", "SystemPropertiesFacade.perf", "opt/tier");
         }
 
-        // Install centralized native blur funnel on SystemUI/Plugin when enabled in Renderer Tuner
-        if (RendererTuner.shouldTuneSystemUi()
-                && (source.contains("systemui") || source.contains("SystemUIPlugin"))) {
+        // Always install centralized native blur funnel on SystemUI/Plugin so sliders &
+        // Tune SystemUI toggle take effect live without restarting SystemUI.
+        if (source.contains("systemui") || source.contains("SystemUIPlugin")) {
             RendererTuner.installNativeBlurFunnel(cl, source, RendererTuner.SCOPE_SYSTEMUI);
         }
 

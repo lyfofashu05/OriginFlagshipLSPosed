@@ -611,6 +611,44 @@ private fun RendererTunerSection(
 
             HorizontalDivider(color = if (isDark) Color(0x1FFFFFFF) else Color(0x1A0F172A))
 
+            if (gateStates[FlagshipPrefs.RENDERER_TUNE_SYSTEMUI] == false) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0x33F59E0B))
+                        .border(1.dp, Color(0x88F59E0B), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "SystemUI tuning is OFF — sliders won't affect Control Center/Shade.",
+                        fontSize = 11.sp,
+                        color = if (isDark) Color(0xFFFDE68A) else Color(0xFF92400E),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xFFF59E0B))
+                            .clickable {
+                                gateStates[FlagshipPrefs.RENDERER_TUNE_SYSTEMUI] = true
+                                markCustomAndSync(FlagshipPrefs.RENDERER_TUNE_SYSTEMUI, true)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "Enable",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.Black
+                        )
+                    }
+                }
+            }
+
             // Primary Sliders
             TunerSliderRow(
                 label = "Blur Radius Scale",

@@ -58,6 +58,7 @@ public final class RendererTuner {
     private static final int MODE_FPS = 7;
     private static final int MODE_FALLBACK = 8;
     private static final int MODE_PARAMS = 9;
+    private static final int MODE_BLUR_LEVEL = 10;
     private static final int MODE_SKIP = 0;
 
     private static final Set<Member> HOOKED_MEMBERS =
@@ -377,7 +378,7 @@ public final class RendererTuner {
             m.put(FlagshipPrefs.RENDERER_EXPENSIVE_GUARD, false);
             m.put(FlagshipPrefs.RENDERER_FALLBACK_COLOR, false);
             m.put(FlagshipPrefs.RENDERER_SHADER_BOOST, true);
-            m.put(FlagshipPrefs.RENDERER_TUNE_SYSTEMUI, false);
+            m.put(FlagshipPrefs.RENDERER_TUNE_SYSTEMUI, true);
             m.put(FlagshipPrefs.RENDERER_OPT_ALGORITHM, true);
             m.put(FlagshipPrefs.RENDERER_DELTA_SKIP, false);
             m.put(FlagshipPrefs.RENDERER_BLUR_LEVEL_MODE, 12); // 0.50x/0.25x High-Res Gaussian
@@ -656,16 +657,27 @@ public final class RendererTuner {
             return MODE_SKIP;
         }
         if (low.contains("darken") || low.contains("grayratio") || low.contains("fallbackmaskopacity")) return MODE_DARKEN;
-        if (low.contains("blurscale") || low.contains("backgroundscale") || low.contains("downsample")
+        // NOTE: Do NOT classify plain setBlurScale/nSetBlurScale here — on Vivo OriginOS BlurGeometry.mScale is visual zoom!
+        if (low.contains("backgroundscale") || low.contains("downsample")
                 || low.contains("subsample") || low.contains("blurratio") || low.contains("samplesize")) return MODE_SCALE;
+        // MUST check iterationlevel BEFORE generic iteration so nSetBlurIterationLevel uses mBlurLevel bitmask (0/8/12)
+        if (low.contains("iterationlevel")) return MODE_BLUR_LEVEL;
         if (low.contains("iteration") || low.contains("passcount") || low.contains("blurpass")) return MODE_ITERATIONS;
-        if (low.contains("refreshrate") || low.contains("updatefreq") || low.contains("blurfps") || low.contains("blurinterval")) return MODE_FPS;
+        if (low.contains("refreshrate") || low.contains("updatefreq") || low.contains("blurfps")
+                || low.contains("maxfps") || low.contains("blurmaxfps") || low.contains("recordingframerate")
+                || low.contains("blurinterval")) return MODE_FPS;
         if (low.contains("bluralpha") || low.contains("crossfadealpha") || low.contains("blurbgalpha")
                 || low.contains("materialalpha") || low.contains("alphaandmaterialalpha")) return MODE_ALPHA;
         if (low.contains("blurparam") || low.contains("blurgeometry")) return MODE_PARAMS;
         if (low.contains("blurradius") || low.contains("blurbehind") || low.contains("wallpaperblur")
                 || low.contains("blureffectcustomized")) return MODE_RADIUS;
         return MODE_SKIP;
+    }
+
+    private static boolean isScopeActive(String scope) {
+        if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return false;
+        if (SCOPE_SYSTEMUI.equals(scope) && !shouldTuneSystemUi()) return false;
+        return true;
     }
 
     private static String modeLabel(int mode) {
@@ -675,6 +687,7 @@ public final class RendererTuner {
             case MODE_DARKEN: return "darken";
             case MODE_ALPHA: return "alpha";
             case MODE_ITERATIONS: return "iterations";
+            case MODE_BLUR_LEVEL: return "blurLevel";
             case MODE_NOISE: return "noise";
             case MODE_FPS: return "fps";
             case MODE_FALLBACK: return "fallback";
@@ -739,7 +752,7 @@ public final class RendererTuner {
             XposedBridge.hookMethod(m, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                    if (!isScopeActive(scope)) return;
                     if (isBoolGetter && mode == MODE_NOISE) {
                         if (!isBlurNoiseEnabled() || !isTargetEnabled(targetKey)) {
                             param.setResult(false);
@@ -748,6 +761,17 @@ public final class RendererTuner {
                         return;
                     }
                     if (param.args == null || param.args.length == 0) return;
+
+                    // Special case: RenderNode.nSetBlurNoiseBitmapHandle(long renderNodePtr, long noiseHandle)
+                    if (mode == MODE_NOISE && "nSetBlurNoiseBitmapHandle".equals(m.getName())
+                            && param.args.length == 2 && param.args[1] instanceof Long) {
+                        long handle = (Long) param.args[1];
+                        if (!isBlurNoiseEnabled() && handle != 0L) {
+                            param.args[1] = 0L;
+                            recordHit(layer, gateName, "handle", "0");
+                        }
+                        return;
+                    }
 
                     boolean targetOn = isTargetEnabled(targetKey);
                     boolean changed = false;
@@ -809,6 +833,11 @@ public final class RendererTuner {
                                     singleTunedRadius = nv;
                                     radiusArgCount++;
                                 }
+                            } else if (mode == MODE_BLUR_LEVEL) {
+                                int levelMode = getBlurLevelMode();
+                                if (levelMode >= 0) {
+                                    nv = mapBlurLevelBitmask(rv, levelMode);
+                                }
                             } else if (mode == MODE_ITERATIONS) {
                                 nv = tuneIterations(rv);
                             } else if (mode == MODE_FPS) {
@@ -844,7 +873,7 @@ public final class RendererTuner {
 
                     if (changed) {
                         recordHit(layer, gateName, rawStr != null ? rawStr : "-", tunedStr != null ? tunedStr : "-");
-                        if (LOGGED_HIT_COUNT.getAndIncrement() < 16) {
+                        if (LOGGED_HIT_COUNT.getAndIncrement() < 24) {
                             XposedBridge.log(TAG + ": tuned " + gateName + " [" + modeStr + "] "
                                     + rawStr + " -> " + tunedStr);
                         }
@@ -853,7 +882,7 @@ public final class RendererTuner {
 
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                    if (!isScopeActive(scope)) return;
                     Object res = param.getResult();
                     if (res == null) return;
                     boolean targetOn = isTargetEnabled(targetKey);
@@ -873,7 +902,10 @@ public final class RendererTuner {
                         int rv = (Integer) res;
                         int nv = rv;
                         if (mode == MODE_RADIUS && rv > 0 && rv < 1000) nv = targetOn ? tuneRadiusInt(rv, scope) : 0;
-                        else if (mode == MODE_ITERATIONS) nv = tuneIterations(rv);
+                        else if (mode == MODE_BLUR_LEVEL) {
+                            int levelMode = getBlurLevelMode();
+                            if (levelMode >= 0) nv = mapBlurLevelBitmask(rv, levelMode);
+                        } else if (mode == MODE_ITERATIONS) nv = tuneIterations(rv);
                         else if (mode == MODE_FPS) nv = isInterval ? tuneIntervalMs(rv) : tuneRefreshRate(rv);
                         if (nv != rv) {
                             param.setResult(nv);
@@ -897,7 +929,7 @@ public final class RendererTuner {
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                        if (!isScopeActive(scope)) return;
                         if (param.args == null || param.args.length < 2) return;
                         if (!(param.args[0] instanceof Float) || !(param.args[1] instanceof Float)) return;
                         float rx = (Float) param.args[0];
@@ -1025,8 +1057,17 @@ public final class RendererTuner {
             if (fRad != null && fRad.getType() == float.class) {
                 fRad.setAccessible(true);
                 float raw = fRad.getFloat(geo);
-                float tuned = isTargetEnabled(TARGET_IVIVOBLUR) ? tuneRadiusFloat(raw, scope) : 0f;
-                if (Math.abs(tuned - raw) > 0.01f) {
+                float tuned;
+                if (!isTargetEnabled(TARGET_IVIVOBLUR) || getMaxRadiusPx() <= 0) {
+                    tuned = 0f;
+                } else if (raw > 0f && raw <= 1.0f) {
+                    // BlurMaterial.resolveBlurGeometryByStyle sets mBlurRadius as a normalized 0..1 ratio (e.g. 0.4, 0.9)
+                    float scale = getBlurRadiusScale();
+                    tuned = scale <= 0.005f ? 0f : clamp(raw * scale, 0f, 1f);
+                } else {
+                    tuned = tuneRadiusFloat(raw, scope);
+                }
+                if (Math.abs(tuned - raw) > 0.005f) {
                     fRad.setFloat(geo, tuned);
                 }
             }
@@ -1053,7 +1094,7 @@ public final class RendererTuner {
                     XposedBridge.hookMethod(mChoose, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                            if (!isScopeActive(scope)) return;
                             int mode = getBlurLevelMode();
                             if (mode >= 0 && param.args != null && param.args.length >= 2 && param.args[1] instanceof Integer) {
                                 int cur = (Integer) param.args[1];
@@ -1076,7 +1117,7 @@ public final class RendererTuner {
                     XposedBridge.hookMethod(mFps, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                            if (!isScopeActive(scope)) return;
                             int limit = getFpsLimit();
                             if (limit > 0 && param.args != null && param.args.length >= 1 && param.args[0] instanceof Integer) {
                                 int cur = (Integer) param.args[0];
@@ -1098,7 +1139,7 @@ public final class RendererTuner {
                     XposedBridge.hookMethod(mLvl, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                            if (!isScopeActive(scope)) return;
                             int pref = getLrFrameRateLevel();
                             if (pref >= 0 && param.args != null && param.args.length >= 1 && param.args[0] instanceof Integer) {
                                 int cur = (Integer) param.args[0];
@@ -1120,7 +1161,7 @@ public final class RendererTuner {
                     XposedBridge.hookMethod(mMax, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                            if (!isScopeActive(scope)) return;
                             int limit = getFpsLimit();
                             if (limit > 0 && param.args != null && param.args.length >= 2 && param.args[1] instanceof Integer) {
                                 int cur = (Integer) param.args[1];
@@ -1142,7 +1183,7 @@ public final class RendererTuner {
                     XposedBridge.hookMethod(mForce, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                            if (!isScopeActive(scope)) return;
                             if (!isForceRecordingEnabled() && param.args != null && param.args.length >= 1
                                     && Boolean.TRUE.equals(param.args[0])) {
                                 param.args[0] = Boolean.FALSE;
@@ -1161,7 +1202,7 @@ public final class RendererTuner {
                     XposedBridge.hookMethod(mUl, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                            if (!isScopeActive(scope)) return;
                             if (param.args != null && param.args.length >= 2 && param.args[1] instanceof Boolean) {
                                 boolean cur = (Boolean) param.args[1];
                                 boolean next = isDrawOnUnderlayEnabled();
@@ -1183,7 +1224,7 @@ public final class RendererTuner {
                     XposedBridge.hookMethod(mSup, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                            if (!isScopeActive(scope)) return;
                             if (!isGpuFreqBoostEnabled() && param.args != null && param.args.length >= 1
                                     && Boolean.FALSE.equals(param.args[0])) {
                                 param.args[0] = Boolean.TRUE;
@@ -1201,7 +1242,7 @@ public final class RendererTuner {
                     XposedBridge.hookMethod(m, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                            if (!isScopeActive(scope)) return;
                             if (param.args == null) return;
                             for (Object a : param.args) {
                                 if (a != null && a.getClass().getName().contains("BlurGeometry")) {
@@ -1224,7 +1265,7 @@ public final class RendererTuner {
                     XposedBridge.hookMethod(mCalc, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                            if (!isScopeActive(scope)) return;
                             int limit = getFpsLimit();
                             if (limit > 0 && param.getResult() instanceof Integer) {
                                 int cur = (Integer) param.getResult();
@@ -1248,7 +1289,7 @@ public final class RendererTuner {
                     XposedBridge.hookMethod(m, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                            if (!isScopeActive(scope)) return;
                             if (param.args != null && param.args.length >= 1 && param.args[0] != null) {
                                 tuneBlurGeometryFields(param.args[0], scope);
                             }
@@ -1268,7 +1309,7 @@ public final class RendererTuner {
                         XposedBridge.hookMethod(m, new XC_MethodHook() {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) {
-                                if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                                if (!isScopeActive(scope)) return;
                                 if (!isGpuFreqBoostEnabled()) {
                                     param.setResult(Boolean.FALSE);
                                 }
@@ -1284,7 +1325,7 @@ public final class RendererTuner {
                     XposedBridge.hookMethod(mFb, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                            if (!isScopeActive(scope)) return;
                             if (param.getResult() instanceof Float) {
                                 float cur = (Float) param.getResult();
                                 float tuned = tuneMaterialAlpha(cur);
@@ -1312,7 +1353,7 @@ public final class RendererTuner {
                     XposedBridge.hookMethod(m, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!FlagshipPrefs.isEnabled(FlagshipPrefs.BASE_MASTER, true)) return;
+                            if (!isScopeActive(scope)) return;
                             int mode = getBlurLevelMode();
                             if (mode >= 0 && param.args != null && param.args.length >= 1 && param.args[0] instanceof Integer) {
                                 int cur = (Integer) param.args[0];
@@ -1326,6 +1367,52 @@ public final class RendererTuner {
                     });
                 }
             }
+        }
+
+        // F. Direct RenderNode JNI gates verified on V2336 / OriginOS 6 (vivo_blur_diag2)
+        Class<?> rn = findAnyClass("android.graphics.RenderNode", cl);
+        if (rn != null) {
+            try {
+                Method mEff = rn.getDeclaredMethod("nSetBlurEffect", long.class, int.class, boolean.class, boolean.class, boolean.class);
+                if (HOOKED_MEMBERS.add(mEff)) {
+                    recordGate(layer, "RenderNode.nSetBlurEffect", "optKawase");
+                    XposedBridge.hookMethod(mEff, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!isScopeActive(scope)) return;
+                            if (param.args != null && param.args.length >= 3 && param.args[2] instanceof Boolean) {
+                                boolean cur = (Boolean) param.args[2];
+                                boolean next = isOptKawaseEnabled();
+                                if (cur != next) {
+                                    param.args[2] = next;
+                                    recordHit(layer, "RenderNode.nSetBlurEffect", String.valueOf(cur), String.valueOf(next));
+                                }
+                            }
+                        }
+                    });
+                }
+            } catch (Throwable ignored) {}
+
+            try {
+                Method mRnUl = rn.getDeclaredMethod("nSetBlurDrawOnHwUnderlay", long.class, boolean.class);
+                if (HOOKED_MEMBERS.add(mRnUl)) {
+                    recordGate(layer, "RenderNode.nSetBlurDrawOnHwUnderlay", "bool");
+                    XposedBridge.hookMethod(mRnUl, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!isScopeActive(scope)) return;
+                            if (param.args != null && param.args.length >= 2 && param.args[1] instanceof Boolean) {
+                                boolean cur = (Boolean) param.args[1];
+                                boolean next = isDrawOnUnderlayEnabled();
+                                if (cur != next) {
+                                    param.args[1] = next;
+                                    recordHit(layer, "RenderNode.nSetBlurDrawOnHwUnderlay", String.valueOf(cur), String.valueOf(next));
+                                }
+                            }
+                        }
+                    });
+                }
+            } catch (Throwable ignored) {}
         }
     }
 
