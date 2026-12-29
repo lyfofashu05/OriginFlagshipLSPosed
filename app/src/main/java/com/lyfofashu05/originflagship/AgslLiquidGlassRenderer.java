@@ -991,8 +991,7 @@ public final class AgslLiquidGlassRenderer {
         // 2. Cleanly cap Android's native BackgroundBlurDrawable.setBlurRadius to our slider
         try {
             Class<?> bbd = Class.forName("com.android.internal.graphics.drawable.BackgroundBlurDrawable", false, cl);
-            Method mSetR = bbd.getDeclaredMethod("setBlurRadius", int.class);
-            XposedBridge.hookMethod(mSetR, new XC_MethodHook() {
+            XposedBridge.hookAllMethods(bbd, "setBlurRadius", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (!isEngineActive() || param.args == null || param.args.length < 1) return;
