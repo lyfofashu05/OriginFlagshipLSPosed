@@ -242,7 +242,7 @@ public final class Kyant0ClockRenderer {
         // Require substantial glyph size so tiny status bar/notification numbers are never touched
         float density = (v.getResources() != null && v.getResources().getDisplayMetrics() != null)
                 ? v.getResources().getDisplayMetrics().density : 3f;
-        if (tv.getTextSize() < 34f * density) return false;
+        if (tv.getTextSize() < 24f * density) return false;
 
         Object cur = v;
         for (int depth = 0; depth < 7 && cur instanceof View; depth++) {
@@ -253,13 +253,30 @@ public final class Kyant0ClockRenderer {
                     || cn.contains("keyguardclock")
                     || cn.contains("timefont")
                     || cn.contains("timeview")
-                    || cn.contains("preview") && cn.contains("time")
+                    || (cn.contains("preview") && cn.contains("time"))
                     || cn.contains("vivonotadjustfontweighttextview")) {
                 return true;
             }
             cur = ((View) cur).getParent();
         }
         return false;
+    }
+
+    private static final java.util.concurrent.atomic.AtomicInteger sFileLogCount =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+
+    private static void logDiag(Context ctx, String msg) {
+        XposedBridge.log(TAG + ": " + msg);
+        if (ctx == null || sFileLogCount.getAndIncrement() >= 12) return;
+        try {
+            java.io.File dir = ctx.getCacheDir();
+            if (dir == null) return;
+            java.io.File f = new java.io.File(dir, "kyant_clock.log");
+            try (java.io.FileWriter fw = new java.io.FileWriter(f, true)) {
+                fw.write(msg);
+                fw.write('\n');
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static RuntimeShader getShader() {
@@ -337,6 +354,28 @@ public final class Kyant0ClockRenderer {
         } catch (Throwable ignored) {}
 
         if (raw == null || raw.isRecycled() || raw.getWidth() <= 16 || raw.getHeight() <= 16) {
+            if (sWpShader != null) return sWpShader;
+            // Guaranteed luminous glass gradient fallback (never silently fall back to stock when live/theme wallpaper hides FD!)
+            try {
+                int tw = Math.max(64, Math.round(sw * WALLPAPER_SCALE));
+                int th = Math.max(64, Math.round(sh * WALLPAPER_SCALE));
+                Bitmap fb = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
+                Canvas fc = new Canvas(fb);
+                Paint gp = new Paint(Paint.ANTI_ALIAS_FLAG);
+                gp.setShader(new android.graphics.LinearGradient(
+                        0f, 0f, tw, th,
+                        new int[]{0xFFB8D8F8, 0xFFEAF3FF, 0xFF9EC5E8, 0xFF6B8F71},
+                        new float[]{0f, 0.38f, 0.68f, 1f},
+                        Shader.TileMode.CLAMP
+                ));
+                fc.drawRect(0f, 0f, tw, th, gp);
+                sScaledWp = fb;
+                sWpShader = new BitmapShader(fb, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                sWpW = sw;
+                sWpH = sh;
+                sWpId = curId;
+                logDiag(appCtx, "wallpaper=fallback_gradient");
+            } catch (Throwable ignored) {}
             return sWpShader;
         }
 
@@ -359,6 +398,7 @@ public final class Kyant0ClockRenderer {
             sWpW = sw;
             sWpH = sh;
             sWpId = curId;
+            logDiag(appCtx, "wallpaper=loaded " + tw + "x" + th + " id=" + curId);
         } catch (Throwable ignored) {}
 
         return sWpShader;
@@ -482,7 +522,7 @@ public final class Kyant0ClockRenderer {
         sDrawPaint.setShader(null);
 
         if (sRenderLogs.getAndIncrement() < 6) {
-            XposedBridge.log(TAG + ": rendered '" + mask.text + "' " + w + "x" + h
+            logDiag(tv.getContext(), "rendered '" + mask.text + "' " + w + "x" + h
                     + " view=" + tv.getClass().getSimpleName());
         }
         return true;
