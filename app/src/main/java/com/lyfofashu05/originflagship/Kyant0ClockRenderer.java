@@ -226,13 +226,17 @@ public final class Kyant0ClockRenderer {
         return clamp(rawCa * 0.0036f, 0f, 0.026f);
     }
 
-    /** Symmetric 4-tap backdrop frost blur radius in background pixels (0 .. 48). */
-    public static float getBlurPx() {
-        float rawBlur = FlagshipPrefs.getFloat(
+    /** Raw Backdrop Blur slider value (0 .. 32 px) used to control Vivo's native pre-blur on clock views. */
+    public static float getRawBlurRadius() {
+        return clamp(FlagshipPrefs.getFloat(
                 FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS,
                 FlagshipPrefs.DEF_KYANT_CLOCK_BLUR_RADIUS
-        );
-        return clamp(rawBlur * 1.5f, 0f, 48f);
+        ), 0f, 32f);
+    }
+
+    /** Symmetric 4-tap backdrop frost blur radius in background pixels (0 .. 48). */
+    public static float getBlurPx() {
+        return clamp(getRawBlurRadius() * 1.35f, 0f, 44f);
     }
 
     /** Specular rim & caustic intensity (0 .. 2.4) driven by "Glass & Rim" slider. */
@@ -244,13 +248,14 @@ public final class Kyant0ClockRenderer {
         return clamp(rawRim, 0f, 2.4f);
     }
 
-    /** Frosted glass body tint opacity (0 .. 0.45). */
+    /** Frosted glass body tint opacity (0 .. 0.45); stays crystal-clear when blur is 0 px. */
     public static float getTintOpacity() {
         float rawTint = FlagshipPrefs.getFloat(
                 FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY,
                 FlagshipPrefs.DEF_KYANT_CLOCK_TINT_OPACITY
         );
-        return clamp(rawTint, 0f, 0.45f);
+        float blurMix = clamp(getRawBlurRadius() / 16f, 0f, 1f);
+        return clamp(rawTint * (0.12f + 0.88f * blurMix), 0f, 0.45f);
     }
 
     /** Color vibrance inside refracted digits (0.9 .. 1.9). */

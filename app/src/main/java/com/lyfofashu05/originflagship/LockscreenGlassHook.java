@@ -555,19 +555,42 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     }
                 });
 
-                // Cap heavy blur radius on Heads-Up popups without blocking SpaceSystem or border/rim lights
+                // Cap heavy blur radius on Heads-Up popups; drive native clock pre-blur directly from Backdrop Blur slider
                 for (Method m : vivoViewImpl.getDeclaredMethods()) {
                     if (m.isSynthetic() || m.isBridge()) continue;
                     String mName = m.getName();
                     if ("setLiquidGlassEffect".equals(mName) || "setLiquidGlassRimLight".equals(mName)) continue;
                     String lower = mName.toLowerCase(Locale.ROOT);
                     if ((lower.startsWith("set") || lower.startsWith("update")) && lower.contains("blurradius")) {
+                        final String loggedName = mName;
                         try {
                             XposedBridge.hookMethod(m, new XC_MethodHook() {
                                 @Override
                                 protected void beforeHookedMethod(MethodHookParam param) {
                                     Object v = null;
                                     try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
+                                    if (v instanceof View && Kyant0ClockRenderer.isEnabled()
+                                            && isKeyguardTimeView((View) v) && param.args != null) {
+                                        float target = Kyant0ClockRenderer.getRawBlurRadius();
+                                        for (int i = 0; i < param.args.length; i++) {
+                                            if (param.args[i] instanceof Integer) {
+                                                if (sDebugLogCount < 24) {
+                                                    sDebugLogCount++;
+                                                    Kyant0ClockRenderer.logDiag(((View) v).getContext(),
+                                                            "CLK_BLUR VivoViewImpl." + loggedName + " " + param.args[i] + "->" + Math.round(target));
+                                                }
+                                                param.args[i] = Math.round(target);
+                                            } else if (param.args[i] instanceof Float) {
+                                                if (sDebugLogCount < 24) {
+                                                    sDebugLogCount++;
+                                                    Kyant0ClockRenderer.logDiag(((View) v).getContext(),
+                                                            "CLK_BLUR VivoViewImpl." + loggedName + " " + param.args[i] + "->" + target);
+                                                }
+                                                param.args[i] = target;
+                                            }
+                                        }
+                                        return;
+                                    }
                                     if (isInsideHeadsUpRow(v) && param.args != null) {
                                         for (int i = 0; i < param.args.length; i++) {
                                             if (param.args[i] instanceof Integer && (Integer) param.args[i] > MAX_HEADSUP_BLUR_RADIUS) {
@@ -847,6 +870,42 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         }
                     }
                 });
+                for (Method dm : kgBlurDelegator.getDeclaredMethods()) {
+                    if (dm.isSynthetic() || dm.isBridge()) continue;
+                    String dName = dm.getName();
+                    if (!dName.toLowerCase(Locale.ROOT).contains("blurradius")) continue;
+                    final String loggedName = dName;
+                    try {
+                        XposedBridge.hookMethod(dm, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (!Kyant0ClockRenderer.isEnabled() || param.args == null || param.args.length < 2) return;
+                                if (!(param.args[0] instanceof View)) return;
+                                View v = (View) param.args[0];
+                                if (!isKeyguardTimeView(v)) return;
+                                float target = Kyant0ClockRenderer.getRawBlurRadius();
+                                for (int i = 1; i < param.args.length; i++) {
+                                    if (param.args[i] instanceof Integer) {
+                                        if (sDebugLogCount < 24) {
+                                            sDebugLogCount++;
+                                            Kyant0ClockRenderer.logDiag(v.getContext(),
+                                                    "CLK_BLUR Delegator." + loggedName + " " + param.args[i] + "->" + Math.round(target));
+                                        }
+                                        param.args[i] = Math.round(target);
+                                    } else if (param.args[i] instanceof Float) {
+                                        if (sDebugLogCount < 24) {
+                                            sDebugLogCount++;
+                                            Kyant0ClockRenderer.logDiag(v.getContext(),
+                                                    "CLK_BLUR Delegator." + loggedName + " " + param.args[i] + "->" + target);
+                                        }
+                                        param.args[i] = target;
+                                    }
+                                }
+                            }
+                        });
+                        hooks++;
+                    } catch (Throwable ignored) {}
+                }
                 hooks += 4;
             } catch (Throwable ignored) {}
         }
