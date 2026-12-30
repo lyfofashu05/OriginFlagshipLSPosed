@@ -571,22 +571,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                     try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
                                     if (v instanceof View && Kyant0ClockRenderer.isEnabled()
                                             && isKeyguardTimeView((View) v) && param.args != null) {
-                                        float target = Kyant0ClockRenderer.getRawBlurRadius();
                                         for (int i = 0; i < param.args.length; i++) {
                                             if (param.args[i] instanceof Integer) {
-                                                if (sDebugLogCount < 24) {
-                                                    sDebugLogCount++;
-                                                    Kyant0ClockRenderer.logDiag(((View) v).getContext(),
-                                                            "CLK_BLUR VivoViewImpl." + loggedName + " " + param.args[i] + "->" + Math.round(target));
-                                                }
-                                                param.args[i] = Math.round(target);
+                                                param.args[i] = 0;
                                             } else if (param.args[i] instanceof Float) {
-                                                if (sDebugLogCount < 24) {
-                                                    sDebugLogCount++;
-                                                    Kyant0ClockRenderer.logDiag(((View) v).getContext(),
-                                                            "CLK_BLUR VivoViewImpl." + loggedName + " " + param.args[i] + "->" + target);
-                                                }
-                                                param.args[i] = target;
+                                                param.args[i] = 0f;
                                             }
                                         }
                                         return;
@@ -614,15 +603,13 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             Object v = null;
                             try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
                             if (v instanceof View && isKeyguardTimeView((View) v)) {
-                                float target = Kyant0ClockRenderer.getRawBlurRadius();
-                                if (sDebugLogCount < 32) {
+                                // ALWAYS 0 so Vivo skips heavy native pre-blur; Kyant0 AGSL renders ALL blur smoothly 0->32px!
+                                if (sDebugLogCount < 20) {
                                     sDebugLogCount++;
                                     Kyant0ClockRenderer.logDiag(((View) v).getContext(),
-                                            "TIME_BLUR chooseMaterialBlurIteration " + param.args[0] + " target=" + target);
+                                            "PREBLUR_ZERO iter=" + param.args[0] + "->0 agslBlur=" + Kyant0ClockRenderer.getBlurPx());
                                 }
-                                if (target <= 0.5f) {
-                                    param.args[0] = 0;
-                                }
+                                param.args[0] = 0;
                             }
                         }
                     });
@@ -893,8 +880,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     }
                 });
                 // Exact clock blur entry points discovered in vivo_clock_bg_blur dump:
-                //   updateTimeBlurCustomized(View, int, int, RuntimeShader, float, float)
-                //   setMaterialCustomized(View, float blurRadius, ...)
+                // ALWAYS zero Vivo's native pre-blur so uBackground stays razor-sharp & lightweight!
+                // All blur (0 -> 32px) is rendered smoothly inside KYANT0_VIVO_SDF_AGSL.
                 try {
                     XposedBridge.hookAllMethods(kgBlurDelegator, "updateTimeBlurCustomized", new XC_MethodHook() {
                         @Override
@@ -902,22 +889,14 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if (!Kyant0ClockRenderer.isEnabled() || param.args == null || param.args.length < 6) return;
                             if (!(param.args[0] instanceof View)) return;
                             View v = (View) param.args[0];
-                            float target = Kyant0ClockRenderer.getRawBlurRadius();
-                            if (sDebugLogCount < 32) {
+                            if (sDebugLogCount < 24) {
                                 sDebugLogCount++;
                                 Kyant0ClockRenderer.logDiag(v.getContext(),
-                                        "TIME_BLUR updateTimeBlurCustomized i1=" + param.args[1]
-                                                + " i2=" + param.args[2]
-                                                + " f1=" + param.args[4]
-                                                + " f2=" + param.args[5]
-                                                + " -> target=" + target);
+                                        "PREBLUR_ZERO updateTimeBlurCustomized f1=" + param.args[4]
+                                                + " f2=" + param.args[5] + "->0");
                             }
-                            if (param.args[4] instanceof Float) {
-                                param.args[4] = target;
-                            }
-                            if (target <= 0.5f && param.args[5] instanceof Float) {
-                                param.args[5] = 0f;
-                            }
+                            if (param.args[4] instanceof Float) param.args[4] = 0f;
+                            if (param.args[5] instanceof Float) param.args[5] = 0f;
                         }
                     });
                     hooks++;
@@ -931,18 +910,12 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if (!(param.args[0] instanceof View)) return;
                             View v = (View) param.args[0];
                             if (!isKeyguardTimeView(v)) return;
-                            float target = Kyant0ClockRenderer.getRawBlurRadius();
-                            if (sDebugLogCount < 32) {
+                            if (sDebugLogCount < 24) {
                                 sDebugLogCount++;
                                 Kyant0ClockRenderer.logDiag(v.getContext(),
-                                        "TIME_BLUR setMaterialCustomized f1=" + param.args[1]
-                                                + " f2=" + param.args[2]
-                                                + " i1=" + (param.args.length > 3 ? param.args[3] : "?")
-                                                + " -> target=" + target);
+                                        "PREBLUR_ZERO setMaterialCustomized f1=" + param.args[1] + "->0");
                             }
-                            if (param.args[1] instanceof Float) {
-                                param.args[1] = target;
-                            }
+                            if (param.args[1] instanceof Float) param.args[1] = 0f;
                         }
                     });
                     hooks++;
@@ -952,7 +925,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     if (dm.isSynthetic() || dm.isBridge()) continue;
                     String dName = dm.getName();
                     if (!dName.toLowerCase(Locale.ROOT).contains("blurradius")) continue;
-                    final String loggedName = dName;
                     try {
                         XposedBridge.hookMethod(dm, new XC_MethodHook() {
                             @Override
@@ -961,22 +933,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                 if (!(param.args[0] instanceof View)) return;
                                 View v = (View) param.args[0];
                                 if (!isKeyguardTimeView(v)) return;
-                                float target = Kyant0ClockRenderer.getRawBlurRadius();
                                 for (int i = 1; i < param.args.length; i++) {
                                     if (param.args[i] instanceof Integer) {
-                                        if (sDebugLogCount < 32) {
-                                            sDebugLogCount++;
-                                            Kyant0ClockRenderer.logDiag(v.getContext(),
-                                                    "CLK_BLUR Delegator." + loggedName + " " + param.args[i] + "->" + Math.round(target));
-                                        }
-                                        param.args[i] = Math.round(target);
+                                        param.args[i] = 0;
                                     } else if (param.args[i] instanceof Float) {
-                                        if (sDebugLogCount < 32) {
-                                            sDebugLogCount++;
-                                            Kyant0ClockRenderer.logDiag(v.getContext(),
-                                                    "CLK_BLUR Delegator." + loggedName + " " + param.args[i] + "->" + target);
-                                        }
-                                        param.args[i] = target;
+                                        param.args[i] = 0f;
                                     }
                                 }
                             }

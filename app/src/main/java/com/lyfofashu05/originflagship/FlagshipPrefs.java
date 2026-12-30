@@ -41,6 +41,8 @@ public final class FlagshipPrefs {
     // Kyant0 Lockscreen Clock Renderer (ONLY affects Lockscreen + Editor clock digits)
     public static final String KYANT_CLOCK_ENABLED = "kyant_clock_enabled";
     public static final String KYANT_CLOCK_DEPTH_EFFECT = "kyant_clock_depth_effect";
+    public static final String KYANT_CLOCK_DEPTH_STRENGTH = "kyant_clock_depth_strength";
+    public static final String KYANT_CLOCK_GYRO_LIGHT = "kyant_clock_gyro_light";
     public static final String KYANT_CLOCK_REFRACTION_HEIGHT = "kyant_clock_refraction_height";
     public static final String KYANT_CLOCK_REFRACTION_AMOUNT = "kyant_clock_refraction_amount";
     public static final String KYANT_CLOCK_CHROMATIC_ABERRATION = "kyant_clock_chromatic_aberration";
@@ -52,13 +54,15 @@ public final class FlagshipPrefs {
 
     public static final boolean DEF_KYANT_CLOCK_ENABLED = true;
     public static final boolean DEF_KYANT_CLOCK_DEPTH_EFFECT = true;
-    public static final float DEF_KYANT_CLOCK_REFRACTION_HEIGHT = 16f;
-    public static final float DEF_KYANT_CLOCK_REFRACTION_AMOUNT = 18f;
-    public static final float DEF_KYANT_CLOCK_CHROMATIC_ABERRATION = 3.0f;
-    public static final float DEF_KYANT_CLOCK_BLUR_RADIUS = 8f;
-    public static final float DEF_KYANT_CLOCK_TINT_OPACITY = 0.18f;
-    public static final float DEF_KYANT_CLOCK_VIBRANCE = 1.38f;
-    public static final float DEF_KYANT_CLOCK_RIM_INTENSITY = 1.15f;
+    public static final float DEF_KYANT_CLOCK_DEPTH_STRENGTH = 0.65f;
+    public static final boolean DEF_KYANT_CLOCK_GYRO_LIGHT = true;
+    public static final float DEF_KYANT_CLOCK_REFRACTION_HEIGHT = 24f;
+    public static final float DEF_KYANT_CLOCK_REFRACTION_AMOUNT = 28f;
+    public static final float DEF_KYANT_CLOCK_CHROMATIC_ABERRATION = 4.8f;
+    public static final float DEF_KYANT_CLOCK_BLUR_RADIUS = 0f;
+    public static final float DEF_KYANT_CLOCK_TINT_OPACITY = 0.04f;
+    public static final float DEF_KYANT_CLOCK_VIBRANCE = 1.28f;
+    public static final float DEF_KYANT_CLOCK_RIM_INTENSITY = 1.20f;
     public static final float DEF_KYANT_CLOCK_EDGE_SOFTNESS = 2.0f;
 
     private static final Map<String, String> RAW_CACHE = new ConcurrentHashMap<>();
