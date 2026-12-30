@@ -410,6 +410,10 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         if (param.args == null || param.args.length < 1 || !(param.args[0] instanceof String)) return;
                         String src = (String) param.args[0];
                         if (src.contains(Kyant0ClockRenderer.SHADER_MARKER)) {
+                            if (param.hasThrowable()) {
+                                Kyant0ClockRenderer.logDiag(null, "RT_ERR: " + param.getThrowable());
+                                return;
+                            }
                             Kyant0ClockRenderer.trackAndApply(
                                     param.thisObject,
                                     sIsThemeEditorProcess ? "theme" : "systemui"
@@ -427,6 +431,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if ((Float) param.args[1] < 1.25f) param.args[1] = 1.25f;
                         } else if ("uGlobalIntensity".equals(uName) && param.args.length == 2 && param.args[1] instanceof Float) {
                             float v = (Float) param.args[1];
+                            if (sDebugLogCount < 16) {
+                                sDebugLogCount++;
+                                Kyant0ClockRenderer.logDiag(null, "uGlobalIntensity=" + v
+                                        + " tracked=" + Kyant0ClockRenderer.isTrackedShader(param.thisObject));
+                            }
                             if (v > 0f && v < 1.0f) param.args[1] = 1.0f;
                         } else if ("uMaskColor".equals(uName) && param.args.length == 5 && param.args[4] instanceof Float) {
                             float a = (Float) param.args[4];

@@ -229,6 +229,7 @@ public final class Kyant0ClockRenderer {
         @Override protected Boolean initialValue() { return Boolean.FALSE; }
     };
     private static final AtomicInteger sFileLogCount = new AtomicInteger(0);
+    private static volatile File sLastCacheDir = null;
 
     private Kyant0ClockRenderer() {}
 
@@ -245,16 +246,16 @@ public final class Kyant0ClockRenderer {
                 FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT,
                 FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_HEIGHT
         );
-        return clamp(rawHeight / 26f, 0f, 1.35f);
+        return clamp(rawHeight / 22f, 0f, 1.35f);
     }
 
-    /** RGB chromatic dispersion UV offset 0.0 .. 0.022. */
+    /** RGB chromatic dispersion UV offset 0.0 .. 0.026. */
     public static float getDispersionUv() {
         float rawCa = FlagshipPrefs.getFloat(
                 FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION,
                 FlagshipPrefs.DEF_KYANT_CLOCK_CHROMATIC_ABERRATION
         );
-        return clamp(rawCa * 0.0028f, 0f, 0.024f);
+        return clamp(rawCa * 0.0036f, 0f, 0.026f);
     }
 
     /** Fast 9-tap backdrop blur radius in background pixels (0 .. 18). */
@@ -263,10 +264,10 @@ public final class Kyant0ClockRenderer {
                 FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS,
                 FlagshipPrefs.DEF_KYANT_CLOCK_BLUR_RADIUS
         );
-        return clamp(rawBlur * 0.52f, 0f, 18f);
+        return clamp(rawBlur * 0.55f, 0f, 18f);
     }
 
-    /** Specular rim & caustic intensity (0 .. 2.2) driven by "Glass & Rim" slider. */
+    /** Specular rim & caustic intensity (0 .. 2.4) driven by "Glass & Rim" slider. */
     public static float getRimStrength() {
         float rawRim = FlagshipPrefs.getFloat(
                 FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY,
@@ -317,8 +318,11 @@ public final class Kyant0ClockRenderer {
         if (rtShader == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
         TRACKED_SHADERS.put(rtShader, Boolean.TRUE);
         applyUniformsInternal(rtShader, null);
-        logDiag(null, "hijacked RuntimeShader (" + tag + ") refr=" + getRefractionFactor()
-                + " blur=" + getBlurPx() + " rim=" + getRimStrength());
+        logDiag(null, "RT_OK(" + tag + ") refr=" + getRefractionFactor()
+                + " disp=" + getDispersionUv()
+                + " blur=" + getBlurPx()
+                + " rim=" + getRimStrength()
+                + " tint=" + getTintOpacity());
     }
 
     public static boolean isTrackedShader(Object rtShader) {
@@ -359,7 +363,7 @@ public final class Kyant0ClockRenderer {
                 rs.setFloatUniform("uKyantVibrance", vib);
             }
         } catch (Throwable t) {
-            logDiag(null, "uniform error: " + t);
+            logDiag(null, "UNIFORM_ERR: " + t);
         } finally {
             IN_UNIFORM_APPLY.set(Boolean.FALSE);
         }
@@ -367,9 +371,15 @@ public final class Kyant0ClockRenderer {
 
     public static void logDiag(Context ctx, String msg) {
         XposedBridge.log(TAG + ": " + msg);
-        if (sFileLogCount.getAndIncrement() >= 20) return;
+        if (ctx != null) {
+            try {
+                File cd = ctx.getCacheDir();
+                if (cd != null) sLastCacheDir = cd;
+            } catch (Throwable ignored) {}
+        }
+        if (sFileLogCount.getAndIncrement() >= 40) return;
         try {
-            File dir = (ctx != null) ? ctx.getCacheDir() : null;
+            File dir = (ctx != null) ? ctx.getCacheDir() : sLastCacheDir;
             if (dir != null) {
                 File f = new File(dir, "kyant_clock.log");
                 try (FileWriter fw = new FileWriter(f, true)) {
