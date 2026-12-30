@@ -90,24 +90,32 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         if (delegator == null || v == null || Boolean.TRUE.equals(IN_WIDGET_GLASS.get())) return;
         IN_WIDGET_GLASS.set(Boolean.TRUE);
         try {
-            patchFrameworkLiquidGlass(cl);
-            float rim = Kyant0ClockRenderer.getRimStrength();
-            XposedHelpers.callMethod(delegator, "setLiquidGlassEffect", v, 1.0f);
-            try {
-                XposedHelpers.callMethod(delegator, "setLiquidGlassRimLightIfNeeded", v, 1, Float.valueOf(rim));
-            } catch (Throwable ignored) {}
+            // Clear Vivo's stock flat blur/vibrancy & remove any squircle content glass halo immediately
+            IN_DEFERRED_CLEAR.set(Boolean.TRUE);
+            try { XposedHelpers.callMethod(delegator, "clearLiquidGlassEffect", v); } catch (Throwable ignored) {} finally { IN_DEFERRED_CLEAR.set(Boolean.FALSE); }
+            try { XposedHelpers.callMethod(delegator, "clearMaterial", v); } catch (Throwable ignored) {}
+
+            // Attach ultra-lightweight circular/capsule Kyant0 background drawable
+            // Child icons, rings & text draw 100% crisp ON TOP!
+            android.graphics.drawable.Drawable cur = v.getBackground();
+            if (!(cur instanceof Kyant0WidgetGlassDrawable)) {
+                v.setBackground(new Kyant0WidgetGlassDrawable(v));
+            } else {
+                cur.invalidateSelf();
+            }
+            v.invalidate();
+
             if (sDebugLogCount < 34) {
                 sDebugLogCount++;
                 Kyant0ClockRenderer.logDiag(v.getContext(),
-                        "WIDGET_KYANT_OK view=" + v.getClass().getSimpleName()
-                                + " w=" + v.getWidth() + " h=" + v.getHeight()
-                                + " rim=" + rim);
+                        "WIDGET_DRAWABLE_OK view=" + v.getClass().getSimpleName()
+                                + " w=" + v.getWidth() + " h=" + v.getHeight());
             }
         } catch (Throwable t) {
             if (sDebugLogCount < 34) {
                 sDebugLogCount++;
                 Kyant0ClockRenderer.logDiag(v.getContext(),
-                        "WIDGET_KYANT_ERR view=" + v.getClass().getSimpleName() + " err=" + t);
+                        "WIDGET_DRAWABLE_ERR view=" + v.getClass().getSimpleName() + " err=" + t);
             }
         } finally {
             IN_WIDGET_GLASS.set(Boolean.FALSE);
@@ -675,7 +683,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if (!(param.args[0] instanceof Integer)) return;
                             Object v = null;
                             try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
-                            if (v instanceof View && isKeyguardTimeOrWidgetView((View) v)) {
+                            if (v instanceof View && isKeyguardWidgetView((View) v)) {
+                                // Widget blur is handled 100% by Kyant0WidgetGlassDrawable (CPU 2-pass separable box blur)
+                                // Zero Vivo stock blur behind widgets!
+                                param.args[0] = 0;
+                            } else if (v instanceof View && isKeyguardTimeView((View) v)) {
                                 int orig = (Integer) param.args[0];
                                 int targetIter = Kyant0ClockRenderer.getHardwareBlurIterations(orig);
                                 if (sDebugLogCount < 20) {
@@ -1007,12 +1019,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     hooks++;
                 } catch (Throwable ignored) {}
 
-                // Also intercept direct setVibrancyEffect(View, RuntimeShader, int) on tracked widgets
-                // so Vivo never overwrites KYANT0_VIVO_SDF_AGSL back to flat shader_vibrancy_effect!
+                // Block stock flat shader_vibrancy_effect on lockscreen widgets & keep Kyant0WidgetGlassDrawable!
                 try {
                     XposedBridge.hookAllMethods(kgBlurDelegator, "setVibrancyEffect", new XC_MethodHook() {
                         @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
+                        protected void beforeHookedMethod(MethodHookParam param) {
                             if (Boolean.TRUE.equals(IN_WIDGET_GLASS.get())) return;
                             if (!Kyant0ClockRenderer.isEnabled() || param.args == null || param.args.length < 2) return;
                             if (!(param.args[0] instanceof View)) return;
@@ -1020,6 +1031,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if (!WIDGET_VIEWS.contains(v) && !isKeyguardWidgetView(v)) return;
                             WIDGET_VIEWS.add(v);
                             applyKyant0ToWidget(param.thisObject, v, cl);
+                            param.setResult(null);
                         }
                     });
                     hooks++;
@@ -1032,7 +1044,13 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if (!Kyant0ClockRenderer.isEnabled() || param.args == null || param.args.length < 3) return;
                             if (!(param.args[0] instanceof View)) return;
                             View v = (View) param.args[0];
-                            if (!isKeyguardTimeOrWidgetView(v)) return;
+                            if (isKeyguardWidgetView(v)) {
+                                // Kill stock Vivo blur behind widgets completely — Kyant0WidgetGlassDrawable handles blur!
+                                if (param.args[1] instanceof Float) param.args[1] = 0f;
+                                if (param.args[2] instanceof Float) param.args[2] = 0f;
+                                return;
+                            }
+                            if (!isKeyguardTimeView(v)) return;
                             if (param.args[1] instanceof Float) {
                                 float orig = (Float) param.args[1];
                                 float scaled = orig * Kyant0ClockRenderer.getBlurRatio();
