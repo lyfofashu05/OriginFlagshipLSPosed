@@ -980,14 +980,47 @@ public final class AgslLiquidGlassRenderer {
 
     private static boolean isQsGlassTarget(View v) {
         if (v == null) return false;
+        // NEVER draw a rounded box rim on TextViews, Clock, Date, or Lockscreen keyguard time elements!
+        if (v instanceof android.widget.TextView) return false;
         String cn = v.getClass().getName();
-        return cn.contains("systemuiplugin")
-                || cn.contains("VivoEffect")
-                || cn.contains("Qs")
-                || cn.contains("QS")
-                || cn.contains("MixMusic")
-                || cn.contains("PanelTile")
-                || cn.contains("VBlur");
+        String low = cn.toLowerCase(java.util.Locale.ROOT);
+        if (low.contains("keyguard")
+                || low.contains("clock")
+                || low.contains("date")
+                || low.contains("time")
+                || low.contains("battery")
+                || low.contains("statusbar")
+                || low.contains("notification")
+                || low.contains("lockscreen")) {
+            return false;
+        }
+        return low.contains("vivoqs")
+                || low.contains("qsseekbar")
+                || low.contains("mixmusic")
+                || low.contains("paneltile")
+                || low.contains("qstile")
+                || low.contains("vivoeffect")
+                || low.contains("vblurlinearlayout")
+                || low.contains("vblurframelayout")
+                || low.contains("vblurconstraintlayout");
+    }
+
+    private static float resolveExactCornerRadius(View v, int w, int h, float fallbackRadDp) {
+        int minDim = Math.min(w, h);
+        int maxDim = Math.max(w, h);
+        float density = (v.getResources() != null && v.getResources().getDisplayMetrics() != null)
+                ? v.getResources().getDisplayMetrics().density : 3f;
+        float minDp = minDim / Math.max(1f, density);
+        float aspect = (minDim > 0) ? ((float) maxDim / (float) minDim) : 1f;
+        // Perfect circle for square QS toggles (<= 96dp)
+        if (aspect <= 1.15f && minDp <= 96f) {
+            return minDim * 0.5f;
+        }
+        // Perfect capsule/pill for brightness/volume sliders & DND pills
+        if (aspect >= 1.75f && minDp <= 84f) {
+            return minDim * 0.5f;
+        }
+        return Math.min(dp(v, fallbackRadDp), minDim * 0.5f);
     }
 
     /**
@@ -995,7 +1028,7 @@ public final class AgslLiquidGlassRenderer {
      * NEVER replaces stock background, foreground, ripples, or child layout.
      */
     public static void attachKyant0Overlay(final View v, final float fallbackRadDp) {
-        if (v == null || !isEngineActive()) return;
+        if (v == null || !isEngineActive() || !isQsGlassTarget(v)) return;
         if (Boolean.TRUE.equals(v.getTag(TAG_KYANT0_OVERLAY))) return;
         v.setTag(TAG_KYANT0_OVERLAY, Boolean.TRUE);
 
@@ -1007,8 +1040,8 @@ public final class AgslLiquidGlassRenderer {
                 int w = v.getWidth();
                 int h = v.getHeight();
                 if (w <= 24 || h <= 24) return;
-                float rad = Math.min(dp(v, fallbackRadDp), Math.min(w, h) * 0.5f);
-                // Only draw crisp Kyant0 specular rim in overlay so foreground icons/text stay 100% razor sharp!
+                float rad = resolveExactCornerRadius(v, w, h, fallbackRadDp);
+                // Crisp Kyant0 specular rim in overlay so foreground icons/text stay 100% razor sharp
                 drawSoftRefractedRim(canvas, v, 0f, 0f, w, h, rad, v.getAlpha());
             }
 
