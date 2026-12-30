@@ -1,15 +1,13 @@
 package com.lyfofashu05.originflagship
 
-import android.content.Context
+import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -18,7 +16,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -27,7 +24,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,21 +37,19 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -95,25 +89,7 @@ data class PrimaryModuleItem(
     val accentColor: Color
 )
 
-private data class GateToggleItem(
-    val key: String,
-    val title: String,
-    val subtitle: String,
-    val defaultValue: Boolean
-)
-
-private data class TargetToggleItem(
-    val key: String,
-    val label: String
-)
-
-private data class PresetOption(
-    val id: String,
-    val label: String,
-    val accent: Color
-)
-
-// AGSL ambient liquid-glass mesh backdrop behind the grid so cards refract live luminous gradients
+// AGSL ambient liquid-glass mesh backdrop behind the 2x2 grid so cards refract live luminous gradients
 private const val AMBIENT_MESH_AGSL = """
 uniform float2 uSize;
 uniform float uIsDark;
@@ -136,64 +112,6 @@ half4 main(float2 fragCoord) {
     return half4(col, 1.0);
 }
 """
-
-private fun restartHookedProcesses(context: Context) {
-    try {
-        FlagshipPrefs.mirrorNow(context)
-        Runtime.getRuntime().exec(
-            arrayOf(
-                "su", "-c",
-                "killall com.android.systemui 2>/dev/null || true; am force-stop com.vivo.systemuiplugin 2>/dev/null || true; am force-stop com.android.launcher3 2>/dev/null || true; am force-stop com.bbk.launcher2 2>/dev/null || true"
-            )
-        )
-        Toast.makeText(context, "Applying hooks & reloading SystemUI...", Toast.LENGTH_SHORT).show()
-    } catch (t: Throwable) {
-        Toast.makeText(context, "Root restart failed: ${t.message}", Toast.LENGTH_SHORT).show()
-    }
-}
-
-private fun qualityLabel(level: Int): String = when (level) {
-    0 -> "0 · Minimal"
-    1 -> "1 · Low"
-    2 -> "2 · Balanced"
-    3 -> "3 · High"
-    else -> "4 · Ultra"
-}
-
-private fun presetLabel(id: String): String = when (id) {
-    FlagshipPrefs.PRESET_ULTRA_SMOOTH -> "ULTRA SMOOTH"
-    FlagshipPrefs.PRESET_BALANCED -> "BALANCED"
-    FlagshipPrefs.PRESET_SMOOTH_GLASS -> "SMOOTH GLASS"
-    FlagshipPrefs.PRESET_FLAGSHIP -> "FLAGSHIP"
-    else -> "CUSTOM"
-}
-
-private fun readGateDiagnostics(context: Context): Pair<String, String> {
-    return try {
-        val summary = Settings.Global.getString(context.contentResolver, RendererTuner.KEY_GATE_SUMMARY)
-            ?: "Waiting for SystemUI hook report..."
-        val report = Settings.Global.getString(context.contentResolver, RendererTuner.KEY_GATE_REPORT)
-            ?: "No gate hits recorded yet. Apply hooks and interact with QS, Recents, or Lockscreen."
-        summary to report
-    } catch (t: Throwable) {
-        "Unable to read Settings.Global" to (t.message ?: "Unknown error")
-    }
-}
-
-private fun probeDeviceBlurProps(): String {
-    return try {
-        val cmd = arrayOf(
-            "sh", "-c",
-            "getprop | grep -iE 'blur|vivo_blur|sfblurcache|window_blur_extension|tierlevel|product.series|lowram|spacesystem|dynamic_blur|static_blur|blurnoise|blurs_are_expensive' | sort; echo '---SF---'; dumpsys SurfaceFlinger 2>/dev/null | grep -iE 'RE GLES|RE Vulkan|GLES:|blur|supports_background' | head -n 16"
-        )
-        val proc = Runtime.getRuntime().exec(cmd)
-        val out = BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText() }
-        proc.waitFor()
-        if (out.isBlank()) "No readable blur props (try granting root or run tools/inspect_vivo_blur_gates.sh via adb)." else out.trim()
-    } catch (t: Throwable) {
-        "Probe failed: ${t.message}"
-    }
-}
 
 @Composable
 fun OriginFlagshipScreen() {
@@ -293,7 +211,19 @@ fun OriginFlagshipScreen() {
                     isActive = isActive,
                     enabledCount = enabledCount,
                     totalCount = modules.size,
-                    onRestartSystemUi = { restartHookedProcesses(context) }
+                    onRestartSystemUi = {
+                        try {
+                            Runtime.getRuntime().exec(
+                                arrayOf(
+                                    "su", "-c",
+                                    "killall com.android.systemui 2>/dev/null || true; am force-stop com.vivo.systemuiplugin 2>/dev/null || true; am force-stop com.android.launcher3 2>/dev/null || true; am force-stop com.bbk.launcher2 2>/dev/null || true"
+                                )
+                            )
+                            Toast.makeText(context, "Applying hooks & reloading SystemUI...", Toast.LENGTH_SHORT).show()
+                        } catch (t: Throwable) {
+                            Toast.makeText(context, "Root restart failed: ${t.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 )
             }
 
@@ -308,6 +238,7 @@ fun OriginFlagshipScreen() {
                     isDark = isDark,
                     onToggle = { newValue ->
                         if (module.key != FlagshipPrefs.BASE_MASTER && !baseEnabled && newValue) {
+                            // Auto-enable Flagship Base if user turns on a module while Base is off
                             toggleStates[FlagshipPrefs.BASE_MASTER] = true
                             FlagshipPrefs.setEnabled(context, FlagshipPrefs.BASE_MASTER, true)
                         }
@@ -317,669 +248,10 @@ fun OriginFlagshipScreen() {
                 )
             }
 
-            // Native Blur Renderer Tuner Section
             item(span = { GridItemSpan(2) }) {
-                RendererTunerSection(
-                    isDark = isDark,
-                    onApplyReload = { restartHookedProcesses(context) }
-                )
-            }
-
-            // Live Gate Inspector & Device Props Probe Section
-            item(span = { GridItemSpan(2) }) {
-                GateInspectorSection(isDark = isDark)
+                Kyant0ClockSettingsCard(isDark = isDark)
             }
         }
-    }
-}
-
-@Composable
-private fun glassCardFill(isDark: Boolean): Brush = if (isDark) {
-    Brush.linearGradient(listOf(Color(0x42182234), Color(0x28101724)))
-} else {
-    Brush.linearGradient(listOf(Color(0xB8FFFFFF), Color(0x78F0F7FF)))
-}
-
-@Composable
-private fun glassRimBorder(isDark: Boolean): Brush = Brush.linearGradient(
-    listOf(
-        if (isDark) Color(0x70FFFFFF) else Color(0xE6FFFFFF),
-        if (isDark) Color(0x18FFFFFF) else Color(0x45FFFFFF),
-        if (isDark) Color(0x387CC6FF) else Color(0x90CBE4FF)
-    )
-)
-
-@Composable
-private fun RendererTunerSection(
-    isDark: Boolean,
-    onApplyReload: () -> Unit
-) {
-    val context = LocalContext.current
-    val prefs = remember { FlagshipPrefs.getAppPrefs(context) }
-    val cardShape = RoundedCornerShape(30.dp)
-    val accent = Color(0xFF2B7FFF)
-
-    var engineMode by remember {
-        mutableStateOf(
-            prefs.getString(FlagshipPrefs.LG_ENGINE_MODE, FlagshipPrefs.DEF_LG_ENGINE_MODE)
-                ?: FlagshipPrefs.DEF_LG_ENGINE_MODE
-        )
-    }
-    var preset by remember {
-        mutableStateOf(
-            prefs.getString(FlagshipPrefs.RENDERER_PRESET, FlagshipPrefs.PRESET_BALANCED)
-                ?: FlagshipPrefs.PRESET_BALANCED
-        )
-    }
-    var blurRadiusPx by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LG_BLUR_RADIUS_PX, FlagshipPrefs.DEF_LG_BLUR_RADIUS_PX))
-    }
-    var renderScale by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LG_RENDER_SCALE, FlagshipPrefs.DEF_LG_RENDER_SCALE))
-    }
-    var fpsLimit by remember {
-        mutableIntStateOf(prefs.getInt(FlagshipPrefs.LG_FPS_LIMIT, FlagshipPrefs.DEF_LG_FPS_LIMIT))
-    }
-    var glassOpacity by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LG_GLASS_OPACITY, FlagshipPrefs.DEF_LG_GLASS_OPACITY))
-    }
-    var refractionStrength by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LG_REFRACTION_STRENGTH, FlagshipPrefs.DEF_LG_REFRACTION_STRENGTH))
-    }
-    var chromaticAberration by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LG_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_LG_CHROMATIC_ABERRATION))
-    }
-    var rimIntensity by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.RENDERER_RIM_INTENSITY, FlagshipPrefs.DEF_RIM_INTENSITY))
-    }
-    var vibrance by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LG_VIBRANCE, FlagshipPrefs.DEF_LG_VIBRANCE))
-    }
-
-    var replaceVivoBlur by remember {
-        mutableStateOf(prefs.getBoolean(FlagshipPrefs.LG_REPLACE_VIVO_BLUR, FlagshipPrefs.DEF_LG_REPLACE_VIVO_BLUR))
-    }
-    var useSystemBgBlur by remember {
-        mutableStateOf(prefs.getBoolean(FlagshipPrefs.LG_USE_SYSTEM_BG_BLUR, FlagshipPrefs.DEF_LG_USE_SYSTEM_BG_BLUR))
-    }
-    var useRefraction by remember {
-        mutableStateOf(prefs.getBoolean(FlagshipPrefs.LG_USE_REFRACTION, FlagshipPrefs.DEF_LG_USE_REFRACTION))
-    }
-    var useRim by remember {
-        mutableStateOf(prefs.getBoolean(FlagshipPrefs.LG_USE_RIM, FlagshipPrefs.DEF_LG_USE_RIM))
-    }
-
-    fun presetLabel(id: String): String = when (id) {
-        FlagshipPrefs.PRESET_ULTRA_SMOOTH -> "Ultra Smooth"
-        FlagshipPrefs.PRESET_SMOOTH_GLASS -> "Liquid Pro"
-        FlagshipPrefs.PRESET_FLAGSHIP -> "Max Glass"
-        FlagshipPrefs.PRESET_CUSTOM -> "Custom"
-        else -> "Balanced"
-    }
-
-    fun applyPreset(id: String) {
-        val map = AgslLiquidGlassRenderer.buildLiquidPresetMap(id)
-        FlagshipPrefs.commitAndMirror(context, map)
-        preset = id
-        engineMode = (map[FlagshipPrefs.LG_ENGINE_MODE] as? String) ?: engineMode
-        blurRadiusPx = (map[FlagshipPrefs.LG_BLUR_RADIUS_PX] as? Float) ?: blurRadiusPx
-        renderScale = (map[FlagshipPrefs.LG_RENDER_SCALE] as? Float) ?: renderScale
-        fpsLimit = (map[FlagshipPrefs.LG_FPS_LIMIT] as? Int) ?: fpsLimit
-        glassOpacity = (map[FlagshipPrefs.LG_GLASS_OPACITY] as? Float) ?: glassOpacity
-        refractionStrength = (map[FlagshipPrefs.LG_REFRACTION_STRENGTH] as? Float) ?: refractionStrength
-        chromaticAberration = (map[FlagshipPrefs.LG_CHROMATIC_ABERRATION] as? Float) ?: chromaticAberration
-        vibrance = (map[FlagshipPrefs.LG_VIBRANCE] as? Float) ?: vibrance
-        rimIntensity = (map[FlagshipPrefs.RENDERER_RIM_INTENSITY] as? Float) ?: rimIntensity
-        replaceVivoBlur = (map[FlagshipPrefs.LG_REPLACE_VIVO_BLUR] as? Boolean) ?: replaceVivoBlur
-        useSystemBgBlur = (map[FlagshipPrefs.LG_USE_SYSTEM_BG_BLUR] as? Boolean) ?: useSystemBgBlur
-        useRefraction = (map[FlagshipPrefs.LG_USE_REFRACTION] as? Boolean) ?: useRefraction
-        useRim = (map[FlagshipPrefs.LG_USE_RIM] as? Boolean) ?: useRim
-        Toast.makeText(context, "Liquid Glass: ${presetLabel(id)}", Toast.LENGTH_SHORT).show()
-    }
-
-    fun markCustomAndSync(key: String, value: Any) {
-        preset = FlagshipPrefs.PRESET_CUSTOM
-        val batch = HashMap<String, Any>()
-        batch[FlagshipPrefs.RENDERER_PRESET] = FlagshipPrefs.PRESET_CUSTOM
-        batch[key] = value
-        FlagshipPrefs.commitAndMirror(context, batch)
-    }
-
-    val titleColor = if (isDark) Color.White else Color(0xFF0D1B2A)
-    val subColor = if (isDark) Color(0xB3DCE8F8) else Color(0xFF415A77)
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(glassCardFill(isDark))
-            .border(width = 1.25.dp, brush = glassRimBorder(isDark), shape = cardShape)
-            .padding(20.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                Brush.linearGradient(listOf(Color(0xFF00B4D8), Color(0xFF7C3AED)))
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "Liquid Glass Engine",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = titleColor
-                        )
-                        Text(
-                            text = "Android AGSL + RenderEffect · ${presetLabel(preset)}",
-                            fontSize = 12.sp,
-                            color = subColor
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(accent.copy(alpha = if (isDark) 0.28f else 0.14f))
-                        .border(1.dp, accent.copy(alpha = 0.5f), CircleShape)
-                        .clickable { onApplyReload() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = "Apply",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = accent
-                    )
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Renderer Backend",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = subColor
-                )
-                val modes = listOf(
-                    Triple(FlagshipPrefs.LG_MODE_LIQUID, "Liquid Glass (AGSL)", Color(0xFF7C3AED)),
-                    Triple(FlagshipPrefs.LG_MODE_SYSTEM_BLUR, "System Blur", Color(0xFF10B981)),
-                    Triple(FlagshipPrefs.LG_MODE_STOCK, "Stock (Off)", Color(0xFF64748B))
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    modes.forEach { (id, label, chipColor) ->
-                        val selected = engineMode == id
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(
-                                    if (selected) chipColor.copy(alpha = if (isDark) 0.34f else 0.18f)
-                                    else if (isDark) Color(0x20FFFFFF) else Color(0x66FFFFFF)
-                                )
-                                .border(
-                                    1.dp,
-                                    if (selected) chipColor else if (isDark) Color(0x33FFFFFF) else Color(0xAAFFFFFF),
-                                    CircleShape
-                                )
-                                .clickable {
-                                    engineMode = id
-                                    markCustomAndSync(FlagshipPrefs.LG_ENGINE_MODE, id)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) chipColor else titleColor
-                            )
-                        }
-                    }
-                }
-            }
-
-            val presets = listOf(
-                Triple(FlagshipPrefs.PRESET_ULTRA_SMOOTH, "Ultra Smooth", Color(0xFF10B981)),
-                Triple(FlagshipPrefs.PRESET_BALANCED, "Balanced", Color(0xFF2B7FFF)),
-                Triple(FlagshipPrefs.PRESET_SMOOTH_GLASS, "Liquid Pro", Color(0xFF00B4D8)),
-                Triple(FlagshipPrefs.PRESET_FLAGSHIP, "Max Glass", Color(0xFF7C3AED))
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                presets.forEach { (id, label, chipColor) ->
-                    val selected = preset == id
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(
-                                if (selected) chipColor.copy(alpha = if (isDark) 0.34f else 0.18f)
-                                else if (isDark) Color(0x20FFFFFF) else Color(0x66FFFFFF)
-                            )
-                            .border(
-                                1.dp,
-                                if (selected) chipColor else if (isDark) Color(0x33FFFFFF) else Color(0xAAFFFFFF),
-                                CircleShape
-                            )
-                            .clickable { applyPreset(id) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) chipColor else titleColor
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = if (isDark) Color(0x1FFFFFFF) else Color(0x1A0F172A))
-
-            TunerSliderRow(
-                label = "Blur Radius",
-                valueText = "${blurRadiusPx.roundToInt()} px",
-                value = blurRadiusPx,
-                range = 0f..60f,
-                accent = accent,
-                isDark = isDark,
-                onValueChange = { blurRadiusPx = it },
-                onFinished = { markCustomAndSync(FlagshipPrefs.LG_BLUR_RADIUS_PX, blurRadiusPx) }
-            )
-
-            TunerSliderRow(
-                label = "Backdrop Scale (Smoothness)",
-                valueText = "${(renderScale * 100f).roundToInt()}%",
-                value = renderScale,
-                range = 0.15f..0.55f,
-                accent = Color(0xFF00B4D8),
-                isDark = isDark,
-                onValueChange = { renderScale = it },
-                onFinished = { markCustomAndSync(FlagshipPrefs.LG_RENDER_SCALE, renderScale) }
-            )
-
-            TunerSliderRow(
-                label = "Capture FPS Limit",
-                valueText = if (fpsLimit <= 0) "Unlimited" else "$fpsLimit fps",
-                value = fpsLimit.toFloat(),
-                range = 0f..120f,
-                steps = 7,
-                accent = Color(0xFF10B981),
-                isDark = isDark,
-                onValueChange = {
-                    val v = it.roundToInt()
-                    fpsLimit = when {
-                        v < 15 -> 0
-                        v < 38 -> 30
-                        v < 52 -> 45
-                        v < 75 -> 60
-                        v < 105 -> 90
-                        else -> 120
-                    }
-                },
-                onFinished = { markCustomAndSync(FlagshipPrefs.LG_FPS_LIMIT, fpsLimit) }
-            )
-
-            TunerSliderRow(
-                label = "Glass Tint Opacity",
-                valueText = "${(glassOpacity * 100f).roundToInt()}%",
-                value = glassOpacity,
-                range = 0f..0.65f,
-                accent = Color(0xFF3B82F6),
-                isDark = isDark,
-                onValueChange = { glassOpacity = it },
-                onFinished = { markCustomAndSync(FlagshipPrefs.LG_GLASS_OPACITY, glassOpacity) }
-            )
-
-            TunerSliderRow(
-                label = "Refraction Strength",
-                valueText = String.format(java.util.Locale.US, "%.2fx", refractionStrength),
-                value = refractionStrength,
-                range = 0f..2.5f,
-                accent = Color(0xFF7C3AED),
-                isDark = isDark,
-                onValueChange = { refractionStrength = it },
-                onFinished = { markCustomAndSync(FlagshipPrefs.LG_REFRACTION_STRENGTH, refractionStrength) }
-            )
-
-            TunerSliderRow(
-                label = "Chromatic Aberration",
-                valueText = String.format(java.util.Locale.US, "%.1f px", chromaticAberration),
-                value = chromaticAberration,
-                range = 0f..10f,
-                accent = Color(0xFFEC4899),
-                isDark = isDark,
-                onValueChange = { chromaticAberration = it },
-                onFinished = { markCustomAndSync(FlagshipPrefs.LG_CHROMATIC_ABERRATION, chromaticAberration) }
-            )
-
-            TunerSliderRow(
-                label = "Specular Rim Intensity",
-                valueText = "${(rimIntensity * 100f).roundToInt()}%",
-                value = rimIntensity,
-                range = 0f..2f,
-                accent = Color(0xFF06B6D4),
-                isDark = isDark,
-                onValueChange = { rimIntensity = it },
-                onFinished = { markCustomAndSync(FlagshipPrefs.RENDERER_RIM_INTENSITY, rimIntensity) }
-            )
-
-            TunerSliderRow(
-                label = "Color Vibrance",
-                valueText = String.format(java.util.Locale.US, "%.2fx", vibrance),
-                value = vibrance,
-                range = 1.0f..1.7f,
-                accent = Color(0xFFF59E0B),
-                isDark = isDark,
-                onValueChange = { vibrance = it },
-                onFinished = { markCustomAndSync(FlagshipPrefs.LG_VIBRANCE, vibrance) }
-            )
-
-            HorizontalDivider(color = if (isDark) Color(0x1FFFFFFF) else Color(0x1A0F172A))
-
-            val toggles = listOf(
-                Triple(
-                    "Replace Stock Vivo Blur",
-                    "Intercept VBlurUtils and route to our native renderer",
-                    replaceVivoBlur to { v: Boolean ->
-                        replaceVivoBlur = v
-                        markCustomAndSync(FlagshipPrefs.LG_REPLACE_VIVO_BLUR, v)
-                    }
-                ),
-                Triple(
-                    "System Background Blur",
-                    "Use Android BackgroundBlurDrawable & Window blur API",
-                    useSystemBgBlur to { v: Boolean ->
-                        useSystemBgBlur = v
-                        markCustomAndSync(FlagshipPrefs.LG_USE_SYSTEM_BG_BLUR, v)
-                    }
-                ),
-                Triple(
-                    "AGSL Refraction Lens",
-                    "Real-time SDF edge bending & prism dispersion shader",
-                    useRefraction to { v: Boolean ->
-                        useRefraction = v
-                        markCustomAndSync(FlagshipPrefs.LG_USE_REFRACTION, v)
-                    }
-                ),
-                Triple(
-                    "Dual Specular Rim",
-                    "Crisp top-left & bottom-right liquid glass caustics",
-                    useRim to { v: Boolean ->
-                        useRim = v
-                        markCustomAndSync(FlagshipPrefs.LG_USE_RIM, v)
-                    }
-                )
-            )
-            toggles.forEach { (title, subtitle, statePair) ->
-                val (checked, onToggle) = statePair
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = titleColor
-                        )
-                        Text(
-                            text = subtitle,
-                            fontSize = 11.sp,
-                            color = subColor
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Switch(
-                        checked = checked,
-                        onCheckedChange = onToggle,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = accent
-                        )
-                    )
-                }
-            }
-
-            Text(
-                text = "Changes sync live (~1s). Tap Apply after switching Replace Stock Vivo Blur.",
-                fontSize = 11.sp,
-                color = subColor
-            )
-        }
-    }
-}
-
-@Composable
-private fun TunerSliderRow(
-    label: String,
-    valueText: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    accent: Color,
-    isDark: Boolean,
-    steps: Int = 0,
-    onValueChange: (Float) -> Unit,
-    onFinished: () -> Unit
-) {
-    val titleColor = if (isDark) Color.White else Color(0xFF0D1B2A)
-    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = titleColor
-            )
-            Text(
-                text = valueText,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = accent
-            )
-        }
-        Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onValueChange,
-            onValueChangeFinished = onFinished,
-            valueRange = range,
-            steps = steps,
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = accent,
-                inactiveTrackColor = if (isDark) Color(0x33FFFFFF) else Color(0x4464748B)
-            )
-        )
-    }
-}
-
-@Composable
-private fun GateInspectorSection(isDark: Boolean) {
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val cardShape = RoundedCornerShape(30.dp)
-    val titleColor = if (isDark) Color.White else Color(0xFF0D1B2A)
-    val subColor = if (isDark) Color(0xB3DCE8F8) else Color(0xFF415A77)
-
-    var expanded by remember { mutableStateOf(false) }
-    var gateSummary by remember { mutableStateOf("Tap Refresh to read live renderer gates") }
-    var gateReport by remember { mutableStateOf("") }
-    var propsReport by remember { mutableStateOf("") }
-
-    LaunchedEffect(expanded) {
-        if (expanded && gateReport.isEmpty()) {
-            val pair = readGateDiagnostics(context)
-            gateSummary = pair.first
-            gateReport = pair.second
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(glassCardFill(isDark))
-            .border(width = 1.25.dp, brush = glassRimBorder(isDark), shape = cardShape)
-            .padding(18.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.BugReport,
-                        contentDescription = null,
-                        tint = Color(0xFF00B4D8),
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Column {
-                        Text(
-                            text = "Gate Inspector",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = titleColor
-                        )
-                        Text(
-                            text = gateSummary,
-                            fontSize = 11.sp,
-                            color = subColor,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = titleColor
-                )
-            }
-
-            AnimatedVisibility(visible = expanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SmallGlassButton("Refresh", isDark, Modifier.weight(1f)) {
-                            val pair = readGateDiagnostics(context)
-                            gateSummary = pair.first
-                            gateReport = pair.second
-                        }
-                        SmallGlassButton("Probe Props", isDark, Modifier.weight(1f)) {
-                            propsReport = "Probing device blur properties..."
-                            Thread {
-                                val out = probeDeviceBlurProps()
-                                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                    propsReport = out
-                                }
-                            }.start()
-                        }
-                        SmallGlassButton("Copy", isDark, Modifier.weight(0.8f)) {
-                            val combined = buildString {
-                                appendLine(gateSummary)
-                                appendLine(gateReport)
-                                if (propsReport.isNotBlank()) {
-                                    appendLine("\n--- DEVICE PROPS ---")
-                                    appendLine(propsReport)
-                                }
-                            }
-                            clipboard.setText(AnnotatedString(combined))
-                            Toast.makeText(context, "Gate report copied", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (isDark) Color(0x55060B14) else Color(0xAAFFFFFF))
-                            .border(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x330F172A), RoundedCornerShape(14.dp))
-                            .padding(12.dp)
-                    ) {
-                        Text(
-                            text = buildString {
-                                append(gateReport.ifBlank { "No report yet." })
-                                if (propsReport.isNotBlank()) {
-                                    append("\n\n--- DEVICE BLUR PROPS ---\n")
-                                    append(propsReport)
-                                }
-                            },
-                            fontSize = 10.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 14.sp,
-                            color = if (isDark) Color(0xFFD6E4FF) else Color(0xFF1E293B)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SmallGlassButton(
-    label: String,
-    isDark: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = modifier
-            .clip(CircleShape)
-            .background(if (isDark) Color(0x28FFFFFF) else Color(0xCCFFFFFF))
-            .border(1.dp, if (isDark) Color(0x44FFFFFF) else Color(0xFFFFFFFF), CircleShape)
-            .clickable(onClick = onClick)
-            .padding(vertical = 7.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (isDark) Color.White else Color(0xFF0D1B2A)
-        )
     }
 }
 
@@ -992,12 +264,29 @@ private fun LiquidGlassHeroBanner(
     onRestartSystemUi: () -> Unit
 ) {
     val cardShape = RoundedCornerShape(30.dp)
+    val glassFill = if (isDark) {
+        Brush.linearGradient(
+            listOf(Color(0x42182234), Color(0x28101724))
+        )
+    } else {
+        Brush.linearGradient(
+            listOf(Color(0xB8FFFFFF), Color(0x78F0F7FF))
+        )
+    }
+    val rimBorder = Brush.linearGradient(
+        listOf(
+            if (isDark) Color(0x70FFFFFF) else Color(0xE6FFFFFF),
+            if (isDark) Color(0x18FFFFFF) else Color(0x45FFFFFF),
+            if (isDark) Color(0x387CC6FF) else Color(0x90CBE4FF)
+        )
+    )
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .background(glassCardFill(isDark))
-            .border(width = 1.25.dp, brush = glassRimBorder(isDark), shape = cardShape)
+            .background(glassFill)
+            .border(width = 1.25.dp, brush = rimBorder, shape = cardShape)
             .padding(20.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1174,6 +463,7 @@ private fun LiquidGlassModuleSquareCard(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
+            // Top Row: Glass Icon Badge + Kyant0-style Refractive Liquid Glass Toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1211,6 +501,7 @@ private fun LiquidGlassModuleSquareCard(
                 )
             }
 
+            // Bottom: Module Tag + Bold Module Title
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = module.tag,
@@ -1279,12 +570,14 @@ private fun KyantLiquidGlassToggle(
             val h = size.height
             val r = h * 0.5f
 
+            // Capsule track fill
             drawRoundRect(
                 color = trackColor,
                 size = size,
                 cornerRadius = CornerRadius(r, r)
             )
 
+            // Subtle glass rim border on track
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     listOf(
@@ -1297,6 +590,7 @@ private fun KyantLiquidGlassToggle(
                 style = Stroke(width = 1.2.dp.toPx())
             )
 
+            // Liquid droplet thumb
             val pad = 3.2.dp.toPx()
             val baseThumbR = (h - pad * 2f) * 0.5f
             val thumbR = baseThumbR * thumbScale
@@ -1305,12 +599,14 @@ private fun KyantLiquidGlassToggle(
             val cx = minX + (maxX - minX) * thumbProgress
             val cy = h * 0.5f
 
+            // Soft drop shadow beneath glass droplet
             drawCircle(
                 color = Color.Black.copy(alpha = 0.18f),
                 radius = thumbR,
                 center = Offset(cx, cy + 1.2.dp.toPx())
             )
 
+            // Translucent luminous glass droplet body
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
@@ -1325,6 +621,7 @@ private fun KyantLiquidGlassToggle(
                 center = Offset(cx, cy)
             )
 
+            // Top-left specular meniscus highlight inside droplet
             drawCircle(
                 brush = Brush.linearGradient(
                     listOf(
@@ -1341,3 +638,319 @@ private fun KyantLiquidGlassToggle(
         }
     }
 }
+
+@Composable
+private fun Kyant0ClockSettingsCard(isDark: Boolean) {
+    val context = LocalContext.current
+    val prefs = remember { FlagshipPrefs.getAppPrefs(context) }
+    val cardShape = RoundedCornerShape(28.dp)
+    val accent = Color(0xFF00B4D8)
+    val titleColor = if (isDark) Color.White else Color(0xFF0D1B2A)
+    val subColor = if (isDark) Color(0xB3DCE8F8) else Color(0xFF415A77)
+
+    var enabled by remember {
+        mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_CLOCK_ENABLED, FlagshipPrefs.DEF_KYANT_CLOCK_ENABLED))
+    }
+    var depthEffect by remember {
+        mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT, FlagshipPrefs.DEF_KYANT_CLOCK_DEPTH_EFFECT))
+    }
+    var refractionHeight by remember {
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_HEIGHT))
+    }
+    var refractionAmount by remember {
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_AMOUNT))
+    }
+    var chromaticAberration by remember {
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_CLOCK_CHROMATIC_ABERRATION))
+    }
+    var blurRadius by remember {
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_CLOCK_BLUR_RADIUS))
+    }
+    var tintOpacity by remember {
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_CLOCK_TINT_OPACITY))
+    }
+    var vibrance by remember {
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_VIBRANCE, FlagshipPrefs.DEF_KYANT_CLOCK_VIBRANCE))
+    }
+    var rimIntensity by remember {
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_CLOCK_RIM_INTENSITY))
+    }
+    var edgeSoftness by remember {
+        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_CLOCK_EDGE_SOFTNESS))
+    }
+
+    fun saveValue(key: String, value: Any) {
+        val batch = HashMap<String, Any>()
+        batch[key] = value
+        FlagshipPrefs.commitAndMirror(context, batch)
+    }
+
+    fun resetDefaults() {
+        enabled = FlagshipPrefs.DEF_KYANT_CLOCK_ENABLED
+        depthEffect = FlagshipPrefs.DEF_KYANT_CLOCK_DEPTH_EFFECT
+        refractionHeight = FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_HEIGHT
+        refractionAmount = FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_AMOUNT
+        chromaticAberration = FlagshipPrefs.DEF_KYANT_CLOCK_CHROMATIC_ABERRATION
+        blurRadius = FlagshipPrefs.DEF_KYANT_CLOCK_BLUR_RADIUS
+        tintOpacity = FlagshipPrefs.DEF_KYANT_CLOCK_TINT_OPACITY
+        vibrance = FlagshipPrefs.DEF_KYANT_CLOCK_VIBRANCE
+        rimIntensity = FlagshipPrefs.DEF_KYANT_CLOCK_RIM_INTENSITY
+        edgeSoftness = FlagshipPrefs.DEF_KYANT_CLOCK_EDGE_SOFTNESS
+        val batch = HashMap<String, Any>()
+        batch[FlagshipPrefs.KYANT_CLOCK_ENABLED] = enabled
+        batch[FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT] = depthEffect
+        batch[FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT] = refractionHeight
+        batch[FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT] = refractionAmount
+        batch[FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION] = chromaticAberration
+        batch[FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS] = blurRadius
+        batch[FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY] = tintOpacity
+        batch[FlagshipPrefs.KYANT_CLOCK_VIBRANCE] = vibrance
+        batch[FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY] = rimIntensity
+        batch[FlagshipPrefs.KYANT_CLOCK_EDGE_SOFTNESS] = edgeSoftness
+        FlagshipPrefs.commitAndMirror(context, batch)
+        Toast.makeText(context, "Kyant0 Clock reset to defaults", Toast.LENGTH_SHORT).show()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(if (isDark) Color(0x66162238) else Color(0xB8FFFFFF))
+            .border(
+                width = 1.25.dp,
+                brush = Brush.linearGradient(
+                    listOf(
+                        if (isDark) Color(0x70FFFFFF) else Color(0xE6FFFFFF),
+                        if (isDark) Color(0x18FFFFFF) else Color(0x45FFFFFF),
+                        if (isDark) Color(0x387CC6FF) else Color(0x90CBE4FF)
+                    )
+                ),
+                shape = cardShape
+            )
+            .padding(20.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Brush.linearGradient(listOf(Color(0xFF00B4D8), Color(0xFF7C3AED)))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "Kyant0 Clock Renderer",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = titleColor
+                        )
+                        Text(
+                            text = "Lockscreen & Editor digits only (AGSL lens)",
+                            fontSize = 11.5.sp,
+                            color = subColor
+                        )
+                    }
+                }
+                KyantLiquidGlassToggle(
+                    checked = enabled,
+                    accentColor = accent,
+                    isDark = isDark,
+                    onCheckedChange = {
+                        enabled = it
+                        saveValue(FlagshipPrefs.KYANT_CLOCK_ENABLED, it)
+                    }
+                )
+            }
+
+            HorizontalDivider(color = if (isDark) Color(0x1FFFFFFF) else Color(0x1A0F172A))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Depth Effect (Curved Lens)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = titleColor
+                    )
+                    Text(
+                        text = "Smoothly blends near/far glyph edge normals",
+                        fontSize = 11.sp,
+                        color = subColor
+                    )
+                }
+                KyantLiquidGlassToggle(
+                    checked = depthEffect,
+                    accentColor = Color(0xFF7C3AED),
+                    isDark = isDark,
+                    onCheckedChange = {
+                        depthEffect = it
+                        saveValue(FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT, it)
+                    }
+                )
+            }
+
+            KyantClockSliderRow(
+                label = "Refraction Height",
+                valueText = "${refractionHeight.roundToInt()} px",
+                value = refractionHeight,
+                range = 2f..40f,
+                accent = accent,
+                isDark = isDark,
+                onValueChange = { refractionHeight = it },
+                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT, refractionHeight) }
+            )
+
+            KyantClockSliderRow(
+                label = "Refraction Amount",
+                valueText = "${refractionAmount.roundToInt()} px",
+                value = refractionAmount,
+                range = 0f..48f,
+                accent = Color(0xFF7C3AED),
+                isDark = isDark,
+                onValueChange = { refractionAmount = it },
+                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT, refractionAmount) }
+            )
+
+            KyantClockSliderRow(
+                label = "Chromatic Aberration",
+                valueText = String.format(Locale.US, "%.1f px", chromaticAberration),
+                value = chromaticAberration,
+                range = 0f..12f,
+                accent = Color(0xFFEC4899),
+                isDark = isDark,
+                onValueChange = { chromaticAberration = it },
+                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION, chromaticAberration) }
+            )
+
+            KyantClockSliderRow(
+                label = "Backdrop Blur Radius",
+                valueText = "${blurRadius.roundToInt()} px",
+                value = blurRadius,
+                range = 0f..40f,
+                accent = Color(0xFF2B7FFF),
+                isDark = isDark,
+                onValueChange = { blurRadius = it },
+                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS, blurRadius) }
+            )
+
+            KyantClockSliderRow(
+                label = "Glass Tint Opacity",
+                valueText = "${(tintOpacity * 100f).roundToInt()}%",
+                value = tintOpacity,
+                range = 0f..0.75f,
+                accent = Color(0xFF3B82F6),
+                isDark = isDark,
+                onValueChange = { tintOpacity = it },
+                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY, tintOpacity) }
+            )
+
+            KyantClockSliderRow(
+                label = "Color Vibrance",
+                valueText = String.format(Locale.US, "%.2fx", vibrance),
+                value = vibrance,
+                range = 0.8f..2.0f,
+                accent = Color(0xFFF59E0B),
+                isDark = isDark,
+                onValueChange = { vibrance = it },
+                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_VIBRANCE, vibrance) }
+            )
+
+            KyantClockSliderRow(
+                label = "Specular Rim Intensity",
+                valueText = "${(rimIntensity * 100f).roundToInt()}%",
+                value = rimIntensity,
+                range = 0f..2.5f,
+                accent = Color(0xFF06B6D4),
+                isDark = isDark,
+                onValueChange = { rimIntensity = it },
+                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY, rimIntensity) }
+            )
+
+            KyantClockSliderRow(
+                label = "Edge Normal Softness",
+                valueText = String.format(Locale.US, "%.1f px", edgeSoftness),
+                value = edgeSoftness,
+                range = 0.5f..6.0f,
+                accent = Color(0xFF10B981),
+                isDark = isDark,
+                onValueChange = { edgeSoftness = it },
+                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_EDGE_SOFTNESS, edgeSoftness) }
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isDark) Color(0x22FFFFFF) else Color(0x66FFFFFF))
+                    .border(1.dp, if (isDark) Color(0x33FFFFFF) else Color(0xAAFFFFFF), RoundedCornerShape(14.dp))
+                    .clickable { resetDefaults() }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Reset Kyant0 Clock Defaults",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = titleColor
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KyantClockSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    accent: Color,
+    isDark: Boolean,
+    onValueChange: (Float) -> Unit,
+    onFinished: () -> Unit
+) {
+    val titleColor = if (isDark) Color.White else Color(0xFF0D1B2A)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = label, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = titleColor)
+            Text(text = valueText, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = accent)
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range,
+            onValueChangeFinished = onFinished,
+            colors = SliderDefaults.colors(
+                thumbColor = accent,
+                activeTrackColor = accent,
+                inactiveTrackColor = if (isDark) Color(0x30FFFFFF) else Color(0x330D1B2A)
+            )
+        )
+    }
+}
+

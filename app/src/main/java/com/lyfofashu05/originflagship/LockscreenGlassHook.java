@@ -207,9 +207,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         try {
             Class<?> lightConfig = XposedHelpers.findClassIfExists("android.view.sdf.utils.LightConfig", cl);
             if (lightConfig != null) {
-                float rim = RendererTuner.getRimIntensity();
-                XposedHelpers.setStaticBooleanField(lightConfig, "enableLight", rim > 0.01f);
-                XposedHelpers.setStaticFloatField(lightConfig, "ampFactor", 1.65f * rim);
+                XposedHelpers.setStaticBooleanField(lightConfig, "enableLight", true);
+                XposedHelpers.setStaticFloatField(lightConfig, "ampFactor", 1.65f);
             }
         } catch (Throwable ignored) {}
     }
@@ -355,22 +354,14 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        // Concrete VivoBlurRender: SpaceSystem & Glass enabled normally, level tuned via RendererTuner
+        // Concrete VivoBlurRender: SpaceSystem & Glass enabled normally
         try {
             Class<?> vivoBlurRender = XposedHelpers.findClassIfExists("android.view.blur.VivoBlurRender", cl);
             if (vivoBlurRender != null) {
                 try { XposedBridge.hookAllMethods(vivoBlurRender, "isSupportGlassEffect", XC_MethodReplacement.returnConstant(Boolean.TRUE)); } catch (Throwable ignored) {}
                 try { XposedBridge.hookAllMethods(vivoBlurRender, "isSpaceSystemEnabled", XC_MethodReplacement.returnConstant(Boolean.TRUE)); } catch (Throwable ignored) {}
                 try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemVersion", XC_MethodReplacement.returnConstant(2)); } catch (Throwable ignored) {}
-                try {
-                    XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemLevel", new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            param.setResult(RendererTuner.getSpaceSystemLevel());
-                        }
-                    });
-                } catch (Throwable ignored) {}
-                RendererTuner.recordGate("Lockscreen", "VivoBlurRender.spaceSystemLevel", "level");
+                try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemLevel", XC_MethodReplacement.returnConstant(1)); } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
 
@@ -391,37 +382,30 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        // AGSL uniform boost (controlled by RendererTuner shaderBoost / glassIntensity / rimIntensity / materialAlphaCap)
+        // Direct AGSL uniform boost (1:1 parity with editor preview)
         try {
             Class<?> rtShader = XposedHelpers.findClassIfExists("android.graphics.RuntimeShader", cl);
             if (rtShader != null) {
                 XposedBridge.hookAllMethods(rtShader, "setFloatUniform", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!RendererTuner.isShaderBoostEnabled()) return;
                         if (param.args == null || param.args.length < 2 || !(param.args[0] instanceof String)) return;
                         String uName = (String) param.args[0];
                         if ("uLightIndensity".equals(uName) && param.args.length == 2 && param.args[1] instanceof Float) {
-                            float target = 1.25f * RendererTuner.getRimIntensity();
-                            if (target <= 0.01f) param.args[1] = 0f;
-                            else if ((Float) param.args[1] < target) param.args[1] = target;
+                            if ((Float) param.args[1] < 1.25f) param.args[1] = 1.25f;
                         } else if ("uGlobalIntensity".equals(uName) && param.args.length == 2 && param.args[1] instanceof Float) {
                             float v = (Float) param.args[1];
-                            float target = 1.35f * RendererTuner.getGlassIntensity();
-                            if (v > 0f && target <= 0.01f) param.args[1] = 0f;
-                            else if (v > 0f && v < target) param.args[1] = target;
+                            if (v > 0f && v < 1.35f) param.args[1] = 1.35f;
                         } else if ("uMaskColor".equals(uName) && param.args.length == 5 && param.args[4] instanceof Float) {
                             float a = (Float) param.args[4];
-                            float cap = Math.min(0.34f, Math.max(0.05f, RendererTuner.getMaterialAlphaCap()));
-                            if (a > 0f) param.args[4] = Math.min(a, cap);
+                            if (a > 0f && a < 0.34f) param.args[4] = 0.34f;
                         }
                     }
                 });
-                RendererTuner.recordGate("Lockscreen", "RuntimeShader.setFloatUniform", "shader");
             }
         } catch (Throwable ignored) {}
 
-        // VivoViewImpl: Liquid Glass / SpaceSystem scaled by RendererTuner; blur radius capped globally + per-HeadsUp
+        // VivoViewImpl: allow Liquid Glass / SpaceSystem normally on all views; keep light 24px blur cap on Heads-Up popups
         try {
             Class<?> vivoViewImpl = XposedHelpers.findClassIfExists("android.view.VivoViewImpl", cl);
             if (vivoViewImpl != null) {
@@ -452,14 +436,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             } else {
                                 cancelPending(PENDING_GLASS_CLEARS, v);
                                 patchFrameworkLiquidGlass(cl);
-                                float g = RendererTuner.getGlassIntensity();
-                                if (g <= 0.01f) {
-                                    param.args[0] = 0f;
-                                } else {
-                                    float target = 1.35f * g;
-                                    if (val < target) param.args[0] = target;
-                                    else param.args[0] = Math.min(val, Math.max(target, val * g));
-                                }
+                                if (val < 1.35f) param.args[0] = 1.35f;
                             }
                         } else {
                             patchFrameworkLiquidGlass(cl);
@@ -502,12 +479,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             } else {
                                 cancelPending(PENDING_RIM_CLEARS, v);
                                 patchFrameworkLiquidGlass(cl);
-                                float rim = RendererTuner.getRimIntensity();
-                                if (rim <= 0.01f) {
-                                    param.args[0] = 0;
-                                } else if (param.args.length >= 2) {
-                                    param.args[1] = 1.65f * rim;
-                                }
+                                if (param.args.length >= 2) param.args[1] = 1.65f;
                             }
                         }
                     }
@@ -527,7 +499,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     }
                 });
 
-                // Tune blur radius on Heads-Up popups AND (when enabled) SystemUI/Keyguard views
+                // Cap heavy blur radius on Heads-Up popups without blocking SpaceSystem or border/rim lights
                 for (Method m : vivoViewImpl.getDeclaredMethods()) {
                     if (m.isSynthetic() || m.isBridge()) continue;
                     String mName = m.getName();
@@ -540,21 +512,17 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                 protected void beforeHookedMethod(MethodHookParam param) {
                                     Object v = null;
                                     try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
-                                    boolean isHeadsUp = isInsideHeadsUpRow(v);
-                                    if (!isHeadsUp && !RendererTuner.shouldTuneSystemUi()) return;
-                                    String scope = isHeadsUp ? RendererTuner.SCOPE_HEADSUP : RendererTuner.SCOPE_SYSTEMUI;
-                                    if (param.args != null) {
+                                    if (isInsideHeadsUpRow(v) && param.args != null) {
                                         for (int i = 0; i < param.args.length; i++) {
-                                            if (param.args[i] instanceof Integer) {
-                                                param.args[i] = RendererTuner.tuneRadiusInt((Integer) param.args[i], scope);
-                                            } else if (param.args[i] instanceof Float) {
-                                                param.args[i] = RendererTuner.tuneRadiusFloat((Float) param.args[i], scope);
+                                            if (param.args[i] instanceof Integer && (Integer) param.args[i] > MAX_HEADSUP_BLUR_RADIUS) {
+                                                param.args[i] = MAX_HEADSUP_BLUR_RADIUS;
+                                            } else if (param.args[i] instanceof Float && (Float) param.args[i] > (float) MAX_HEADSUP_BLUR_RADIUS) {
+                                                param.args[i] = (float) MAX_HEADSUP_BLUR_RADIUS;
                                             }
                                         }
                                     }
                                 }
                             });
-                            RendererTuner.recordGate("Lockscreen", "VivoViewImpl." + mName, "radius");
                         } catch (Throwable ignored) {}
                     }
                 }
@@ -672,18 +640,17 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 try { XposedBridge.hookAllMethods(rCls, "setTintColor", clearRowTint); hooks++; } catch (Throwable ignored) {}
             }
 
-            // 2c. VivoNotificationBlurController: tune blur radius via RendererTuner
+            // 2c. VivoNotificationBlurController: cap heavy laggy blur radius to 24px
             Class<?> notifBlurCtrl = XposedHelpers.findClassIfExists("com.vivo.blur.VivoNotificationBlurController", cl);
             if (notifBlurCtrl != null) {
                 XC_MethodHook capReturnRadius = new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        int cap = RendererTuner.getHeadsUpBlurRadiusPx();
                         Object res = param.getResult();
-                        if (res instanceof Integer && (Integer) res > cap) {
-                            param.setResult(cap);
-                        } else if (res instanceof Float && (Float) res > (float) cap) {
-                            param.setResult((float) cap);
+                        if (res instanceof Integer && (Integer) res > MAX_HEADSUP_BLUR_RADIUS) {
+                            param.setResult(MAX_HEADSUP_BLUR_RADIUS);
+                        } else if (res instanceof Float && (Float) res > (float) MAX_HEADSUP_BLUR_RADIUS) {
+                            param.setResult((float) MAX_HEADSUP_BLUR_RADIUS);
                         }
                     }
                 };
@@ -691,12 +658,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (param.args == null) return;
-                        int cap = RendererTuner.getHeadsUpBlurRadiusPx();
                         for (int i = 0; i < param.args.length; i++) {
-                            if (param.args[i] instanceof Integer && (Integer) param.args[i] > cap) {
-                                param.args[i] = cap;
-                            } else if (param.args[i] instanceof Float && (Float) param.args[i] > (float) cap) {
-                                param.args[i] = (float) cap;
+                            if (param.args[i] instanceof Integer && (Integer) param.args[i] > MAX_HEADSUP_BLUR_RADIUS) {
+                                param.args[i] = MAX_HEADSUP_BLUR_RADIUS;
+                            } else if (param.args[i] instanceof Float && (Float) param.args[i] > (float) MAX_HEADSUP_BLUR_RADIUS) {
+                                param.args[i] = (float) MAX_HEADSUP_BLUR_RADIUS;
                             }
                         }
                     }
@@ -704,7 +670,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 try { XposedBridge.hookAllMethods(notifBlurCtrl, "getNotifBlurRadius", capReturnRadius); hooks++; } catch (Throwable ignored) {}
                 try { XposedBridge.hookAllMethods(notifBlurCtrl, "getNotificationBlurRadius", capReturnRadius); hooks++; } catch (Throwable ignored) {}
                 try { XposedBridge.hookAllMethods(notifBlurCtrl, "setNotifBlurRadius", capArgRadius); hooks++; } catch (Throwable ignored) {}
-                RendererTuner.recordGate("HeadsUp", "VivoNotificationBlurController.radius", "radius");
                 hooks++;
             }
         }
@@ -822,11 +787,10 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (param.args != null && param.args.length > 0 && param.args[0] instanceof Boolean) {
-                            param.args[0] = RendererTuner.isFallbackColorEnabled();
+                            param.args[0] = false;
                         }
                     }
                 });
-                RendererTuner.recordGate("Lockscreen", "KeyguardBlurDelegator.fallbackColor", "fallback");
                 hooks += 4;
             } catch (Throwable ignored) {}
         }
@@ -850,6 +814,39 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         return count;
     }
 
+    private static volatile boolean sKyantClockHooked = false;
+
+    private static void installKyant0ClockHook() {
+        if (sKyantClockHooked) return;
+        sKyantClockHooked = true;
+        try {
+            Method mOnDraw = TextView.class.getDeclaredMethod("onDraw", android.graphics.Canvas.class);
+            XposedBridge.hookMethod(mOnDraw, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (Kyant0ClockRenderer.isDrawingMask()) return;
+                    if (!Kyant0ClockRenderer.isEnabled()) return;
+                    if (!(param.thisObject instanceof TextView)) return;
+                    if (param.args == null || param.args.length < 1
+                            || !(param.args[0] instanceof android.graphics.Canvas)) return;
+                    TextView tv = (TextView) param.thisObject;
+                    if (!Kyant0ClockRenderer.isClockDigitView(tv)) return;
+                    boolean rendered = Kyant0ClockRenderer.drawClockDigits(
+                            (android.graphics.Canvas) param.args[0],
+                            tv,
+                            (Method) param.method
+                    );
+                    if (rendered) {
+                        param.setResult(null);
+                    }
+                }
+            });
+            XposedBridge.log("Kyant0Clock -> hooked TextView.onDraw for lockscreen & editor clock");
+        } catch (Throwable t) {
+            XposedBridge.log("Kyant0Clock -> hook error: " + t);
+        }
+    }
+
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
         if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LS_CLOCK_WIDGETS_GLASS, true)) return;
@@ -865,6 +862,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         }
 
         XposedBridge.log("LockscreenGlassHook -> handleLoadPackage: " + pkg);
+        installKyant0ClockHook();
         installLockscreenFrameworkHooks(lpparam.classLoader, isSystemUi);
         patchLockscreenClassLoader(lpparam.classLoader, pkg + ":main", isSystemUi);
 

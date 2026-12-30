@@ -26,6 +26,4 @@
 -keep class com.lyfofashu05.originflagship.ModuleStatus { *; }
 -keep class com.lyfofashu05.originflagship.ModuleStatus { *; }
 -keep class com.lyfofashu05.originflagship.FlagshipPrefs { *; }
--keep class com.lyfofashu05.originflagship.RendererTuner { *; }
--keep class com.lyfofashu05.originflagship.RendererTuner$* { *; }
 -keep class com.lyfofashu05.originflagship.*Hook { *; }

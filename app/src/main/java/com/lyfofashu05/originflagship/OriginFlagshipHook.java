@@ -102,36 +102,17 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                         if ("ro.system.vivo.tierlevel".equals(k)) param.setResult("1");
                         else if ("ro.vivo.product.series".equals(k)) param.setResult("X");
                         else if ("ro.surface_flinger.supports_background_blur".equals(k)
-                                || "vendor.display.supports_background_blur".equals(k)
                                 || "persist.sys.background_blur_supported".equals(k)
+                                || "persist.sys.dynamic_blur_enabled".equals(k)
+                                || "persist.sys.add_blurnoise_supported".equals(k)
                                 || "persist.sys.enable_third_blur".equals(k)
                                 || "ro.launcher.blur.appLaunch".equals(k)) param.setResult("1");
-                        else if ("persist.sys.dynamic_blur_enabled".equals(k))
-                            param.setResult(RendererTuner.isStaticBlurEnabled() ? "0" : "1");
-                        else if ("persist.sys.add_blurnoise_supported".equals(k))
-                            param.setResult(RendererTuner.isBlurNoiseEnabled() ? "1" : "0");
-                        else if ("ro.sf.blurs_are_expensive".equals(k))
-                            param.setResult(RendererTuner.isExpensiveGuardEnabled() ? "1" : "0");
-                        else if ("persist.sys.sf.disable_blurs".equals(k))
-                            param.setResult(RendererTuner.getMaxRadiusPx() <= 0 ? "1" : "0");
+                        else if ("ro.sf.blurs_are_expensive".equals(k)
+                                || "persist.sys.sf.disable_blurs".equals(k)) param.setResult("0");
                         else if ("persist.sys.disable_blur_view".equals(k)
                                 || "persist.sys.disable_glass_blur".equals(k)
+                                || "persist.sys.static_blur_mode".equals(k)
                                 || "persist.vivo.opsz.lowram".equals(k)) param.setResult("false");
-                        else if ("persist.sys.static_blur_mode".equals(k))
-                            param.setResult(RendererTuner.isStaticBlurEnabled() ? "true" : "false");
-                        else if ("persist.blur.GPU.enable".equals(k))
-                            param.setResult(RendererTuner.isGpuBlurEnabled() ? "true" : "false");
-                        // Exact strings confirmed in V2336 /system/lib64/libhwui.so & /system/bin/surfaceflinger
-                        else if ("debug.hwui.vivo_blur_dualKawase".equals(k))
-                            param.setResult(RendererTuner.isDualKawaseEnabled() ? "true" : "false");
-                        else if ("debug.hwui.vivo_blur_opt".equals(k))
-                            param.setResult(RendererTuner.isHwuiBlurOptEnabled() ? "true" : "false");
-                        else if ("debug.hwui.vivo_blur_draw_on_underlay".equals(k))
-                            param.setResult(RendererTuner.isDrawOnUnderlayEnabled() ? "true" : "false");
-                        else if ("persist.debug.sfblurcache_supported".equals(k))
-                            param.setResult(RendererTuner.isSfBlurCacheEnabled() ? "1" : "0");
-                        else if ("debug.renderengine.window_blur_extension".equals(k))
-                            param.setResult(RendererTuner.isWinBlurExtEnabled() ? "true" : "false");
                     }
                 });
                 XposedBridge.hookAllMethods(sysProps, "getInt", new XC_MethodHook() {
@@ -141,27 +122,11 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                         String k = String.valueOf(param.args[0]);
                         if ("ro.system.vivo.tierlevel".equals(k)
                                 || "ro.surface_flinger.supports_background_blur".equals(k)
-                                || "vendor.display.supports_background_blur".equals(k)
                                 || "persist.sys.background_blur_supported".equals(k)
+                                || "persist.sys.dynamic_blur_enabled".equals(k)
                                 || "ro.launcher.blur.appLaunch".equals(k)) param.setResult(1);
-                        else if ("persist.sys.dynamic_blur_enabled".equals(k))
-                            param.setResult(RendererTuner.isStaticBlurEnabled() ? 0 : 1);
-                        else if ("persist.sys.add_blurnoise_supported".equals(k))
-                            param.setResult(RendererTuner.isBlurNoiseEnabled() ? 1 : 0);
-                        else if ("ro.sf.blurs_are_expensive".equals(k))
-                            param.setResult(RendererTuner.isExpensiveGuardEnabled() ? 1 : 0);
-                        else if ("persist.sys.sf.disable_blurs".equals(k))
-                            param.setResult(RendererTuner.getMaxRadiusPx() <= 0 ? 1 : 0);
-                        else if ("persist.debug.sfblurcache_supported".equals(k))
-                            param.setResult(RendererTuner.isSfBlurCacheEnabled() ? 1 : 0);
-                        else if ("debug.hwui.vivo_blur_dualKawase".equals(k))
-                            param.setResult(RendererTuner.isDualKawaseEnabled() ? 1 : 0);
-                        else if ("debug.hwui.vivo_blur_opt".equals(k))
-                            param.setResult(RendererTuner.isHwuiBlurOptEnabled() ? 1 : 0);
-                        else if ("debug.hwui.vivo_blur_draw_on_underlay".equals(k))
-                            param.setResult(RendererTuner.isDrawOnUnderlayEnabled() ? 1 : 0);
-                        else if ("debug.renderengine.window_blur_extension".equals(k))
-                            param.setResult(RendererTuner.isWinBlurExtEnabled() ? 1 : 0);
+                        else if ("ro.sf.blurs_are_expensive".equals(k)
+                                || "persist.sys.sf.disable_blurs".equals(k)) param.setResult(0);
                     }
                 });
                 XposedBridge.hookAllMethods(sysProps, "getBoolean", new XC_MethodHook() {
@@ -170,36 +135,17 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                         if (param.args == null || param.args.length == 0 || param.args[0] == null) return;
                         String k = String.valueOf(param.args[0]);
                         if ("ro.surface_flinger.supports_background_blur".equals(k)
-                                || "vendor.display.supports_background_blur".equals(k)
-                                || "persist.sys.background_blur_supported".equals(k)) param.setResult(true);
-                        else if ("persist.sys.dynamic_blur_enabled".equals(k))
-                            param.setResult(!RendererTuner.isStaticBlurEnabled());
-                        else if ("persist.blur.GPU.enable".equals(k))
-                            param.setResult(RendererTuner.isGpuBlurEnabled());
-                        else if ("persist.sys.add_blurnoise_supported".equals(k))
-                            param.setResult(RendererTuner.isBlurNoiseEnabled());
-                        else if ("ro.sf.blurs_are_expensive".equals(k))
-                            param.setResult(RendererTuner.isExpensiveGuardEnabled());
-                        else if ("persist.sys.sf.disable_blurs".equals(k))
-                            param.setResult(RendererTuner.getMaxRadiusPx() <= 0);
-                        else if ("persist.sys.disable_blur_view".equals(k)
+                                || "persist.sys.background_blur_supported".equals(k)
+                                || "persist.sys.dynamic_blur_enabled".equals(k)
+                                || "persist.blur.GPU.enable".equals(k)) param.setResult(true);
+                        else if ("ro.sf.blurs_are_expensive".equals(k)
+                                || "persist.sys.sf.disable_blurs".equals(k)
+                                || "persist.sys.disable_blur_view".equals(k)
                                 || "persist.sys.disable_glass_blur".equals(k)
+                                || "persist.sys.static_blur_mode".equals(k)
                                 || "persist.vivo.opsz.lowram".equals(k)) param.setResult(false);
-                        else if ("persist.sys.static_blur_mode".equals(k))
-                            param.setResult(RendererTuner.isStaticBlurEnabled());
-                        else if ("debug.hwui.vivo_blur_dualKawase".equals(k))
-                            param.setResult(RendererTuner.isDualKawaseEnabled());
-                        else if ("debug.hwui.vivo_blur_opt".equals(k))
-                            param.setResult(RendererTuner.isHwuiBlurOptEnabled());
-                        else if ("debug.hwui.vivo_blur_draw_on_underlay".equals(k))
-                            param.setResult(RendererTuner.isDrawOnUnderlayEnabled());
-                        else if ("persist.debug.sfblurcache_supported".equals(k))
-                            param.setResult(RendererTuner.isSfBlurCacheEnabled());
-                        else if ("debug.renderengine.window_blur_extension".equals(k))
-                            param.setResult(RendererTuner.isWinBlurExtEnabled());
                     }
                 });
-                RendererTuner.recordGate("Zygote", "SystemProperties.hwui+sf+vivoBlur", "dynamic");
             }
         } catch (Throwable ignored) {}
 
@@ -264,27 +210,22 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                 track.setCornerRadius(radius);
                 track.setStroke(1, 0x2AFFFFFF);
                 bgView.setBackground(track);
-                applyNativeBlur(bgView, cl, radius, RendererTuner.tuneMaterialAlpha(0.16f));
+                applyNativeBlur(bgView, cl, radius, 0.16f);
             }
         } catch (Throwable ignored) {}
     }
 
     private static void applyNativeBlur(View target, ClassLoader cl, float radiusPx, float alpha) {
         if (target == null || cl == null) return;
-        if (RendererTuner.getMaxRadiusPx() <= 0 || !RendererTuner.isTargetEnabled(RendererTuner.TARGET_IVIVOBLUR)) return;
         try {
             Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
             if (vBlurUtils != null) {
                 XposedHelpers.callStaticMethod(vBlurUtils, "setBlurEffect", target, 1);
                 XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialAlpha", target, alpha);
                 XposedHelpers.callStaticMethod(vBlurUtils, "setBlurCornerRadius", target, radiusPx);
-                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialG2Style", target, RendererTuner.getQualityLevel() >= 1);
+                XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialG2Style", target, true);
             }
         } catch (Throwable ignored) {}
-        if (AgslLiquidGlassRenderer.shouldReplaceVivoBlur()) {
-            float d = target.getResources() != null ? target.getResources().getDisplayMetrics().density : 3f;
-            AgslLiquidGlassRenderer.attachKyant0Overlay(target, radiusPx / Math.max(1f, d));
-        }
     }
 
     private static boolean isInsideMixMusicCard(View v) {
@@ -311,7 +252,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             glassBg.setCornerRadius(radiusPx);
             glassBg.setStroke(2, 0x30FFFFFF);
             container.setBackground(glassBg);
-            applyNativeBlur(container, cl, radiusPx, RendererTuner.tuneMaterialAlpha(0.18f));
+            applyNativeBlur(container, cl, radiusPx, 0.18f);
         } catch (Throwable ignored) {}
     }
 
@@ -348,26 +289,21 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
     private static void clampDarkMasksOnly(Object obj) {
         if (obj == null) return;
-        float alphaCap = RendererTuner.getMaterialAlphaCap();
-        float darkCap = Math.max(RendererTuner.getDarkenCap(), Math.min(alphaCap, 0.14f));
         try {
             Field c1 = XposedHelpers.findFieldIfExists(obj.getClass(), "maskColor1");
             Field f1 = XposedHelpers.findFieldIfExists(obj.getClass(), "maskOpacity1");
             if (f1 != null && (c1 == null || !isLightColor(c1.getInt(obj)))) {
-                float cur = f1.getFloat(obj);
-                if (cur > darkCap) f1.setFloat(obj, Math.min(cur, darkCap));
+                if (f1.getFloat(obj) > 0.20f) f1.setFloat(obj, 0.12f);
             }
             Field c2 = XposedHelpers.findFieldIfExists(obj.getClass(), "maskColor2");
             Field f2 = XposedHelpers.findFieldIfExists(obj.getClass(), "maskOpacity2");
             if (f2 != null && (c2 == null || !isLightColor(c2.getInt(obj)))) {
-                float cur = f2.getFloat(obj);
-                if (cur > darkCap) f2.setFloat(obj, Math.min(cur, darkCap));
+                if (f2.getFloat(obj) > 0.22f) f2.setFloat(obj, 0.14f);
             }
             Field c3 = XposedHelpers.findFieldIfExists(obj.getClass(), "maskColor3");
             Field f3 = XposedHelpers.findFieldIfExists(obj.getClass(), "maskOpacity3");
             if (f3 != null && (c3 == null || !isLightColor(c3.getInt(obj)))) {
-                float cur = f3.getFloat(obj);
-                if (cur > darkCap) f3.setFloat(obj, Math.min(cur, darkCap));
+                if (f3.getFloat(obj) > 0.18f) f3.setFloat(obj, 0.08f);
             }
         } catch (Throwable ignored) {}
     }
@@ -394,7 +330,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             try { XposedHelpers.setStaticObjectField(cls, "PRODUCT_SERIES", "X"); fieldCount++; } catch (Throwable ignored) {}
         }
 
-        // 1. SLIDERS: Restore clean frosted glass track + crisp white fill using stock mRealRadius (no size changes)
+        // 1. SLIDERS: Solid white fill + clean frosted glass track
         Class<?> qsSeekBar = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsSeekBar", cl
         );
@@ -412,6 +348,56 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             }
         }
 
+        // 2. 2x2 QS MUSIC & 2x4 NOTIF MUSIC (com.vivo.musicwidgetmix views: s1.k, s1.p, media_parent)
+        String[] musicContainers = {
+                "com.vivo.systemuiplugin.systemui.vivoqscenter.view.VivoQsMixMusicContainer",
+                "com.vivo.systemuiplugin.systemui.vivoqscenter.view.VivoQs2x4MixMusicContainer"
+        };
+        for (String mcName : musicContainers) {
+            Class<?> mcCls = XposedHelpers.findClassIfExists(mcName, cl);
+            if (mcCls == null) continue;
+            for (String mName : new String[]{"onAttachedToWindow", "setMixWidgetView", "addMixWidgetView"}) {
+                try {
+                    XposedBridge.hookAllMethods(mcCls, mName, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (param.thisObject instanceof View) {
+                                scheduleMusicGlass((View) param.thisObject, cl);
+                            }
+                        }
+                    });
+                    hookCount++;
+                } catch (Throwable ignored) {}
+            }
+        }
+
+        // Prevent s1.k, s1.p, media_parent, panel_card from repainting opaque dark grey on track/state updates
+        if (source.endsWith(":main") || source.startsWith("com.vivo.musicwidgetmix")) {
+            try {
+                XposedBridge.hookAllMethods(View.class, "setBackground", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof View && isInsideMixMusicCard((View) param.thisObject)) {
+                            if (param.args != null && param.args.length > 0 && param.args[0] != null) {
+                                param.args[0] = null;
+                            }
+                        }
+                    }
+                });
+                XposedBridge.hookAllMethods(View.class, "setBackgroundColor", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof View && isInsideMixMusicCard((View) param.thisObject)) {
+                            if (param.args != null && param.args.length > 0) {
+                                param.args[0] = Color.TRANSPARENT;
+                            }
+                        }
+                    }
+                });
+                hookCount += 2;
+            } catch (Throwable ignored) {}
+        }
+
         Class<?> musicBlurCtrl = XposedHelpers.findClassIfExists("com.vivo.blur.VivoMixMusicBlurController", cl);
         if (musicBlurCtrl != null) {
             hookCount += hookBooleanMethod(musicBlurCtrl, "supportMaterialBlur", true);
@@ -427,9 +413,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (param.args != null) {
                             for (int i = 0; i < param.args.length; i++) {
-                                if (param.args[i] instanceof Float) {
-                                    param.args[i] = RendererTuner.tuneDarkenPercent((Float) param.args[i]);
-                                }
+                                if (param.args[i] instanceof Float) param.args[i] = 0.0f;
                             }
                         }
                     }
@@ -439,9 +423,7 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (param.args != null) {
                             for (int i = 0; i < param.args.length; i++) {
-                                if (param.args[i] instanceof Float) {
-                                    param.args[i] = RendererTuner.tuneDarkenPercent((Float) param.args[i]);
-                                }
+                                if (param.args[i] instanceof Float) param.args[i] = 0.0f;
                             }
                         }
                     }
@@ -450,16 +432,14 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (param.args == null) return;
-                        float cap = RendererTuner.getMaterialAlphaCap();
                         for (int i = 0; i < param.args.length; i++) {
                             if (param.args[i] instanceof Float) {
                                 float v = (Float) param.args[i];
-                                if (v >= 0.0f && v <= 1.0f && v > cap) param.args[i] = cap;
+                                if (v >= 0.25f && v <= 0.65f) param.args[i] = 0.12f;
                             }
                         }
                     }
                 });
-                RendererTuner.recordGate("SystemUI", "VivoMaterialBlurDelegator.material", "alpha/darken");
                 hookCount += 3;
             } catch (Throwable ignored) {}
         }
@@ -483,28 +463,13 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
         );
         if (pluginFacade != null) {
             String[] enableMethods = {
-                    "supportAtomIsland", "enableSuperQSEditOpt", "fullUsageForRightSpace", "isFeatureForOS3_1",
+                    "supportAtomIsland", "enableQSHwLayer", "enableQsHardwareOptimize",
+                    "enableSuperQSEditOpt", "fullUsageForRightSpace", "isFeatureForOS3_1",
                     "canShowBoostMode", "isSupportQsIconSymbols", "isSupportNightPear",
                     "supportFlashChargeEffect", "isSupportWireless", "isSupport80wOrAbove",
                     "isSupport200wOrAbove"
             };
             for (String em : enableMethods) hookCount += hookBooleanMethod(pluginFacade, em, true);
-
-            for (String optMethod : new String[]{"enableQSHwLayer", "enableQsHardwareOptimize"}) {
-                try {
-                    for (Method m : pluginFacade.getDeclaredMethods()) {
-                        if (m.getName().equals(optMethod) && m.getReturnType() == boolean.class) {
-                            XposedBridge.hookMethod(m, new XC_MethodHook() {
-                                @Override
-                                protected void beforeHookedMethod(MethodHookParam param) {
-                                    param.setResult(RendererTuner.isOptAlgorithmEnabled());
-                                }
-                            });
-                            hookCount++;
-                        }
-                    }
-                } catch (Throwable ignored) {}
-            }
 
             String[] disableMethods = {
                     "isLowPerformanceDevice", "isNotSupportTimeAnimation", "isNotRunCustomizerAnim",
@@ -514,12 +479,6 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             };
             for (String dm : disableMethods) hookCount += hookBooleanMethod(pluginFacade, dm, false);
             hookCount += hookIntMethod(pluginFacade, "getPerformanceLevel", 1);
-            RendererTuner.recordGate("SystemUI", "SystemPropertiesFacade.perf", "opt/tier");
-        }
-
-        // Install Android 16-17 Liquid Glass system blur interceptor (replaces Vivo native blur funnel)
-        if (source.contains("systemui") || source.contains("SystemUIPlugin") || source.contains("launcher")) {
-            AgslLiquidGlassRenderer.installSystemBlurInterceptor(cl, source);
         }
 
         Class<?> qsCenterWin = XposedHelpers.findClassIfExists(
@@ -705,7 +664,6 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     sSysUiContext = (Context) param.thisObject;
-                    RendererTuner.setReporterContext(sSysUiContext);
                     flushLogToSettings();
                 }
             });

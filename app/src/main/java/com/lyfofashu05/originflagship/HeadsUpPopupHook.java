@@ -23,8 +23,8 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class HeadsUpPopupHook implements IXposedHookLoadPackage {
 
-    // Default fallback radius; live value comes from RendererTuner.getHeadsUpBlurRadiusPx()
-    private static final int SMOOTH_BLUR_RADIUS_PX = 24;
+    // 42px SurfaceFlinger blur: smooth, grain-free, realtime, zero Kawase dot-grid
+    private static final int SMOOTH_BLUR_RADIUS_PX = 42;
 
     // Lightweight dynamic AGSL glass surface shader (zero thick rim, zero grey tint)
     private static final String AGSL_DYNAMIC_GLASS =
@@ -60,7 +60,6 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
         int lastTop = -1;
         int lastBottom = -1;
         int lastAlpha = -1;
-        int lastBlurRadius = -1;
         float lastR0 = -1f;
         float lastShift = Float.NaN;
         Object agslShader;
@@ -149,17 +148,13 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
                     Object drObj = XposedHelpers.callMethod(vri, "createBackgroundBlurDrawable");
                     if (drObj instanceof Drawable) {
                         Drawable dr = (Drawable) drObj;
-                        int targetRad = RendererTuner.isTargetEnabled(RendererTuner.TARGET_IVIVOBLUR)
-                                ? RendererTuner.getHeadsUpBlurRadiusPx() : 0;
-                        try { XposedHelpers.callMethod(dr, "setBlurRadius", targetRad); } catch (Throwable ignored) {}
+                        try { XposedHelpers.callMethod(dr, "setBlurRadius", SMOOTH_BLUR_RADIUS_PX); } catch (Throwable ignored) {}
                         try { XposedHelpers.callMethod(dr, "setColor", 0); } catch (Throwable ignored) {}
-                        try { XposedHelpers.callMethod(dr, "enableDrawFallbackColor", RendererTuner.isFallbackColorEnabled()); } catch (Throwable ignored) {}
+                        try { XposedHelpers.callMethod(dr, "enableDrawFallbackColor", false); } catch (Throwable ignored) {}
                         dr.setAlpha(255);
-                        dr.setVisible(targetRad > 0, false);
+                        dr.setVisible(true, false);
                         st.blurDr = dr;
                         st.lastAlpha = 255;
-                        st.lastBlurRadius = targetRad;
-                        RendererTuner.recordGate("HeadsUp", "BackgroundBlurDrawable.setBlurRadius", "radius");
                     }
                 }
             } catch (Throwable ignored) {}
@@ -272,31 +267,22 @@ public class HeadsUpPopupHook implements IXposedHookLoadPackage {
 
         // 1. Draw cached BackgroundBlurDrawable (mutate bounds/radius/alpha ONLY when changed!)
         if (st.blurDr != null) {
-            int targetRad = RendererTuner.isTargetEnabled(RendererTuner.TARGET_IVIVOBLUR)
-                    ? RendererTuner.getHeadsUpBlurRadiusPx() : 0;
-            if (st.lastBlurRadius != targetRad) {
-                try { XposedHelpers.callMethod(st.blurDr, "setBlurRadius", targetRad); } catch (Throwable ignored) {}
-                st.blurDr.setVisible(targetRad > 0, false);
-                st.lastBlurRadius = targetRad;
-            }
-            if (targetRad > 0) {
-                if (geomChanged) {
-                    if (radii != null) {
-                        try { XposedHelpers.callMethod(st.blurDr, "setCornerRadius", radii[0], radii[2], radii[6], radii[4]); }
-                        catch (Throwable ignored) {
-                            try { XposedHelpers.callMethod(st.blurDr, "setCornerRadius", r0); } catch (Throwable ignored2) {}
-                        }
-                    } else {
-                        try { XposedHelpers.callMethod(st.blurDr, "setCornerRadius", fallbackR); } catch (Throwable ignored) {}
+            if (geomChanged) {
+                if (radii != null) {
+                    try { XposedHelpers.callMethod(st.blurDr, "setCornerRadius", radii[0], radii[2], radii[6], radii[4]); }
+                    catch (Throwable ignored) {
+                        try { XposedHelpers.callMethod(st.blurDr, "setCornerRadius", r0); } catch (Throwable ignored2) {}
                     }
-                    st.blurDr.setBounds(0, top, w, bottom);
+                } else {
+                    try { XposedHelpers.callMethod(st.blurDr, "setCornerRadius", fallbackR); } catch (Throwable ignored) {}
                 }
-                if (Math.abs(st.lastAlpha - alphaInt) >= 4) {
-                    st.blurDr.setAlpha(alphaInt);
-                    st.lastAlpha = alphaInt;
-                }
-                st.blurDr.draw(canvas);
+                st.blurDr.setBounds(0, top, w, bottom);
             }
+            if (Math.abs(st.lastAlpha - alphaInt) >= 4) {
+                st.blurDr.setAlpha(alphaInt);
+                st.lastAlpha = alphaInt;
+            }
+            st.blurDr.draw(canvas);
         }
 
         // 2. Draw per-view dynamic AGSL glass sheen (update uniforms ONLY when geometry or motion changes)
