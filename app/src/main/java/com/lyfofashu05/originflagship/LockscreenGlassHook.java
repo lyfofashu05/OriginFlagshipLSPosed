@@ -716,6 +716,34 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
+        // Direct hook on VivoNotAdjustFontWeightTextView.onDraw (verified override in kyant_clock_check dump!)
+        Class<?> clockTvCls = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.keyguard.time.VivoNotAdjustFontWeightTextView", cl
+        );
+        if (clockTvCls != null) {
+            try {
+                Method mClockDraw = clockTvCls.getDeclaredMethod("onDraw", android.graphics.Canvas.class);
+                XposedBridge.hookMethod(mClockDraw, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (Kyant0ClockRenderer.isDrawingMask()) return;
+                        if (!Kyant0ClockRenderer.isEnabled()) return;
+                        if (!(param.thisObject instanceof TextView)) return;
+                        if (param.args == null || param.args.length < 1
+                                || !(param.args[0] instanceof android.graphics.Canvas)) return;
+                        TextView tv = (TextView) param.thisObject;
+                        if (!Kyant0ClockRenderer.isClockDigitView(tv)) return;
+                        if (Kyant0ClockRenderer.drawClockDigits(
+                                (android.graphics.Canvas) param.args[0], tv, (Method) param.method)) {
+                            param.setResult(null);
+                        }
+                    }
+                });
+                XposedBridge.log("Kyant0Clock -> hooked VivoNotAdjustFontWeightTextView.onDraw in " + tag);
+                hooks++;
+            } catch (Throwable ignored) {}
+        }
+
         // 4. LOCKSCREEN WIDGET GLASS GATES
         String[] widgetExactClasses = {
                 "com.vivo.systemuiplugin.keyguard.appwidget.entity.WidgetMaterial",

@@ -651,64 +651,23 @@ private fun Kyant0ClockSettingsCard(isDark: Boolean) {
     var enabled by remember {
         mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_CLOCK_ENABLED, FlagshipPrefs.DEF_KYANT_CLOCK_ENABLED))
     }
-    var depthEffect by remember {
-        mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT, FlagshipPrefs.DEF_KYANT_CLOCK_DEPTH_EFFECT))
-    }
-    var refractionHeight by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_HEIGHT))
-    }
-    var refractionAmount by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_AMOUNT))
-    }
-    var chromaticAberration by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_CLOCK_CHROMATIC_ABERRATION))
+    var refraction by remember {
+        mutableFloatStateOf(
+            (prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_AMOUNT) / 36f)
+                .coerceIn(0f, 1f)
+        )
     }
     var blurRadius by remember {
         mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_CLOCK_BLUR_RADIUS))
     }
-    var tintOpacity by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_CLOCK_TINT_OPACITY))
-    }
-    var vibrance by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_VIBRANCE, FlagshipPrefs.DEF_KYANT_CLOCK_VIBRANCE))
-    }
-    var rimIntensity by remember {
+    var rimStrength by remember {
         mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_CLOCK_RIM_INTENSITY))
     }
-    var edgeSoftness by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_CLOCK_EDGE_SOFTNESS))
-    }
 
-    fun saveValue(key: String, value: Any) {
+    fun saveBatch(vararg pairs: Pair<String, Any>) {
         val batch = HashMap<String, Any>()
-        batch[key] = value
+        pairs.forEach { (k, v) -> batch[k] = v }
         FlagshipPrefs.commitAndMirror(context, batch)
-    }
-
-    fun resetDefaults() {
-        enabled = FlagshipPrefs.DEF_KYANT_CLOCK_ENABLED
-        depthEffect = FlagshipPrefs.DEF_KYANT_CLOCK_DEPTH_EFFECT
-        refractionHeight = FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_HEIGHT
-        refractionAmount = FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_AMOUNT
-        chromaticAberration = FlagshipPrefs.DEF_KYANT_CLOCK_CHROMATIC_ABERRATION
-        blurRadius = FlagshipPrefs.DEF_KYANT_CLOCK_BLUR_RADIUS
-        tintOpacity = FlagshipPrefs.DEF_KYANT_CLOCK_TINT_OPACITY
-        vibrance = FlagshipPrefs.DEF_KYANT_CLOCK_VIBRANCE
-        rimIntensity = FlagshipPrefs.DEF_KYANT_CLOCK_RIM_INTENSITY
-        edgeSoftness = FlagshipPrefs.DEF_KYANT_CLOCK_EDGE_SOFTNESS
-        val batch = HashMap<String, Any>()
-        batch[FlagshipPrefs.KYANT_CLOCK_ENABLED] = enabled
-        batch[FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT] = depthEffect
-        batch[FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT] = refractionHeight
-        batch[FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT] = refractionAmount
-        batch[FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION] = chromaticAberration
-        batch[FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS] = blurRadius
-        batch[FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY] = tintOpacity
-        batch[FlagshipPrefs.KYANT_CLOCK_VIBRANCE] = vibrance
-        batch[FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY] = rimIntensity
-        batch[FlagshipPrefs.KYANT_CLOCK_EDGE_SOFTNESS] = edgeSoftness
-        FlagshipPrefs.commitAndMirror(context, batch)
-        Toast.makeText(context, "Kyant0 Clock reset to defaults", Toast.LENGTH_SHORT).show()
     }
 
     Box(
@@ -756,13 +715,13 @@ private fun Kyant0ClockSettingsCard(isDark: Boolean) {
                     }
                     Column {
                         Text(
-                            text = "Kyant0 Clock Renderer",
+                            text = "Kyant0 Clock Lens",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             color = titleColor
                         )
                         Text(
-                            text = "Lockscreen & Editor digits only (AGSL lens)",
+                            text = "Lockscreen & Editor digits only",
                             fontSize = 11.5.sp,
                             color = subColor
                         )
@@ -774,147 +733,57 @@ private fun Kyant0ClockSettingsCard(isDark: Boolean) {
                     isDark = isDark,
                     onCheckedChange = {
                         enabled = it
-                        saveValue(FlagshipPrefs.KYANT_CLOCK_ENABLED, it)
+                        saveBatch(FlagshipPrefs.KYANT_CLOCK_ENABLED to it)
                     }
                 )
             }
 
             HorizontalDivider(color = if (isDark) Color(0x1FFFFFFF) else Color(0x1A0F172A))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Depth Effect (Curved Lens)",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = titleColor
-                    )
-                    Text(
-                        text = "Smoothly blends near/far glyph edge normals",
-                        fontSize = 11.sp,
-                        color = subColor
-                    )
-                }
-                KyantLiquidGlassToggle(
-                    checked = depthEffect,
-                    accentColor = Color(0xFF7C3AED),
-                    isDark = isDark,
-                    onCheckedChange = {
-                        depthEffect = it
-                        saveValue(FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT, it)
-                    }
-                )
-            }
-
             KyantClockSliderRow(
-                label = "Refraction Height",
-                valueText = "${refractionHeight.roundToInt()} px",
-                value = refractionHeight,
-                range = 2f..40f,
+                label = "Refraction Lens",
+                valueText = "${(refraction * 100f).roundToInt()}%",
+                value = refraction,
+                range = 0f..1f,
                 accent = accent,
                 isDark = isDark,
-                onValueChange = { refractionHeight = it },
-                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT, refractionHeight) }
+                onValueChange = { refraction = it },
+                onFinished = {
+                    saveBatch(
+                        FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT to (refraction * 36f),
+                        FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT to (6f + refraction * 24f),
+                        FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION to (refraction * 5.5f),
+                        FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT to (refraction > 0.1f)
+                    )
+                }
             )
 
             KyantClockSliderRow(
-                label = "Refraction Amount",
-                valueText = "${refractionAmount.roundToInt()} px",
-                value = refractionAmount,
-                range = 0f..48f,
-                accent = Color(0xFF7C3AED),
-                isDark = isDark,
-                onValueChange = { refractionAmount = it },
-                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT, refractionAmount) }
-            )
-
-            KyantClockSliderRow(
-                label = "Chromatic Aberration",
-                valueText = String.format(Locale.US, "%.1f px", chromaticAberration),
-                value = chromaticAberration,
-                range = 0f..12f,
-                accent = Color(0xFFEC4899),
-                isDark = isDark,
-                onValueChange = { chromaticAberration = it },
-                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION, chromaticAberration) }
-            )
-
-            KyantClockSliderRow(
-                label = "Backdrop Blur Radius",
+                label = "Backdrop Blur",
                 valueText = "${blurRadius.roundToInt()} px",
                 value = blurRadius,
-                range = 0f..40f,
-                accent = Color(0xFF2B7FFF),
+                range = 0f..32f,
+                accent = Color(0xFF7C3AED),
                 isDark = isDark,
                 onValueChange = { blurRadius = it },
-                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS, blurRadius) }
+                onFinished = { saveBatch(FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS to blurRadius) }
             )
 
             KyantClockSliderRow(
-                label = "Glass Tint Opacity",
-                valueText = "${(tintOpacity * 100f).roundToInt()}%",
-                value = tintOpacity,
-                range = 0f..0.75f,
-                accent = Color(0xFF3B82F6),
-                isDark = isDark,
-                onValueChange = { tintOpacity = it },
-                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY, tintOpacity) }
-            )
-
-            KyantClockSliderRow(
-                label = "Color Vibrance",
-                valueText = String.format(Locale.US, "%.2fx", vibrance),
-                value = vibrance,
-                range = 0.8f..2.0f,
-                accent = Color(0xFFF59E0B),
-                isDark = isDark,
-                onValueChange = { vibrance = it },
-                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_VIBRANCE, vibrance) }
-            )
-
-            KyantClockSliderRow(
-                label = "Specular Rim Intensity",
-                valueText = "${(rimIntensity * 100f).roundToInt()}%",
-                value = rimIntensity,
-                range = 0f..2.5f,
+                label = "Glass & Rim",
+                valueText = "${(rimStrength * 100f).roundToInt()}%",
+                value = rimStrength,
+                range = 0f..2f,
                 accent = Color(0xFF06B6D4),
                 isDark = isDark,
-                onValueChange = { rimIntensity = it },
-                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY, rimIntensity) }
+                onValueChange = { rimStrength = it },
+                onFinished = {
+                    saveBatch(
+                        FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY to rimStrength,
+                        FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY to (0.06f + rimStrength * 0.10f).coerceIn(0f, 0.35f)
+                    )
+                }
             )
-
-            KyantClockSliderRow(
-                label = "Edge Normal Softness",
-                valueText = String.format(Locale.US, "%.1f px", edgeSoftness),
-                value = edgeSoftness,
-                range = 0.5f..6.0f,
-                accent = Color(0xFF10B981),
-                isDark = isDark,
-                onValueChange = { edgeSoftness = it },
-                onFinished = { saveValue(FlagshipPrefs.KYANT_CLOCK_EDGE_SOFTNESS, edgeSoftness) }
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (isDark) Color(0x22FFFFFF) else Color(0x66FFFFFF))
-                    .border(1.dp, if (isDark) Color(0x33FFFFFF) else Color(0xAAFFFFFF), RoundedCornerShape(14.dp))
-                    .clickable { resetDefaults() }
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Reset Kyant0 Clock Defaults",
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = titleColor
-                )
-            }
         }
     }
 }
@@ -953,4 +822,3 @@ private fun KyantClockSliderRow(
         )
     }
 }
-

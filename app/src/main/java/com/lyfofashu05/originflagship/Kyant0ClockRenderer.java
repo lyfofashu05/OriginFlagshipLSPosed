@@ -401,23 +401,34 @@ public final class Kyant0ClockRenderer {
             cache.typefaceHash = tfHash;
 
             cache.bitmap.eraseColor(Color.TRANSPARENT);
-            int origColor = tv.getCurrentTextColor();
+            Paint paint = tv.getPaint();
+            int origColor = paint.getColor();
+            Shader origShader = paint.getShader();
             sDrawingMask.set(Boolean.TRUE);
             try {
-                tv.setTextColor(Color.WHITE);
+                // Mutate Paint directly inside onDraw — NEVER call tv.setTextColor() which triggers invalidate() loops!
+                paint.setShader(null);
+                paint.setColor(Color.WHITE);
                 if (originalOnDraw != null) {
                     XposedBridge.invokeOriginalMethod(originalOnDraw, tv, new Object[]{cache.canvas});
                 } else {
                     tv.draw(cache.canvas);
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + ": mask draw error: " + t);
             } finally {
-                try { tv.setTextColor(origColor); } catch (Throwable ignored) {}
+                try {
+                    paint.setColor(origColor);
+                    paint.setShader(origShader);
+                } catch (Throwable ignored) {}
                 sDrawingMask.set(Boolean.FALSE);
             }
         }
         return cache;
     }
+
+    private static final java.util.concurrent.atomic.AtomicInteger sRenderLogs =
+            new java.util.concurrent.atomic.AtomicInteger(0);
 
     /**
      * Renders the lockscreen clock TextView with 1:1 Kyant0 Liquid Glass optics.
@@ -431,7 +442,12 @@ public final class Kyant0ClockRenderer {
         if (shader == null) return false;
 
         BitmapShader wpShader = ensureWallpaperShader(tv);
-        if (wpShader == null) return false;
+        if (wpShader == null) {
+            if (sRenderLogs.getAndIncrement() < 4) {
+                XposedBridge.log(TAG + ": wallpaper shader null for " + tv.getClass().getSimpleName());
+            }
+            return false;
+        }
 
         GlyphCache mask = ensureGlyphMask(tv, originalOnDraw);
         if (mask == null || mask.shader == null) return false;
@@ -464,6 +480,11 @@ public final class Kyant0ClockRenderer {
         sDrawPaint.setAlpha(255);
         canvas.drawRect(0f, 0f, w, h, sDrawPaint);
         sDrawPaint.setShader(null);
+
+        if (sRenderLogs.getAndIncrement() < 6) {
+            XposedBridge.log(TAG + ": rendered '" + mask.text + "' " + w + "x" + h
+                    + " view=" + tv.getClass().getSimpleName());
+        }
         return true;
     }
 }
