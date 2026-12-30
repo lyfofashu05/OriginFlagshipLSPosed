@@ -206,7 +206,7 @@ public final class Kyant0ClockRenderer {
      *      * Crisp, luminous R (text/icon/active ring) & G (secondary arc) channels ON TOP!
      */
     public static final String KYANT0_WIDGET_VIBRANCY_AGSL =
-            "// " + WIDGET_SHADER_MARKER + " v3-prod\n" +
+            "// " + WIDGET_SHADER_MARKER + " v4-prod\n" +
             "uniform shader uContext;\n" +
             "uniform shader uBackground;\n" +
             "uniform int uType;\n" +
@@ -221,7 +221,7 @@ public final class Kyant0ClockRenderer {
             "uniform colorFilter uLightingFilter;\n" +
             "uniform colorFilter uDimmingFilter;\n" +
             "\n" +
-            "// Same 10 live-tunable Kyant0 uniforms shared with the lockscreen clock\n" +
+            "// Same 10 live-tunable Kyant0 uniforms shared 1:1 with the lockscreen clock\n" +
             "uniform float uKyantRefraction;\n" +
             "uniform float uKyantBand;\n" +
             "uniform float uKyantDispersion;\n" +
@@ -363,7 +363,7 @@ public final class Kyant0ClockRenderer {
             "    half totalMask = saturate(mR + mG + mB);\n" +
             "    if (totalMask <= half(0.004)) return half4(0.0);\n" +
             "\n" +
-            "    // Sample raw uBackground directly just like KYANT0_VIVO_SDF_AGSL (crystal clock match, 0 HDRUI darken!)\n" +
+            "    // Sample raw uBackground directly just like KYANT0_VIVO_SDF_AGSL (1:1 clock clarity)\n" +
             "    half4 rawBg = half4(uBackground.eval(fragcoord));\n" +
             "    if (rawBg.r + rawBg.g + rawBg.b + rawBg.a <= half(0.0)) {\n" +
             "        return half4(0.0);\n" +
@@ -391,51 +391,68 @@ public final class Kyant0ClockRenderer {
             "        return saturate(uDimmingFilter.eval(fgOnly));\n" +
             "    }\n" +
             "\n" +
-            "    // ---- PRODUCTION KYANT0 LIQUID GLASS BODY (mB channel) ----\n" +
-            "    // 1. Wide diagonal sample -> silky convex lens bevel (ONLY drives refraction & 3D depth, NOT rim width!)\n" +
-            "    float wideD = 5.5 + clamp(uKyantBand, 0.14, 1.0) * 11.5;\n" +
-            "    half wTR = widgetMaskSum(fragcoord + float2( wideD, -wideD));\n" +
-            "    half wTL = widgetMaskSum(fragcoord + float2(-wideD, -wideD));\n" +
-            "    half wBR = widgetMaskSum(fragcoord + float2( wideD,  wideD));\n" +
-            "    half wBL = widgetMaskSum(fragcoord + float2(-wideD,  wideD));\n" +
-            "    half wideAvg = (wTR + wTL + wBR + wBL) * half(0.25);\n" +
-            "    half bevel = smoothstep(half(0.0), half(1.0), clamp((half(1.0) - wideAvg) * half(1.38), half(0.0), half(1.0)));\n" +
+            "    // ---- KYANT0 v4-prod: 1:1 CLOCK VALUES + STRONGER 3D DOME DEPTH & INSIDE DISTORTION ----\n" +
+            "    float band = clamp(uKyantBand, 0.14, 1.0);\n" +
             "\n" +
-            "    float gxW = float((wTR + wBR) - (wTL + wBL));\n" +
-            "    float gyW = float((wBL + wBR) - (wTL + wTR));\n" +
-            "    float gLenW = length(float2(gxW, gyW));\n" +
-            "    float2 norm = gLenW > 0.005 ? (-float2(gxW, gyW) / gLenW) : float2(0.0, -1.0);\n" +
+            "    // 1. Mid bevel ring (~21px @ default) -> smooth edge lens curvature\n" +
+            "    float midD = 10.0 + band * 16.0;\n" +
+            "    half mTR = widgetMaskSum(fragcoord + float2( midD, -midD));\n" +
+            "    half mTL = widgetMaskSum(fragcoord + float2(-midD, -midD));\n" +
+            "    half mBR = widgetMaskSum(fragcoord + float2( midD,  midD));\n" +
+            "    half mBL = widgetMaskSum(fragcoord + float2(-midD,  midD));\n" +
+            "    half midAvg = (mTR + mTL + mBR + mBL) * half(0.25);\n" +
+            "    half bevel = smoothstep(half(0.0), half(1.0), clamp((half(1.0) - midAvg) * half(1.45), half(0.0), half(1.0)));\n" +
+            "    float2 gMid = float2((mTR + mBR) - (mTL + mBL), (mBL + mBR) - (mTL + mTR));\n" +
+            "\n" +
+            "    // 2. Deep interior dome ring (~48px @ default) -> carries real 3D distortion & depth INSIDE the widget!\n" +
+            "    float deepD = 24.0 + band * 34.0;\n" +
+            "    half dTR = widgetMaskSum(fragcoord + float2( deepD, -deepD));\n" +
+            "    half dTL = widgetMaskSum(fragcoord + float2(-deepD, -deepD));\n" +
+            "    half dBR = widgetMaskSum(fragcoord + float2( deepD,  deepD));\n" +
+            "    half dBL = widgetMaskSum(fragcoord + float2(-deepD,  deepD));\n" +
+            "    half deepAvg = (dTR + dTL + dBR + dBL) * half(0.25);\n" +
+            "    half deepBevel = smoothstep(half(0.0), half(1.0), clamp((half(1.0) - deepAvg) * half(1.55), half(0.0), half(1.0)));\n" +
+            "    float2 gDeep = float2((dTR + dBR) - (dTL + dBL), (dBL + dBR) - (dTL + dTR));\n" +
+            "\n" +
+            "    // Smooth blended convex dome normal from edge through interior\n" +
+            "    float2 gSum = gMid * 0.62 + gDeep * 0.38;\n" +
+            "    float gLen = length(gSum);\n" +
+            "    float2 norm = gLen > 0.005 ? (-gSum / gLen) : float2(0.0, -1.0);\n" +
             "    half2 normH = half2(norm);\n" +
             "\n" +
-            "    // 2. Smooth spherical Kyant0 lens refraction + optional RGB prism edge split\n" +
-            "    half lens = kyantCircleMap(kyantCosCurve(bevel));\n" +
-            "    float magPx = max(uKyantRefraction, 0.0) * 22.0 * float(lens);\n" +
+            "    // 3. Spherical Kyant0 lens refraction — BOOSTED inside distortion vs clock!\n" +
+            "    half cosB = kyantCosCurve(bevel);\n" +
+            "    half lens = kyantCircleMap(cosB);\n" +
+            "    half innerDome = deepBevel * (half(1.0) - bevel * half(0.42));\n" +
+            "    float magPx = max(uKyantRefraction, 0.0) * (36.0 * float(lens) + 20.0 * float(innerDome));\n" +
             "    float2 refrCoord = fragcoord - norm * magPx;\n" +
             "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
             "    half3 glass = mix(rawBg.rgb, warped.rgb, smoothstep(half(0.1), half(0.9), warped.a));\n" +
             "\n" +
-            "    float caPx = uKyantDispersion * 260.0 * float(bevel);\n" +
+            "    // 4. Exact 1:1 clock chromatic dispersion formula\n" +
+            "    float caPx = uKyantDispersion * 380.0 * float(half(0.35) * deepBevel + half(1.35) * cosB);\n" +
             "    if (caPx > 0.25) {\n" +
             "        half rCh = half4(uBackground.eval(refrCoord + norm * caPx)).r;\n" +
             "        half bCh = half4(uBackground.eval(refrCoord - norm * caPx)).b;\n" +
             "        glass = half3(rCh, glass.g, bCh);\n" +
             "    }\n" +
             "\n" +
-            "    // 3. Harmonious crystal vibrance & independent glass tint (no harsh neon shadow shift!)\n" +
+            "    // 5. EXACT 1:1 clock vibrance & tint (zero dampening!)\n" +
             "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    half vibAmt = half(mix(1.0, uKyantVibrance, 0.65));\n" +
-            "    glass = clamp(mix(half3(luma), glass, vibAmt), half3(0.0), half3(1.0));\n" +
+            "    glass = clamp(mix(half3(luma), glass, half(uKyantVibrance)), half3(0.0), half3(1.0));\n" +
             "    glass = mix(glass, KYANT_TINT_RGB, half(saturate(uKyantTint)));\n" +
             "\n" +
-            "    // 4. Gentle 3D inner convex depth\n" +
+            "    // 6. Stronger 3D inner depth (0.36 vs clock 0.26) + subtle top-left internal glass bounce\n" +
             "    half depthAmt = half(clamp(uKyantDepth, 0.0, 1.0));\n" +
             "    half shadowDot = max(dot(normH, half2(0.7071, 0.7071)), half(0.0));\n" +
-            "    glass *= (half(1.0) - bevel * shadowDot * half(0.18) * depthAmt);\n" +
+            "    half liftDot = max(dot(normH, half2(-0.7071, -0.7071)), half(0.0));\n" +
+            "    glass *= (half(1.0) - deepBevel * shadowDot * half(0.36) * depthAmt);\n" +
+            "    glass = clamp(glass + KYANT_TINT_RGB * (deepBevel * liftDot * half(0.11) * depthAmt), half3(0.0), half3(1.0));\n" +
             "\n" +
-            "    // 5. RAZOR-THIN 1.5-2.0px OPTICAL MENISCUS RIM (only sampled near the outer bevel!)\n" +
+            "    // 7. 1:1 clock specular math + RAZOR-THIN 1.5-2.0px optical meniscus rim (zero moti borders!)\n" +
             "    half rimStr = half(max(uKyantRim, 0.0));\n" +
             "    if (rimStr > half(0.02) && bevel > half(0.02)) {\n" +
-            "        float rimD = clamp(1.35 + uKyantEdgeSharp * 5.0, 1.35, 2.25);\n" +
+            "        float rimD = clamp(1.30 + uKyantEdgeSharp * 5.0, 1.30, 2.20);\n" +
             "        half tTR = widgetMaskSum(fragcoord + float2( rimD, -rimD));\n" +
             "        half tTL = widgetMaskSum(fragcoord + float2(-rimD, -rimD));\n" +
             "        half tBR = widgetMaskSum(fragcoord + float2( rimD,  rimD));\n" +
@@ -446,15 +463,13 @@ public final class Kyant0ClockRenderer {
             "        float gLenT = length(float2(gxT, gyT));\n" +
             "        half2 rimN = gLenT > 0.005 ? half2(-float2(gxT, gyT) / gLenT) : normH;\n" +
             "\n" +
-            "        // Razor-thin outer edge hairline (ZERO chunky white border!)\n" +
             "        half hairline = smoothstep(half(0.06), half(0.68), half(1.0) - tightAvg);\n" +
             "        half tlDot = max(dot(rimN, half2(-0.7071, -0.7071)), half(0.0));\n" +
             "        half brDot = max(dot(rimN, half2( 0.7071,  0.7071)), half(0.0));\n" +
-            "        half caustic = tlDot * tlDot * half(1.35) + brDot * brDot * brDot * half(0.95);\n" +
-            "        half specGain = clamp((half(0.24) + caustic * half(0.95)) * rimStr, half(0.0), half(1.0));\n" +
-            "        half3 specCol = half3(1.0) - (half3(1.0) - glass) * (half3(1.0) - half3(0.97, 0.99, 1.0) * (half(0.28) + half(0.58) * hairline));\n" +
-            "        // Tight meniscus + faint silky sheen along bevel (matches purple reference 1:1!)\n" +
-            "        glass = mix(glass, specCol, clamp((bevel * half(0.09) + hairline * half(0.88)) * specGain, half(0.0), half(1.0)));\n" +
+            "        half caustic = tlDot * tlDot * half(1.25) + brDot * brDot * brDot * half(0.92);\n" +
+            "        half specGain = clamp((half(0.35) * half(0.45) + caustic * half(0.95)) * rimStr, half(0.0), half(1.0));\n" +
+            "        half3 specCol = half3(1.0) - (half3(1.0) - glass) * (half3(1.0) - half3(0.96, 0.98, 1.0) * (half(0.44) + half(0.38) * hairline));\n" +
+            "        glass = mix(glass, specCol, clamp((bevel * half(0.22) + hairline * half(0.92)) * specGain, half(0.0), half(1.0)));\n" +
             "    }\n" +
             "\n" +
             "    half4 outC = half4(glass * mB + f1Col * mR + f2Col * mG, totalMask);\n" +
@@ -622,7 +637,7 @@ public final class Kyant0ClockRenderer {
         for (int i = 0; i < UNIFORM_COUNT; i++) applied[i] = Float.NaN;
         TRACKED_SHADERS.put(rtShader, applied);
         applyUniformsInternal(rtShader, applied, null);
-        String ver = (tag != null && tag.contains("widget")) ? "v3-prod" : "v6-prod";
+        String ver = (tag != null && tag.contains("widget")) ? "v4-prod" : "v6-prod";
         logDiag(null, "RT_OK(" + tag + ") " + ver + " refr=" + sRefr
                 + " hwBlur=" + getHardwareBlurStrength()
                 + " fps=" + getTargetGlassFps()
