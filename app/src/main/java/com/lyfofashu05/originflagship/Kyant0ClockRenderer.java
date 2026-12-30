@@ -206,7 +206,7 @@ public final class Kyant0ClockRenderer {
      *      * Crisp, luminous R (text/icon/active ring) & G (secondary arc) channels ON TOP!
      */
     public static final String KYANT0_WIDGET_VIBRANCY_AGSL =
-            "// " + WIDGET_SHADER_MARKER + " v6-clockclone\n" +
+            "// " + WIDGET_SHADER_MARKER + " v7-dome150\n" +
             "uniform shader uContext;\n" +
             "uniform shader uBackground;\n" +
             "uniform int uType;\n" +
@@ -405,21 +405,23 @@ public final class Kyant0ClockRenderer {
             "        return saturate(uDimmingFilter.eval(fgOnly));\n" +
             "    }\n" +
             "\n" +
-            "    // ---- EXACT 0.05px EUCLIDEAN SDF (matches clock sdfTex!) ----\n" +
-            "    float2 g = sampleSobelGrad(fragcoord, 10.0);\n" +
+            "    // ---- EXACT 0.05px EUCLIDEAN SDF — EXTENDED 64px DEPTH-BEND DOME (widgets ONLY!) ----\n" +
+            "    float2 g = sampleSobelGrad(fragcoord, 12.0);\n" +
             "    float gLen = length(g);\n" +
             "    if (gLen < 0.005) {\n" +
-            "        g = sampleSobelGrad(fragcoord, 36.0);\n" +
+            "        g = sampleSobelGrad(fragcoord, 56.0);\n" +
             "        gLen = length(g);\n" +
             "    }\n" +
             "    float2 norm = float2(0.0, -1.0);\n" +
-            "    float distPx = 36.0;\n" +
+            "    float distPx = 64.0;\n" +
             "    if (gLen >= 0.005) {\n" +
             "        norm = -g / gLen;\n" +
-            "        // Unrolled 5-step binary search + sub-pixel linear finish (error < 0.05 px!)\n" +
+            "        // Unrolled 6-step binary search + sub-pixel linear finish (0..64px, error < 0.05 px!)\n" +
             "        float lo = 0.0;\n" +
-            "        float hi = 36.0;\n" +
-            "        float mid = 18.0;\n" +
+            "        float hi = 64.0;\n" +
+            "        float mid = 32.0;\n" +
+            "        if (widgetMaskSum(fragcoord + norm * mid) > half(0.5)) { lo = mid; } else { hi = mid; }\n" +
+            "        mid = (lo + hi) * 0.5;\n" +
             "        if (widgetMaskSum(fragcoord + norm * mid) > half(0.5)) { lo = mid; } else { hi = mid; }\n" +
             "        mid = (lo + hi) * 0.5;\n" +
             "        if (widgetMaskSum(fragcoord + norm * mid) > half(0.5)) { lo = mid; } else { hi = mid; }\n" +
@@ -432,29 +434,32 @@ public final class Kyant0ClockRenderer {
             "        float sub = float(widgetMaskSum(fragcoord + norm * ((lo + hi) * 0.5)));\n" +
             "        distPx = lo + (hi - lo) * clamp(sub, 0.0, 1.0);\n" +
             "    }\n" +
-            "    float d = -clamp(distPx / 36.0, 0.0, 1.0);\n" +
+            "    float d = -clamp(distPx / 64.0, 0.0, 1.0);\n" +
             "    half2 normH = half2(norm);\n" +
-            "    float epsF = 0.025;\n" +
+            "    float epsF = 0.015;\n" +
             "    half eps = half(epsF);\n" +
             "    half interior = half(1.0) - smoothstep(-eps * half(0.5), eps * half(1.6), half(d));\n" +
             "\n" +
-            "    // ---- VERBATIM KYANT0_VIVO_SDF_AGSL v6-prod CLOCK SHADER! ----\n" +
-            "    // 1. Spherical Kyant0 lens bevel displacement (identical 0.35*cosB + 0.65*lens curve!)\n" +
-            "    float band = clamp(uKyantBand, 0.14, 1.0);\n" +
+            "    // ---- SMOOTH OUTWARD BEVEL + CENTER DEPTH-BEND LENS (FIXED 150% REFRACTION!) ----\n" +
+            "    float band = max(clamp(uKyantBand, 0.14, 1.0), 0.78);\n" +
             "    half bVal = half(saturate((d + band) / max(band + epsF, 1e-4)));\n" +
             "    bVal = mix(bVal, half(0.0), smoothstep(half(0.0), eps * half(1.4), half(d)));\n" +
             "    half cosB = kyantCosCurve(bVal);\n" +
             "    half lens = kyantCircleMap(cosB);\n" +
-            "    float magPx = max(uKyantRefraction, 0.0) * 28.0;\n" +
-            "    float2 refrCoord = fragcoord - norm * (magPx * float(interior) * float(half(0.35) * cosB + half(0.65) * lens));\n" +
+            "    // Smooth wide dome carries the same lens bend gently into the widget center\n" +
+            "    half dome = smoothstep(half(0.0), half(1.0), clamp(half(1.0) + half(d), half(0.0), half(1.0)));\n" +
+            "    half bendCurve = half(0.35) * cosB + half(0.65) * lens + half(0.18) * kyantCircleMap(dome);\n" +
+            "    // Fixed non-adjustable 150% widget refraction (ignores clock refraction slider!)\n" +
+            "    float magPx = 1.50 * 28.0;\n" +
+            "    float2 refrCoord = fragcoord - norm * (magPx * float(interior) * float(bendCurve));\n" +
             "\n" +
             "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
             "    half edgeSafe = smoothstep(half(0.15), half(0.85), warped.a);\n" +
             "    float2 baseCoord = mix(fragcoord, refrCoord, float(edgeSafe));\n" +
             "    half3 col = mix(baseTex.rgb, warped.rgb, edgeSafe);\n" +
             "\n" +
-            "    // 2. Exact clock RGB chromatic dispersion\n" +
-            "    float caPx = uKyantDispersion * 380.0 * float(interior) * float(half(0.35) + half(1.35) * cosB);\n" +
+            "    // 2. Exact clock RGB chromatic dispersion along bevel + subtle dome falloff\n" +
+            "    float caPx = uKyantDispersion * 380.0 * float(interior) * float(half(0.28) * dome + half(1.35) * cosB);\n" +
             "    if (caPx > 0.25) {\n" +
             "        half rCh = half4(uBackground.eval(baseCoord + norm * caPx)).r;\n" +
             "        half bCh = half4(uBackground.eval(baseCoord - norm * caPx)).b;\n" +
@@ -468,19 +473,20 @@ public final class Kyant0ClockRenderer {
             "    // 4. Exact clock independent translucent glass tint\n" +
             "    col = mix(col, KYANT_TINT_RGB, half(saturate(uKyantTint)) * interior);\n" +
             "\n" +
-            "    // 5. Exact clock anti-aliased meniscus rim + 3D inner depth + specular caustics!\n" +
+            "    // 5. SUBTLE, THIN meniscus rim + smooth outward bevel depth shadow (never clips R/G elements!)\n" +
             "    half rimStrength = half(max(uKyantRim, 0.0));\n" +
             "    half depthAmt = half(clamp(uKyantDepth, 0.0, 1.0));\n" +
             "    if (rimStrength > half(0.02) || depthAmt > half(0.02)) {\n" +
-            "        half edgeBand = half(saturate((d + 0.28) / 0.28));\n" +
+            "        half edgeBand = half(saturate((d + 0.16) / 0.16));\n" +
             "        half ec = kyantCosCurve(edgeBand);\n" +
             "        half outerRim = ec * sqrt(max(ec, half(0.0)));\n" +
             "\n" +
-            "        half aa = clamp(eps * half(2.2), half(0.012), half(0.032));\n" +
-            "        half edgeW = half(clamp(uKyantEdgeSharp, 0.038, 0.17));\n" +
-            "        half hairline = smoothstep(-edgeW, -aa * half(0.4), half(d))\n" +
-            "                      * (half(1.0) - smoothstep(-aa * half(0.9), aa * half(0.8), half(d)));\n" +
+            "        half aa = clamp(eps * half(2.0), half(0.010), half(0.024));\n" +
+            "        half edgeW = half(clamp(uKyantEdgeSharp * 0.45, 0.018, 0.055));\n" +
+            "        half hairline = smoothstep(-edgeW, -aa * half(0.35), half(d))\n" +
+            "                      * (half(1.0) - smoothstep(-aa * half(0.8), aa * half(0.7), half(d)));\n" +
             "\n" +
+            "        // Smooth clock-style outward bevel depth shadow\n" +
             "        half shadowDot = max(dot(normH, half2(0.7071, 0.7071)), half(0.0));\n" +
             "        col *= (half(1.0) - outerRim * shadowDot * half(0.26) * depthAmt);\n" +
             "\n" +
@@ -488,10 +494,10 @@ public final class Kyant0ClockRenderer {
             "            half gyro = half(0.35);\n" +
             "            half tlDot = max(dot(normH, half2(-0.7071, -0.7071)), half(0.0));\n" +
             "            half brDot = max(dot(normH, half2( 0.7071,  0.7071)), half(0.0));\n" +
-            "            half caustic = tlDot * tlDot * half(1.25) + brDot * brDot * brDot * half(0.92);\n" +
-            "            half specGain = clamp((gyro * half(0.45) + caustic * half(0.95)) * rimStrength, half(0.0), half(1.0));\n" +
-            "            half3 specCol = half3(1.0) - (half3(1.0) - col) * (half3(1.0) - half3(0.96, 0.98, 1.0) * (half(0.44) + half(0.38) * hairline));\n" +
-            "            col = mix(col, specCol, clamp((outerRim * half(0.68) + hairline * half(0.92)) * specGain, half(0.0), half(1.0)));\n" +
+            "            half caustic = tlDot * tlDot * half(1.15) + brDot * brDot * brDot * half(0.82);\n" +
+            "            half specGain = clamp((gyro * half(0.32) + caustic * half(0.75)) * rimStrength * half(0.72), half(0.0), half(1.0));\n" +
+            "            half3 specCol = half3(1.0) - (half3(1.0) - col) * (half3(1.0) - half3(0.96, 0.98, 1.0) * (half(0.36) + half(0.34) * hairline));\n" +
+            "            col = mix(col, specCol, clamp((outerRim * half(0.42) + hairline * half(0.68)) * specGain, half(0.0), half(1.0)));\n" +
             "        }\n" +
             "    }\n" +
             "\n" +
@@ -672,7 +678,7 @@ public final class Kyant0ClockRenderer {
         TRACKED_SHADERS.put(rtShader, applied);
         applyUniformsInternal(rtShader, applied, null);
         boolean isWidget = tag != null && tag.contains("widget");
-        String ver = isWidget ? "v6-clockclone" : "v6-prod";
+        String ver = isWidget ? "v7-dome150(wRefr=150%)" : "v6-prod";
         logDiag(null, "RT_OK(" + tag + ") " + ver + " refr=" + sRefr
                 + " hwBlur=" + getHardwareBlurStrength()
                 + " fps=" + getTargetGlassFps()
