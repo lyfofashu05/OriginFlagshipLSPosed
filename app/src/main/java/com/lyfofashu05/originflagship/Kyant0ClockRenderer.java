@@ -1,177 +1,234 @@
 package com.lyfofashu05.originflagship;
 
-import android.app.WallpaperManager;
 import android.content.Context;
-import android.content.res.Configuration;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.BitmapShader;
-import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.Matrix;
-import android.graphics.Paint;
 import android.graphics.RuntimeShader;
-import android.graphics.Shader;
-import android.graphics.drawable.BitmapDrawable;
-import android.graphics.drawable.Drawable;
 import android.os.Build;
-import android.os.ParcelFileDescriptor;
-import android.os.SystemClock;
-import android.view.View;
-import android.widget.TextView;
 
+import java.io.File;
+import java.io.FileWriter;
 import java.lang.reflect.Method;
+import java.util.Collections;
+import java.util.Map;
 import java.util.WeakHashMap;
-import java.util.regex.Pattern;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import de.robv.android.xposed.XposedBridge;
 
 /**
- * Pure Kyant0 Liquid Glass Refraction Lens Renderer ported specifically for
- * Lockscreen Clock digits on BOTH actual lockscreen (SystemUI) and lockscreen
- * editor (com.bbk.theme).
+ * Kyant0 Liquid Glass Renderer — Native Vivo SDF Shader Hijack.
  *
- * Uses the clock's REAL glyph alpha silhouette as the SDF/edge field —
- * zero rectangular boxes, zero date/QS side effects.
+ * Replaces /system/framework/vivo-res.apk's res/raw/shader_liquid_glass_effect.agsl
+ * directly inside BlurRenderSettings & RuntimeShader so BOTH the actual Lockscreen
+ * (com.android.systemui) and Lockscreen Editor (com.bbk.theme) use:
+ *   - Vivo's REAL GPU-computed clock glyph SDF & surface normals (sdfTex)
+ *   - Vivo's REAL live backdrop (uBackground)
+ *   - Vivo's REAL glyph mask (uContext)
+ *   - Vivo's REAL gyroscope lights (uGeneratorLight1 / uGeneratorLight2)
+ *   - Kyant0's spherical circleMap lens refraction, RGB chromatic dispersion,
+ *     9-tap backdrop blur, vibrance, frosted tint & dual diagonal specular caustics.
+ *
+ * Zero TextView.onDraw hacks, zero WallpaperManager fallbacks, zero QS/date side effects.
  */
 public final class Kyant0ClockRenderer {
 
     private static final String TAG = "Kyant0Clock";
-    private static final float WALLPAPER_SCALE = 0.5f;
-    private static final Pattern CLOCK_DIGITS_PATTERN = Pattern.compile("^[0-9:\\.\\s\\u2236]{1,8}$");
+    public static final String SHADER_MARKER = "KYANT0_LIQUID_GLASS";
 
-    // 1:1 Kyant0 Liquid Glass optics adapted to real glyph alpha silhouettes
-    private static final String KYANT0_CLOCK_AGSL =
-            "uniform shader glyphMask;\n" +
-            "uniform shader backdrop;\n" +
-            "uniform float2 size;\n" +
-            "uniform float refractionHeight;\n" +
-            "uniform float refractionAmount;\n" +
-            "uniform float chromaticAberration;\n" +
-            "uniform float blurRadius;\n" +
-            "uniform float tintOpacity;\n" +
-            "uniform float vibrance;\n" +
-            "uniform float rimIntensity;\n" +
-            "uniform float depthEffect;\n" +
-            "uniform float edgeSoftness;\n" +
-            "uniform float darkMode;\n" +
-            "uniform float alphaScale;\n" +
+    /**
+     * Drop-in AGSL replacement for vivo-res.apk res/raw/shader_liquid_glass_effect.agsl.
+     * Matches Vivo's exact uniform contract so VivoViewImpl.initLiquidGlassShader() works unchanged.
+     */
+    public static final String KYANT0_VIVO_SDF_AGSL =
+            "// " + SHADER_MARKER + " v2\n" +
+            "uniform float2 texSize;\n" +
+            "uniform float2 sdfTexSize;\n" +
+            "uniform float2 uBackgroundSize;\n" +
+            "uniform float2 uContextSize;\n" +
             "\n" +
-            "float maskA(float2 uv) {\n" +
-            "    return glyphMask.eval(clamp(uv, float2(0.5), max(size - float2(0.5), float2(1.0)))).a;\n" +
+            "uniform shader sdfTex;\n" +
+            "uniform shader uBackground;\n" +
+            "uniform shader uContext;\n" +
+            "\n" +
+            "uniform int uEdgeLightType;\n" +
+            "uniform float3 uGeneratorLight1;\n" +
+            "uniform float3 uGeneratorLight2;\n" +
+            "uniform float uLightIndensity;\n" +
+            "uniform float uGlobalIntensity;\n" +
+            "uniform float4 uMaskColor;\n" +
+            "\n" +
+            "// Live-tunable Kyant0 optics uniforms\n" +
+            "uniform float uKyantRefraction;\n" +
+            "uniform float uKyantDispersion;\n" +
+            "uniform float uKyantBlur;\n" +
+            "uniform float uKyantRim;\n" +
+            "uniform float uKyantTint;\n" +
+            "uniform float uKyantVibrance;\n" +
+            "\n" +
+            "const float PI = 3.1415926;\n" +
+            "const float3 TINT_RGB = float3(0.94, 0.97, 1.0);\n" +
+            "\n" +
+            "struct Shared {\n" +
+            "    float EPS;\n" +
+            "    float2 UV;\n" +
+            "    float d;\n" +
+            "    float2 norm;\n" +
+            "};\n" +
+            "\n" +
+            "float4 getSDF(float2 pos) {\n" +
+            "    float4 sdf = sdfTex.eval(pos);\n" +
+            "    sdf.x = sdf.x / (16.0 * sqrt(2.0));\n" +
+            "    float nLen = length(sdf.yz);\n" +
+            "    sdf.yz = nLen > 1e-5 ? (sdf.yz / nLen) : float2(0.0, -1.0);\n" +
+            "    return sdf;\n" +
             "}\n" +
             "\n" +
-            "half3 sampleBlurredBg(float2 uv, float r) {\n" +
-            "    float2 c = clamp(uv, float2(0.5), max(size - float2(0.5), float2(1.0)));\n" +
-            "    if (r < 0.5) return backdrop.eval(c).rgb;\n" +
-            "    float2 o1 = float2(r * 0.65, 0.0);\n" +
-            "    float2 o2 = float2(0.0, r * 0.65);\n" +
-            "    float2 o3 = float2(r * 0.48, r * 0.48);\n" +
-            "    float2 o4 = float2(r * 0.48, -r * 0.48);\n" +
-            "    half3 sum = backdrop.eval(c).rgb * 0.24;\n" +
-            "    sum += backdrop.eval(c + o1).rgb * 0.11;\n" +
-            "    sum += backdrop.eval(c - o1).rgb * 0.11;\n" +
-            "    sum += backdrop.eval(c + o2).rgb * 0.11;\n" +
-            "    sum += backdrop.eval(c - o2).rgb * 0.11;\n" +
-            "    sum += backdrop.eval(c + o3).rgb * 0.08;\n" +
-            "    sum += backdrop.eval(c - o3).rgb * 0.08;\n" +
-            "    sum += backdrop.eval(c + o4).rgb * 0.08;\n" +
-            "    sum += backdrop.eval(c - o4).rgb * 0.08;\n" +
-            "    return sum;\n" +
+            "float lerpClamped(float minV, float maxV, float v) {\n" +
+            "    float denom = max(abs(maxV - minV), 1e-5);\n" +
+            "    return saturate((v - minV) / denom);\n" +
             "}\n" +
             "\n" +
             "float circleMap(float x) {\n" +
-            "    return 1.0 - sqrt(max(1.0 - x * x, 0.0));\n" +
+            "    float cx = clamp(x, 0.0, 1.0);\n" +
+            "    return 1.0 - sqrt(max(1.0 - cx * cx, 0.0));\n" +
             "}\n" +
             "\n" +
-            "half4 main(float2 coord) {\n" +
-            "    float a = maskA(coord);\n" +
-            "    if (a < 0.01) return half4(0.0);\n" +
+            "float3 blendScreen(float3 a, float3 b) {\n" +
+            "    return 1.0 - (1.0 - a) * (1.0 - b);\n" +
+            "}\n" +
             "\n" +
-            "    // Multi-tap alpha gradient -> real 2D surface normal hugging every digit curve\n" +
-            "    float stepNear = max(1.0, edgeSoftness);\n" +
-            "    float stepFar = max(2.5, refractionHeight * 0.42);\n" +
-            "    float gxN = maskA(coord + float2(stepNear, 0.0)) - maskA(coord - float2(stepNear, 0.0));\n" +
-            "    float gyN = maskA(coord + float2(0.0, stepNear)) - maskA(coord - float2(0.0, stepNear));\n" +
-            "    float gxF = maskA(coord + float2(stepFar, 0.0))  - maskA(coord - float2(stepFar, 0.0));\n" +
-            "    float gyF = maskA(coord + float2(0.0, stepFar))  - maskA(coord - float2(0.0, stepFar));\n" +
+            "float3 blendLighten(float3 a, float3 b) {\n" +
+            "    return max(a, b);\n" +
+            "}\n" +
             "\n" +
-            "    float2 inwardGrad = mix(float2(gxN, gyN), float2(gxF, gyF), depthEffect * 0.65);\n" +
-            "    float gLen = length(inwardGrad);\n" +
-            "    float2 n = (gLen > 0.001) ? (-inwardGrad / gLen) : float2(0.0, -1.0);\n" +
+            "float4 sampleBgSafe(float2 uv, float2 bgSz) {\n" +
+            "    float2 px = clamp(uv * bgSz, float2(0.5), max(bgSz - float2(0.5), float2(1.0)));\n" +
+            "    return uBackground.eval(px);\n" +
+            "}\n" +
             "\n" +
-            "    // Estimate interior depth ratio for smooth Kyant0 bevel curvature\n" +
-            "    float ring = (\n" +
-            "        maskA(coord + float2( stepFar, 0.0)) +\n" +
-            "        maskA(coord + float2(-stepFar, 0.0)) +\n" +
-            "        maskA(coord + float2(0.0,  stepFar)) +\n" +
-            "        maskA(coord + float2(0.0, -stepFar))\n" +
-            "    ) * 0.25;\n" +
-            "    float edgeFactor = clamp(1.0 - ring, 0.0, 1.0);\n" +
-            "    float lensCurve = circleMap(clamp(edgeFactor * 1.15, 0.0, 1.0));\n" +
+            "float4 sampleBgBlurred(float2 uv, float2 bgSz, float radiusPx) {\n" +
+            "    float4 center = sampleBgSafe(uv, bgSz);\n" +
+            "    if (radiusPx < 0.5) return center;\n" +
+            "    float2 px = clamp(uv * bgSz, float2(0.5), max(bgSz - float2(0.5), float2(1.0)));\n" +
+            "    float2 maxPx = max(bgSz - float2(0.5), float2(1.0));\n" +
+            "    float r = radiusPx;\n" +
+            "    float d = r * 0.7071;\n" +
+            "    float3 sum = center.rgb * 0.24;\n" +
+            "    sum += uBackground.eval(clamp(px + float2( r,  0.0), float2(0.5), maxPx)).rgb * 0.11;\n" +
+            "    sum += uBackground.eval(clamp(px + float2(-r,  0.0), float2(0.5), maxPx)).rgb * 0.11;\n" +
+            "    sum += uBackground.eval(clamp(px + float2( 0.0,  r), float2(0.5), maxPx)).rgb * 0.11;\n" +
+            "    sum += uBackground.eval(clamp(px + float2( 0.0, -r), float2(0.5), maxPx)).rgb * 0.11;\n" +
+            "    sum += uBackground.eval(clamp(px + float2( d,  d),   float2(0.5), maxPx)).rgb * 0.08;\n" +
+            "    sum += uBackground.eval(clamp(px + float2(-d,  d),   float2(0.5), maxPx)).rgb * 0.08;\n" +
+            "    sum += uBackground.eval(clamp(px + float2( d, -d),   float2(0.5), maxPx)).rgb * 0.08;\n" +
+            "    sum += uBackground.eval(clamp(px + float2(-d, -d),   float2(0.5), maxPx)).rgb * 0.08;\n" +
+            "    return float4(sum, center.a);\n" +
+            "}\n" +
             "\n" +
-            "    // Kyant0 refractive displacement + RGB chromatic dispersion\n" +
-            "    float disp = lensCurve * refractionAmount;\n" +
-            "    float2 baseUv = coord + n * disp;\n" +
-            "    float ca = chromaticAberration * lensCurve;\n" +
+            "float3 kyantRefraction(Shared s, float2 bgSz, float refr, float disp, float blurPx) {\n" +
+            "    float band = mix(0.32, 0.88, saturate(refr));\n" +
+            "    float boundary = lerpClamped(-band, s.EPS, s.d);\n" +
+            "    boundary = mix(boundary, 0.0, smoothstep(0.0, s.EPS, s.d));\n" +
+            "    float cosB = 1.0 - cos(boundary * PI * 0.5);\n" +
+            "    float lens = circleMap(cosB);\n" +
+            "    float interior = smoothstep(s.EPS, 0.0, s.d);\n" +
             "\n" +
-            "    half rCh = sampleBlurredBg(baseUv + n * ca, blurRadius).r;\n" +
-            "    half gCh = sampleBlurredBg(baseUv, blurRadius).g;\n" +
-            "    half bCh = sampleBlurredBg(baseUv - n * ca, blurRadius).b;\n" +
-            "    half3 rgb = half3(rCh, gCh, bCh);\n" +
+            "    float mag = 0.04 + 0.16 * refr;\n" +
+            "    float2 baseUv = s.UV - s.norm * (mag * interior * (0.45 * cosB + 0.55 * lens));\n" +
             "\n" +
-            "    // Vibrance boost inside refracted glass\n" +
-            "    half luma = dot(rgb, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    rgb = clamp(mix(half3(luma), rgb, half(vibrance)), half3(0.0), half3(1.0));\n" +
-            "\n" +
-            "    // Frosted glass tint (adaptive light/dark)\n" +
-            "    half3 tintRgb = mix(half3(1.0, 1.0, 1.0), half3(0.10, 0.14, 0.22), half(darkMode));\n" +
-            "    rgb = mix(rgb, tintRgb, half(clamp(tintOpacity, 0.0, 0.85)));\n" +
-            "\n" +
-            "    // Dual diagonal Kyant0 specular caustics following the exact glyph contours\n" +
-            "    if (rimIntensity > 0.01) {\n" +
-            "        float2 tlDir = normalize(float2(-0.7071, -0.7071));\n" +
-            "        float2 brDir = normalize(float2( 0.7071,  0.7071));\n" +
-            "        float tlSpec = pow(max(dot(n, tlDir), 0.0), 2.1);\n" +
-            "        float brSpec = pow(max(dot(n, brDir), 0.0), 2.4);\n" +
-            "        float bevelBand = clamp(edgeFactor * 1.45, 0.0, 1.0);\n" +
-            "        float edgeOutline = smoothstep(0.08, 0.55, edgeFactor);\n" +
-            "        float rimGain = clamp((tlSpec * 0.95 + brSpec * 0.72) * (bevelBand * 0.55 + edgeOutline * 0.45) * 0.58 * rimIntensity, 0.0, 0.82);\n" +
-            "        half3 rimColor = clamp(rgb * half(1.25) + half3(0.28, 0.31, 0.36), half3(0.0), half3(1.0));\n" +
-            "        rgb = mix(rgb, rimColor, half(rimGain));\n" +
+            "    float4 gSample = sampleBgBlurred(baseUv, bgSz, blurPx);\n" +
+            "    if (gSample.a < 0.5) {\n" +
+            "        baseUv = s.UV;\n" +
+            "        gSample = sampleBgBlurred(baseUv, bgSz, blurPx);\n" +
             "    }\n" +
             "\n" +
-            "    float outA = clamp(a * alphaScale, 0.0, 1.0);\n" +
-            "    return half4(clamp(rgb, half3(0.0), half3(1.0)) * half(outA), half(outA));\n" +
+            "    float ca = disp * interior * cosB;\n" +
+            "    if (ca > 0.0005) {\n" +
+            "        float rCh = sampleBgBlurred(baseUv + s.norm * ca, bgSz, blurPx).r;\n" +
+            "        float bCh = sampleBgBlurred(baseUv - s.norm * ca, bgSz, blurPx).b;\n" +
+            "        return float3(rCh, gSample.g, bCh);\n" +
+            "    }\n" +
+            "    return gSample.rgb;\n" +
+            "}\n" +
+            "\n" +
+            "float3 kyantSpecularRim(float3 col, Shared s, float2 bgSz, float rimStrength) {\n" +
+            "    float edgeDim = 0.22 + 0.12 * min(rimStrength, 1.5);\n" +
+            "    float edge = lerpClamped(-edgeDim, 0.0, s.d);\n" +
+            "    float cosEdge = 1.0 - cos(edge * PI * 0.5);\n" +
+            "\n" +
+            "    float3 grad = float3(s.norm.x, -s.norm.y, 0.0);\n" +
+            "    float l1Len = length(uGeneratorLight1);\n" +
+            "    float l2Len = length(uGeneratorLight2);\n" +
+            "    float3 l1Dir = l1Len > 1e-5 ? (uGeneratorLight1 / l1Len) : float3(-0.7071, 0.7071, 0.0);\n" +
+            "    float3 l2Dir = l2Len > 1e-5 ? (uGeneratorLight2 / l2Len) : float3(0.7071, -0.7071, 0.0);\n" +
+            "\n" +
+            "    float gyro1 = max(0.0, dot(grad, l1Dir));\n" +
+            "    float gyro2 = max(0.0, dot(grad, l2Dir));\n" +
+            "    float gyroLight = smoothstep(0.0, 1.0, (gyro1 + gyro2 + 0.42) / 1.8);\n" +
+            "\n" +
+            "    // Signature Kyant0 dual diagonal caustics hugging the real glyph SDF contour\n" +
+            "    float tl = pow(max(dot(s.norm, float2(-0.7071, -0.7071)), 1e-4), 2.1);\n" +
+            "    float br = pow(max(dot(s.norm, float2( 0.7071,  0.7071)), 1e-4), 2.5);\n" +
+            "    float caustic = tl * 1.10 + br * 0.85;\n" +
+            "\n" +
+            "    float lightMix = gyroLight * 0.60 + caustic * 0.80;\n" +
+            "    float rimGain = saturate(lightMix * max(uLightIndensity, 0.85) * rimStrength);\n" +
+            "\n" +
+            "    float2 reflOffset = (0.065 + 0.018 * cosEdge) * s.norm;\n" +
+            "    float3 reflCol = saturate(sampleBgSafe(s.UV + reflOffset, bgSz).rgb);\n" +
+            "    float3 mergedEdge = blendScreen(float3(0.58), reflCol) * rimGain;\n" +
+            "    float3 edgeCol = blendLighten(col, mergedEdge);\n" +
+            "    return mix(col, edgeCol, cosEdge);\n" +
+            "}\n" +
+            "\n" +
+            "float4 main(float2 texCoord) {\n" +
+            "    float2 safeTexSize = max(texSize, float2(1.0));\n" +
+            "    float2 safeBgSize = max(uBackgroundSize, float2(1.0));\n" +
+            "    float2 uv = texCoord / safeTexSize;\n" +
+            "\n" +
+            "    float boxMask = uContext.eval(texCoord).a;\n" +
+            "    float4 baseTex = uBackground.eval(texCoord);\n" +
+            "\n" +
+            "    if (boxMask > 0.0 && baseTex.a > 0.0) {\n" +
+            "        float EPS = 2.0 / max(sdfTexSize.y, 1.0);\n" +
+            "        float4 sdf = getSDF(texCoord);\n" +
+            "        Shared s = Shared(EPS, uv, sdf.x, sdf.yz);\n" +
+            "\n" +
+            "        // 1. Spherical lens refraction + RGB chromatic dispersion + 9-tap blur\n" +
+            "        float3 col = kyantRefraction(s, safeBgSize, uKyantRefraction, uKyantDispersion, uKyantBlur);\n" +
+            "\n" +
+            "        // 2. Vibrance boost inside refracted glass body\n" +
+            "        float luma = dot(col, float3(0.2126, 0.7152, 0.0722));\n" +
+            "        col = saturate(mix(float3(luma), col, uKyantVibrance));\n" +
+            "\n" +
+            "        // 3. Crisp liquid glass body tint\n" +
+            "        float interior = smoothstep(s.EPS, 0.0, s.d);\n" +
+            "        col = mix(col, TINT_RGB, saturate(uKyantTint) * interior);\n" +
+            "\n" +
+            "        // 4. Dual diagonal specular caustics + live gyroscope rim light\n" +
+            "        if (uEdgeLightType > 0 || uKyantRim > 0.02) {\n" +
+            "            col = kyantSpecularRim(col, s, safeBgSize, uKyantRim);\n" +
+            "        }\n" +
+            "\n" +
+            "        col = saturate(col);\n" +
+            "        float3 finalCol = mix(baseTex.rgb, col, clamp(uGlobalIntensity, 0.0, 1.0));\n" +
+            "        finalCol *= boxMask;\n" +
+            "        return float4(finalCol.r, finalCol.g, finalCol.b, boxMask);\n" +
+            "    } else {\n" +
+            "        if (baseTex.a < 0.1) {\n" +
+            "            float alpha = boxMask * uMaskColor.a;\n" +
+            "            float3 col = uMaskColor.rgb * alpha;\n" +
+            "            return float4(col, alpha);\n" +
+            "        }\n" +
+            "        return float4(0.0);\n" +
+            "    }\n" +
             "}\n";
 
-    private static final class GlyphCache {
-        Bitmap bitmap;
-        Canvas canvas;
-        BitmapShader shader;
-        int w;
-        int h;
-        String text = "";
-        float textSize;
-        int typefaceHash;
-    }
-
-    private static volatile RuntimeShader sShader = null;
-    private static volatile boolean sShaderFailed = false;
-    private static final Paint sDrawPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private static final Paint sWpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private static final WeakHashMap<View, GlyphCache> sGlyphCaches = new WeakHashMap<>();
-    private static final ThreadLocal<Boolean> sDrawingMask = new ThreadLocal<Boolean>() {
+    private static final Map<Object, Boolean> TRACKED_SHADERS =
+            Collections.synchronizedMap(new WeakHashMap<Object, Boolean>());
+    private static final ThreadLocal<Boolean> IN_UNIFORM_APPLY = new ThreadLocal<Boolean>() {
         @Override protected Boolean initialValue() { return Boolean.FALSE; }
     };
-
-    private static volatile Bitmap sScaledWp = null;
-    private static volatile BitmapShader sWpShader = null;
-    private static volatile int sWpW = 0;
-    private static volatile int sWpH = 0;
-    private static volatile int sWpId = -1;
-    private static volatile long sLastWpCheckMs = 0L;
-    private static final int[] sLoc = new int[2];
+    private static final AtomicInteger sFileLogCount = new AtomicInteger(0);
 
     private Kyant0ClockRenderer() {}
 
@@ -182,40 +239,58 @@ public final class Kyant0ClockRenderer {
                 && FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_CLOCK_ENABLED, FlagshipPrefs.DEF_KYANT_CLOCK_ENABLED);
     }
 
-    public static boolean isDepthEffectEnabled() {
-        return FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT, FlagshipPrefs.DEF_KYANT_CLOCK_DEPTH_EFFECT);
+    /** Normalized refraction factor 0.0 .. 1.35 driven by "Refraction Lens" slider. */
+    public static float getRefractionFactor() {
+        float rawHeight = FlagshipPrefs.getFloat(
+                FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT,
+                FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_HEIGHT
+        );
+        return clamp(rawHeight / 26f, 0f, 1.35f);
     }
 
-    public static float getRefractionHeight() {
-        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_HEIGHT), 2f, 40f);
+    /** RGB chromatic dispersion UV offset 0.0 .. 0.022. */
+    public static float getDispersionUv() {
+        float rawCa = FlagshipPrefs.getFloat(
+                FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION,
+                FlagshipPrefs.DEF_KYANT_CLOCK_CHROMATIC_ABERRATION
+        );
+        return clamp(rawCa * 0.0028f, 0f, 0.024f);
     }
 
-    public static float getRefractionAmount() {
-        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_AMOUNT), 0f, 48f);
+    /** Fast 9-tap backdrop blur radius in background pixels (0 .. 18). */
+    public static float getBlurPx() {
+        float rawBlur = FlagshipPrefs.getFloat(
+                FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS,
+                FlagshipPrefs.DEF_KYANT_CLOCK_BLUR_RADIUS
+        );
+        return clamp(rawBlur * 0.52f, 0f, 18f);
     }
 
-    public static float getChromaticAberration() {
-        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_CLOCK_CHROMATIC_ABERRATION), 0f, 12f);
+    /** Specular rim & caustic intensity (0 .. 2.2) driven by "Glass & Rim" slider. */
+    public static float getRimStrength() {
+        float rawRim = FlagshipPrefs.getFloat(
+                FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY,
+                FlagshipPrefs.DEF_KYANT_CLOCK_RIM_INTENSITY
+        );
+        return clamp(rawRim, 0f, 2.4f);
     }
 
-    public static float getBlurRadius() {
-        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_CLOCK_BLUR_RADIUS), 0f, 40f);
-    }
-
+    /** Frosted glass body tint opacity (0 .. 0.45). */
     public static float getTintOpacity() {
-        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_CLOCK_TINT_OPACITY), 0f, 0.75f);
+        float rawTint = FlagshipPrefs.getFloat(
+                FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY,
+                FlagshipPrefs.DEF_KYANT_CLOCK_TINT_OPACITY
+        );
+        return clamp(rawTint, 0f, 0.45f);
     }
 
+    /** Color vibrance inside refracted digits (0.9 .. 1.9). */
     public static float getVibrance() {
-        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_CLOCK_VIBRANCE, FlagshipPrefs.DEF_KYANT_CLOCK_VIBRANCE), 0.8f, 2.0f);
-    }
-
-    public static float getRimIntensity() {
-        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_CLOCK_RIM_INTENSITY), 0f, 2.5f);
-    }
-
-    public static float getEdgeSoftness() {
-        return clamp(FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_CLOCK_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_CLOCK_EDGE_SOFTNESS), 0.5f, 6.0f);
+        float rawVib = FlagshipPrefs.getFloat(
+                FlagshipPrefs.KYANT_CLOCK_VIBRANCE,
+                FlagshipPrefs.DEF_KYANT_CLOCK_VIBRANCE
+        );
+        return clamp(rawVib, 0.9f, 1.9f);
     }
 
     private static float clamp(float v, float min, float max) {
@@ -223,308 +298,85 @@ public final class Kyant0ClockRenderer {
         return Math.max(min, Math.min(max, v));
     }
 
-    public static boolean isDrawingMask() {
-        return Boolean.TRUE.equals(sDrawingMask.get());
+    /** Returns true if {@code src} is Vivo's stock liquid glass AGSL shader. */
+    public static boolean isVivoLiquidGlassShader(String src) {
+        if (src == null || src.isEmpty()) return false;
+        if (src.contains(SHADER_MARKER)) return false;
+        return src.contains("sdfTex")
+                && src.contains("uBackground")
+                && src.contains("uGeneratorLight1");
     }
 
-    /**
-     * Strictly identifies lockscreen clock digit TextViews (both actual lockscreen & theme editor).
-     * Never matches dates, battery, status bar, notifications, or QS views.
-     */
-    public static boolean isClockDigitView(View v) {
-        if (!(v instanceof TextView)) return false;
-        TextView tv = (TextView) v;
-        CharSequence cs = tv.getText();
-        if (cs == null) return false;
-        String text = cs.toString().trim();
-        if (text.isEmpty() || !CLOCK_DIGITS_PATTERN.matcher(text).matches()) return false;
+    /** Returns our Kyant0 AGSL shader when enabled, otherwise the stock shader. */
+    public static String getEffectiveShader(String stockFallback) {
+        return isEnabled() ? KYANT0_VIVO_SDF_AGSL : stockFallback;
+    }
 
-        // Require substantial glyph size so tiny status bar/notification numbers are never touched
-        float density = (v.getResources() != null && v.getResources().getDisplayMetrics() != null)
-                ? v.getResources().getDisplayMetrics().density : 3f;
-        if (tv.getTextSize() < 24f * density) return false;
+    /** Registers a RuntimeShader built from {@link #KYANT0_VIVO_SDF_AGSL} and pushes live uniforms. */
+    public static void trackAndApply(Object rtShader, String tag) {
+        if (rtShader == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        TRACKED_SHADERS.put(rtShader, Boolean.TRUE);
+        applyUniformsInternal(rtShader, null);
+        logDiag(null, "hijacked RuntimeShader (" + tag + ") refr=" + getRefractionFactor()
+                + " blur=" + getBlurPx() + " rim=" + getRimStrength());
+    }
 
-        Object cur = v;
-        for (int depth = 0; depth < 7 && cur instanceof View; depth++) {
-            String cn = cur.getClass().getName().toLowerCase(java.util.Locale.ROOT);
-            if (cn.contains("keyguard.time")
-                    || cn.contains("timecomponent")
-                    || cn.contains("s9time")
-                    || cn.contains("keyguardclock")
-                    || cn.contains("timefont")
-                    || cn.contains("timeview")
-                    || (cn.contains("preview") && cn.contains("time"))
-                    || cn.contains("vivonotadjustfontweighttextview")) {
-                return true;
+    public static boolean isTrackedShader(Object rtShader) {
+        return rtShader != null && Boolean.TRUE.equals(TRACKED_SHADERS.get(rtShader));
+    }
+
+    /** Updates Kyant0 uniforms on an already-tracked RuntimeShader without recursion. */
+    public static void applyUniformsIfTracked(Object rtShader, Method origSetFloatUniform) {
+        if (!isTrackedShader(rtShader)) return;
+        applyUniformsInternal(rtShader, origSetFloatUniform);
+    }
+
+    private static void applyUniformsInternal(Object rtShader, Method origSetFloatUniform) {
+        if (rtShader == null || Boolean.TRUE.equals(IN_UNIFORM_APPLY.get())) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        IN_UNIFORM_APPLY.set(Boolean.TRUE);
+        try {
+            float refr = getRefractionFactor();
+            float disp = getDispersionUv();
+            float blur = getBlurPx();
+            float rim = getRimStrength();
+            float tint = getTintOpacity();
+            float vib = getVibrance();
+            if (origSetFloatUniform != null) {
+                XposedBridge.invokeOriginalMethod(origSetFloatUniform, rtShader, new Object[]{"uKyantRefraction", refr});
+                XposedBridge.invokeOriginalMethod(origSetFloatUniform, rtShader, new Object[]{"uKyantDispersion", disp});
+                XposedBridge.invokeOriginalMethod(origSetFloatUniform, rtShader, new Object[]{"uKyantBlur", blur});
+                XposedBridge.invokeOriginalMethod(origSetFloatUniform, rtShader, new Object[]{"uKyantRim", rim});
+                XposedBridge.invokeOriginalMethod(origSetFloatUniform, rtShader, new Object[]{"uKyantTint", tint});
+                XposedBridge.invokeOriginalMethod(origSetFloatUniform, rtShader, new Object[]{"uKyantVibrance", vib});
+            } else if (rtShader instanceof RuntimeShader) {
+                RuntimeShader rs = (RuntimeShader) rtShader;
+                rs.setFloatUniform("uKyantRefraction", refr);
+                rs.setFloatUniform("uKyantDispersion", disp);
+                rs.setFloatUniform("uKyantBlur", blur);
+                rs.setFloatUniform("uKyantRim", rim);
+                rs.setFloatUniform("uKyantTint", tint);
+                rs.setFloatUniform("uKyantVibrance", vib);
             }
-            cur = ((View) cur).getParent();
+        } catch (Throwable t) {
+            logDiag(null, "uniform error: " + t);
+        } finally {
+            IN_UNIFORM_APPLY.set(Boolean.FALSE);
         }
-        return false;
     }
 
-    private static final java.util.concurrent.atomic.AtomicInteger sFileLogCount =
-            new java.util.concurrent.atomic.AtomicInteger(0);
-
-    private static void logDiag(Context ctx, String msg) {
+    public static void logDiag(Context ctx, String msg) {
         XposedBridge.log(TAG + ": " + msg);
-        if (ctx == null || sFileLogCount.getAndIncrement() >= 12) return;
+        if (sFileLogCount.getAndIncrement() >= 20) return;
         try {
-            java.io.File dir = ctx.getCacheDir();
-            if (dir == null) return;
-            java.io.File f = new java.io.File(dir, "kyant_clock.log");
-            try (java.io.FileWriter fw = new java.io.FileWriter(f, true)) {
-                fw.write(msg);
-                fw.write('\n');
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private static RuntimeShader getShader() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || sShaderFailed) return null;
-        if (sShader == null) {
-            try {
-                sShader = new RuntimeShader(KYANT0_CLOCK_AGSL);
-            } catch (Throwable t) {
-                sShaderFailed = true;
-                XposedBridge.log(TAG + ": AGSL compile error: " + t);
-            }
-        }
-        return sShader;
-    }
-
-    private static boolean isDarkTheme(View v) {
-        if (v == null || v.getResources() == null) return false;
-        int mode = v.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        return mode == Configuration.UI_MODE_NIGHT_YES;
-    }
-
-    private static synchronized BitmapShader ensureWallpaperShader(View anchor) {
-        if (anchor == null || anchor.getContext() == null) return sWpShader;
-        int sw = anchor.getResources() != null ? anchor.getResources().getDisplayMetrics().widthPixels : 1080;
-        int sh = anchor.getResources() != null ? anchor.getResources().getDisplayMetrics().heightPixels : 2400;
-        if (sw <= 0) sw = 1080;
-        if (sh <= 0) sh = 2400;
-
-        Context appCtx = anchor.getContext().getApplicationContext();
-        int curId = sWpId;
-        long now = SystemClock.uptimeMillis();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && (now - sLastWpCheckMs > 1800L || sWpShader == null)) {
-            sLastWpCheckMs = now;
-            try {
-                WallpaperManager wm = WallpaperManager.getInstance(appCtx);
-                int lockId = wm.getWallpaperId(WallpaperManager.FLAG_LOCK);
-                curId = (lockId > 0) ? lockId : wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM);
-            } catch (Throwable ignored) {}
-        }
-
-        if (sWpShader != null && sScaledWp != null && !sScaledWp.isRecycled()
-                && sWpW == sw && sWpH == sh && curId == sWpId) {
-            return sWpShader;
-        }
-
-        Bitmap raw = null;
-        try {
-            WallpaperManager wm = WallpaperManager.getInstance(appCtx);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                for (int flag : new int[]{WallpaperManager.FLAG_LOCK, WallpaperManager.FLAG_SYSTEM}) {
-                    ParcelFileDescriptor pfd = null;
-                    try {
-                        pfd = wm.getWallpaperFile(flag);
-                        if (pfd != null) {
-                            BitmapFactory.Options opts = new BitmapFactory.Options();
-                            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
-                            raw = BitmapFactory.decodeFileDescriptor(pfd.getFileDescriptor(), null, opts);
-                        }
-                    } catch (Throwable ignored) {
-                    } finally {
-                        if (pfd != null) try { pfd.close(); } catch (Throwable ignored) {}
-                    }
-                    if (raw != null) break;
-                }
-            }
-            if (raw == null) {
-                Drawable d = null;
-                try { d = wm.peekDrawable(); } catch (Throwable ignored) {}
-                if (d == null) try { d = wm.getDrawable(); } catch (Throwable ignored) {}
-                if (d instanceof BitmapDrawable) {
-                    Bitmap b = ((BitmapDrawable) d).getBitmap();
-                    if (b != null && !b.isRecycled()) raw = b.copy(Bitmap.Config.ARGB_8888, false);
+            File dir = (ctx != null) ? ctx.getCacheDir() : null;
+            if (dir != null) {
+                File f = new File(dir, "kyant_clock.log");
+                try (FileWriter fw = new FileWriter(f, true)) {
+                    fw.write(msg);
+                    fw.write('\n');
                 }
             }
         } catch (Throwable ignored) {}
-
-        if (raw == null || raw.isRecycled() || raw.getWidth() <= 16 || raw.getHeight() <= 16) {
-            if (sWpShader != null) return sWpShader;
-            // Guaranteed luminous glass gradient fallback (never silently fall back to stock when live/theme wallpaper hides FD!)
-            try {
-                int tw = Math.max(64, Math.round(sw * WALLPAPER_SCALE));
-                int th = Math.max(64, Math.round(sh * WALLPAPER_SCALE));
-                Bitmap fb = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
-                Canvas fc = new Canvas(fb);
-                Paint gp = new Paint(Paint.ANTI_ALIAS_FLAG);
-                gp.setShader(new android.graphics.LinearGradient(
-                        0f, 0f, tw, th,
-                        new int[]{0xFFB8D8F8, 0xFFEAF3FF, 0xFF9EC5E8, 0xFF6B8F71},
-                        new float[]{0f, 0.38f, 0.68f, 1f},
-                        Shader.TileMode.CLAMP
-                ));
-                fc.drawRect(0f, 0f, tw, th, gp);
-                sScaledWp = fb;
-                sWpShader = new BitmapShader(fb, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-                sWpW = sw;
-                sWpH = sh;
-                sWpId = curId;
-                logDiag(appCtx, "wallpaper=fallback_gradient");
-            } catch (Throwable ignored) {}
-            return sWpShader;
-        }
-
-        try {
-            int tw = Math.max(16, Math.round(sw * WALLPAPER_SCALE));
-            int th = Math.max(16, Math.round(sh * WALLPAPER_SCALE));
-            Bitmap scaled = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
-            Canvas sc = new Canvas(scaled);
-            float scale = Math.max((float) tw / raw.getWidth(), (float) th / raw.getHeight());
-            float dx = (tw - raw.getWidth() * scale) * 0.5f;
-            float dy = (th - raw.getHeight() * scale) * 0.5f;
-            Matrix m = new Matrix();
-            m.setScale(scale, scale);
-            m.postTranslate(dx, dy);
-            sc.drawBitmap(raw, m, sWpPaint);
-            raw.recycle();
-
-            sScaledWp = scaled;
-            sWpShader = new BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-            sWpW = sw;
-            sWpH = sh;
-            sWpId = curId;
-            logDiag(appCtx, "wallpaper=loaded " + tw + "x" + th + " id=" + curId);
-        } catch (Throwable ignored) {}
-
-        return sWpShader;
-    }
-
-    private static GlyphCache ensureGlyphMask(TextView tv, Method originalOnDraw) {
-        int w = tv.getWidth();
-        int h = tv.getHeight();
-        if (w <= 8 || h <= 8) return null;
-
-        String txt = tv.getText() != null ? tv.getText().toString() : "";
-        float ts = tv.getTextSize();
-        int tfHash = tv.getTypeface() != null ? tv.getTypeface().hashCode() : 0;
-
-        GlyphCache cache;
-        synchronized (sGlyphCaches) {
-            cache = sGlyphCaches.get(tv);
-            if (cache == null) {
-                cache = new GlyphCache();
-                sGlyphCaches.put(tv, cache);
-            }
-        }
-
-        boolean needRedraw = cache.bitmap == null || cache.bitmap.isRecycled()
-                || cache.w != w || cache.h != h
-                || !txt.equals(cache.text)
-                || Math.abs(cache.textSize - ts) > 0.5f
-                || cache.typefaceHash != tfHash;
-
-        if (needRedraw) {
-            if (cache.bitmap == null || cache.bitmap.isRecycled() || cache.w != w || cache.h != h) {
-                cache.bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                cache.canvas = new Canvas(cache.bitmap);
-                cache.shader = new BitmapShader(cache.bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-                cache.w = w;
-                cache.h = h;
-            }
-            cache.text = txt;
-            cache.textSize = ts;
-            cache.typefaceHash = tfHash;
-
-            cache.bitmap.eraseColor(Color.TRANSPARENT);
-            Paint paint = tv.getPaint();
-            int origColor = paint.getColor();
-            Shader origShader = paint.getShader();
-            sDrawingMask.set(Boolean.TRUE);
-            try {
-                // Mutate Paint directly inside onDraw — NEVER call tv.setTextColor() which triggers invalidate() loops!
-                paint.setShader(null);
-                paint.setColor(Color.WHITE);
-                if (originalOnDraw != null) {
-                    XposedBridge.invokeOriginalMethod(originalOnDraw, tv, new Object[]{cache.canvas});
-                } else {
-                    tv.draw(cache.canvas);
-                }
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + ": mask draw error: " + t);
-            } finally {
-                try {
-                    paint.setColor(origColor);
-                    paint.setShader(origShader);
-                } catch (Throwable ignored) {}
-                sDrawingMask.set(Boolean.FALSE);
-            }
-        }
-        return cache;
-    }
-
-    private static final java.util.concurrent.atomic.AtomicInteger sRenderLogs =
-            new java.util.concurrent.atomic.AtomicInteger(0);
-
-    /**
-     * Renders the lockscreen clock TextView with 1:1 Kyant0 Liquid Glass optics.
-     * Returns true if rendered via Kyant0, false if caller should fall back to stock draw.
-     */
-    public static boolean drawClockDigits(Canvas canvas, TextView tv, Method originalOnDraw) {
-        if (canvas == null || tv == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            return false;
-        }
-        RuntimeShader shader = getShader();
-        if (shader == null) return false;
-
-        BitmapShader wpShader = ensureWallpaperShader(tv);
-        if (wpShader == null) {
-            if (sRenderLogs.getAndIncrement() < 4) {
-                XposedBridge.log(TAG + ": wallpaper shader null for " + tv.getClass().getSimpleName());
-            }
-            return false;
-        }
-
-        GlyphCache mask = ensureGlyphMask(tv, originalOnDraw);
-        if (mask == null || mask.shader == null) return false;
-
-        int w = tv.getWidth();
-        int h = tv.getHeight();
-        tv.getLocationOnScreen(sLoc);
-
-        Matrix bgMat = new Matrix();
-        bgMat.setScale(1f / WALLPAPER_SCALE, 1f / WALLPAPER_SCALE);
-        bgMat.postTranslate(-sLoc[0], -sLoc[1]);
-        wpShader.setLocalMatrix(bgMat);
-
-        shader.setInputShader("glyphMask", mask.shader);
-        shader.setInputShader("backdrop", wpShader);
-        shader.setFloatUniform("size", (float) w, (float) h);
-        shader.setFloatUniform("refractionHeight", getRefractionHeight());
-        shader.setFloatUniform("refractionAmount", getRefractionAmount());
-        shader.setFloatUniform("chromaticAberration", getChromaticAberration());
-        shader.setFloatUniform("blurRadius", getBlurRadius());
-        shader.setFloatUniform("tintOpacity", getTintOpacity());
-        shader.setFloatUniform("vibrance", getVibrance());
-        shader.setFloatUniform("rimIntensity", getRimIntensity());
-        shader.setFloatUniform("depthEffect", isDepthEffectEnabled() ? 1.0f : 0.0f);
-        shader.setFloatUniform("edgeSoftness", getEdgeSoftness());
-        shader.setFloatUniform("darkMode", isDarkTheme(tv) ? 1.0f : 0.0f);
-        shader.setFloatUniform("alphaScale", Math.max(0f, Math.min(1f, tv.getAlpha())));
-
-        sDrawPaint.setShader(shader);
-        sDrawPaint.setAlpha(255);
-        canvas.drawRect(0f, 0f, w, h, sDrawPaint);
-        sDrawPaint.setShader(null);
-
-        if (sRenderLogs.getAndIncrement() < 6) {
-            logDiag(tv.getContext(), "rendered '" + mask.text + "' " + w + "x" + h
-                    + " view=" + tv.getClass().getSimpleName());
-        }
-        return true;
     }
 }

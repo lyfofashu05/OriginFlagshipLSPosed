@@ -198,8 +198,9 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 XposedHelpers.setStaticObjectField(blurSettings, "s_SUPPORT_SPACE_SYSTEM", Boolean.TRUE);
                 XposedHelpers.setStaticObjectField(blurSettings, "s_VERSION_SPACE_SYSTEM", Integer.valueOf(2));
                 String shader = loadLiquidGlassShaderFromVivoRes();
-                if (shader != null) {
-                    XposedHelpers.setStaticObjectField(blurSettings, "s_LIQUID_GLASS_SHADER_STRING", shader);
+                String effective = Kyant0ClockRenderer.getEffectiveShader(shader);
+                if (effective != null) {
+                    XposedHelpers.setStaticObjectField(blurSettings, "s_LIQUID_GLASS_SHADER_STRING", effective);
                 }
             }
         } catch (Throwable ignored) {}
@@ -344,6 +345,13 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 XposedBridge.hookAllMethods(blurSettings, "getLiquidGlassString", new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
+                        if (Kyant0ClockRenderer.isEnabled()) {
+                            param.setResult(Kyant0ClockRenderer.KYANT0_VIVO_SDF_AGSL);
+                            Context ctx = (param.args != null && param.args.length > 0 && param.args[0] instanceof Context)
+                                    ? (Context) param.args[0] : null;
+                            Kyant0ClockRenderer.logDiag(ctx, "getLiquidGlassString -> KYANT0_VIVO_SDF_AGSL");
+                            return;
+                        }
                         Object res = param.getResult();
                         if (res == null || String.valueOf(res).trim().isEmpty()) {
                             String shader = loadLiquidGlassShaderFromVivoRes();
@@ -382,10 +390,34 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        // Direct AGSL uniform boost (1:1 parity with editor preview)
+        // Direct RuntimeShader hijack & live Kyant0 uniform sync (1:1 parity on lockscreen + editor)
         try {
             Class<?> rtShader = XposedHelpers.findClassIfExists("android.graphics.RuntimeShader", cl);
             if (rtShader != null) {
+                XposedBridge.hookAllConstructors(rtShader, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!Kyant0ClockRenderer.isEnabled()) return;
+                        if (param.args == null || param.args.length < 1 || !(param.args[0] instanceof String)) return;
+                        String src = (String) param.args[0];
+                        if (Kyant0ClockRenderer.isVivoLiquidGlassShader(src)) {
+                            param.args[0] = Kyant0ClockRenderer.KYANT0_VIVO_SDF_AGSL;
+                        }
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.args == null || param.args.length < 1 || !(param.args[0] instanceof String)) return;
+                        String src = (String) param.args[0];
+                        if (src.contains(Kyant0ClockRenderer.SHADER_MARKER)) {
+                            Kyant0ClockRenderer.trackAndApply(
+                                    param.thisObject,
+                                    sIsThemeEditorProcess ? "theme" : "systemui"
+                            );
+                        }
+                    }
+                });
+
                 XposedBridge.hookAllMethods(rtShader, "setFloatUniform", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
@@ -395,10 +427,19 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if ((Float) param.args[1] < 1.25f) param.args[1] = 1.25f;
                         } else if ("uGlobalIntensity".equals(uName) && param.args.length == 2 && param.args[1] instanceof Float) {
                             float v = (Float) param.args[1];
-                            if (v > 0f && v < 1.35f) param.args[1] = 1.35f;
+                            if (v > 0f && v < 1.0f) param.args[1] = 1.0f;
                         } else if ("uMaskColor".equals(uName) && param.args.length == 5 && param.args[4] instanceof Float) {
                             float a = (Float) param.args[4];
                             if (a > 0f && a < 0.34f) param.args[4] = 0.34f;
+                        }
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.args == null || param.args.length != 2 || !(param.args[0] instanceof String)) return;
+                        String uName = (String) param.args[0];
+                        if ("uGlobalIntensity".equals(uName) || "uLightIndensity".equals(uName)) {
+                            Kyant0ClockRenderer.applyUniformsIfTracked(param.thisObject, (Method) param.method);
                         }
                     }
                 });
@@ -421,8 +462,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
 
                         if (sDebugLogCount < 8) {
                             sDebugLogCount++;
-                            XposedBridge.log("LockscreenGlassHook -> setLiquidGlassEffect view="
-                                    + (v != null ? v.getClass().getName() : "null"));
+                            Kyant0ClockRenderer.logDiag(
+                                    v != null ? v.getContext() : null,
+                                    "setLiquidGlassEffect view=" + (v != null ? v.getClass().getName() : "null")
+                                            + " kyant=" + Kyant0ClockRenderer.isEnabled()
+                            );
                         }
 
                         if (param.args != null && param.args.length > 0 && param.args[0] instanceof Float) {
@@ -716,34 +760,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             } catch (Throwable ignored) {}
         }
 
-        // Direct hook on VivoNotAdjustFontWeightTextView.onDraw (verified override in kyant_clock_check dump!)
-        Class<?> clockTvCls = XposedHelpers.findClassIfExists(
-                "com.vivo.systemuiplugin.keyguard.time.VivoNotAdjustFontWeightTextView", cl
-        );
-        if (clockTvCls != null) {
-            try {
-                Method mClockDraw = clockTvCls.getDeclaredMethod("onDraw", android.graphics.Canvas.class);
-                XposedBridge.hookMethod(mClockDraw, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (Kyant0ClockRenderer.isDrawingMask()) return;
-                        if (!Kyant0ClockRenderer.isEnabled()) return;
-                        if (!(param.thisObject instanceof TextView)) return;
-                        if (param.args == null || param.args.length < 1
-                                || !(param.args[0] instanceof android.graphics.Canvas)) return;
-                        TextView tv = (TextView) param.thisObject;
-                        if (!Kyant0ClockRenderer.isClockDigitView(tv)) return;
-                        if (Kyant0ClockRenderer.drawClockDigits(
-                                (android.graphics.Canvas) param.args[0], tv, (Method) param.method)) {
-                            param.setResult(null);
-                        }
-                    }
-                });
-                XposedBridge.log("Kyant0Clock -> hooked VivoNotAdjustFontWeightTextView.onDraw in " + tag);
-                hooks++;
-            } catch (Throwable ignored) {}
-        }
-
         // 4. LOCKSCREEN WIDGET GLASS GATES
         String[] widgetExactClasses = {
                 "com.vivo.systemuiplugin.keyguard.appwidget.entity.WidgetMaterial",
@@ -842,39 +858,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         return count;
     }
 
-    private static volatile boolean sKyantClockHooked = false;
-
-    private static void installKyant0ClockHook() {
-        if (sKyantClockHooked) return;
-        sKyantClockHooked = true;
-        try {
-            Method mOnDraw = TextView.class.getDeclaredMethod("onDraw", android.graphics.Canvas.class);
-            XposedBridge.hookMethod(mOnDraw, new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (Kyant0ClockRenderer.isDrawingMask()) return;
-                    if (!Kyant0ClockRenderer.isEnabled()) return;
-                    if (!(param.thisObject instanceof TextView)) return;
-                    if (param.args == null || param.args.length < 1
-                            || !(param.args[0] instanceof android.graphics.Canvas)) return;
-                    TextView tv = (TextView) param.thisObject;
-                    if (!Kyant0ClockRenderer.isClockDigitView(tv)) return;
-                    boolean rendered = Kyant0ClockRenderer.drawClockDigits(
-                            (android.graphics.Canvas) param.args[0],
-                            tv,
-                            (Method) param.method
-                    );
-                    if (rendered) {
-                        param.setResult(null);
-                    }
-                }
-            });
-            XposedBridge.log("Kyant0Clock -> hooked TextView.onDraw for lockscreen & editor clock");
-        } catch (Throwable t) {
-            XposedBridge.log("Kyant0Clock -> hook error: " + t);
-        }
-    }
-
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
         if (!FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LS_CLOCK_WIDGETS_GLASS, true)) return;
@@ -890,7 +873,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         }
 
         XposedBridge.log("LockscreenGlassHook -> handleLoadPackage: " + pkg);
-        installKyant0ClockHook();
         installLockscreenFrameworkHooks(lpparam.classLoader, isSystemUi);
         patchLockscreenClassLoader(lpparam.classLoader, pkg + ":main", isSystemUi);
 
