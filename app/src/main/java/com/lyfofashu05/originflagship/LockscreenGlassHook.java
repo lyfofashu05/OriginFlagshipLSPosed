@@ -666,6 +666,58 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         }
                     });
                 } catch (Throwable ignored) {}
+
+                // Framework-level blur gates verified in widget_blur_gate_godmode dump:
+                // VivoViewImpl.setMaterialCustomized routes directly to setBlurCustomized / setWindowBlurCustomized.
+                // Strictly scoped to keyguard clock & widget views — QS/Control Center/Notifications untouched!
+                for (final String blurFn : new String[]{"setMaterialCustomized", "setBlurCustomized", "setWindowBlurCustomized"}) {
+                    try {
+                        XposedBridge.hookAllMethods(vivoViewImpl, blurFn, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (!Kyant0ClockRenderer.isEnabled() || param.args == null || param.args.length < 1) return;
+                                if (!(param.args[0] instanceof Float)) return;
+                                Object v = null;
+                                try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
+                                if (!(v instanceof View)) return;
+                                View view = (View) v;
+                                boolean isWidget = isKeyguardWidgetView(view);
+                                boolean isClock = !isWidget && isKeyguardTimeView(view);
+                                if (!isWidget && !isClock) return;
+                                float orig = (Float) param.args[0];
+                                float hwStrength = Kyant0ClockRenderer.getHardwareBlurStrength();
+                                float target = isWidget ? hwStrength : Math.min(orig, hwStrength);
+                                param.args[0] = target;
+                                if (sDebugLogCount < 32) {
+                                    sDebugLogCount++;
+                                    Kyant0ClockRenderer.logDiag(view.getContext(),
+                                            "FW_BLUR " + blurFn + " view=" + view.getClass().getSimpleName()
+                                                    + " widget=" + isWidget + " f0=" + orig + "->" + target);
+                                }
+                            }
+                        });
+                    } catch (Throwable ignored) {}
+                }
+
+                // Prevent framework from downsampling widget/clock uBackground when Frost Blur is crystal (<= 2px)
+                for (final String scaleFn : new String[]{"setVibrancyScaleFix", "setBlurScale", "setBlurBackgroundScale"}) {
+                    try {
+                        XposedBridge.hookAllMethods(vivoViewImpl, scaleFn, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (!Kyant0ClockRenderer.isEnabled() || param.args == null || param.args.length < 1) return;
+                                if (!(param.args[0] instanceof Float)) return;
+                                Object v = null;
+                                try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
+                                if (v instanceof View && isKeyguardTimeOrWidgetView((View) v)) {
+                                    if (Kyant0ClockRenderer.getBlurPx() <= 2.0f) {
+                                        param.args[0] = 1.0f;
+                                    }
+                                }
+                            }
+                        });
+                    } catch (Throwable ignored) {}
+                }
             }
         } catch (Throwable ignored) {}
     }

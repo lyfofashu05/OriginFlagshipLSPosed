@@ -206,7 +206,7 @@ public final class Kyant0ClockRenderer {
      *      * Crisp, luminous R (text/icon/active ring) & G (secondary arc) channels ON TOP!
      */
     public static final String KYANT0_WIDGET_VIBRANCY_AGSL =
-            "// " + WIDGET_SHADER_MARKER + " v2-silk\n" +
+            "// " + WIDGET_SHADER_MARKER + " v3-prod\n" +
             "uniform shader uContext;\n" +
             "uniform shader uBackground;\n" +
             "uniform int uType;\n" +
@@ -347,7 +347,7 @@ public final class Kyant0ClockRenderer {
             "    ));\n" +
             "}\n" +
             "\n" +
-            "// Total widget silhouette mask: SUM (not max!) eliminates anti-aliased dips/lines between R/G text/arcs and B body!\n" +
+            "// Total silhouette mask: SUM keeps R/G text & arcs seamless with B body (ZERO inner dips/lines!)\n" +
             "half widgetMaskSum(float2 p) {\n" +
             "    half4 c = uContext.eval(p);\n" +
             "    return saturate(c.r + c.g + c.b);\n" +
@@ -363,84 +363,98 @@ public final class Kyant0ClockRenderer {
             "    half totalMask = saturate(mR + mG + mB);\n" +
             "    if (totalMask <= half(0.004)) return half4(0.0);\n" +
             "\n" +
-            "    half4 blurImg = uLightingFilter.eval(uBackground.eval(fragcoord));\n" +
-            "    if (blurImg.r + blurImg.g + blurImg.b + blurImg.a <= half(0.0)) {\n" +
+            "    // Sample raw uBackground directly just like KYANT0_VIVO_SDF_AGSL (crystal clock match, 0 HDRUI darken!)\n" +
+            "    half4 rawBg = half4(uBackground.eval(fragcoord));\n" +
+            "    if (rawBg.r + rawBg.g + rawBg.b + rawBg.a <= half(0.0)) {\n" +
             "        return half4(0.0);\n" +
             "    }\n" +
             "\n" +
             "    half3 m1 = half3(uMask_1[0], uMask_1[1], uMask_1[2]);\n" +
             "\n" +
-            "    // ---- CRISP FOREGROUND R & G CHANNELS (text, icons, battery & weather arcs) ----\n" +
-            "    // Guarded by channel masks so ~75% pure glass pixels skip ALL fusionCompute ALU!\n" +
+            "    // ---- CRISP FOREGROUND R & G CHANNELS (guarded so ~75% glass px skip ALL fusionCompute ALU!) ----\n" +
             "    half3 f1Col = half3(0.0);\n" +
             "    if (mR > half(0.004)) {\n" +
-            "        f1Col = fusionCompute(blurImg.rgb, m1, uOpacity[0], uFusion[0]);\n" +
-            "        f1Col = clamp(mix(f1Col, half3(0.99, 0.99, 1.0), half(0.32)), half3(0.0), half3(1.0));\n" +
+            "        half3 fgBg = uLightingFilter.eval(rawBg).rgb;\n" +
+            "        f1Col = fusionCompute(fgBg, m1, uOpacity[0], uFusion[0]);\n" +
+            "        f1Col = clamp(mix(f1Col, half3(0.99, 0.99, 1.0), half(0.35)), half3(0.0), half3(1.0));\n" +
             "    }\n" +
             "    half3 f2Col = half3(0.0);\n" +
             "    if (mG > half(0.004)) {\n" +
-            "        f2Col = fusionCompute(blurImg.rgb, m1, uOpacity[2], uFusion[2]);\n" +
-            "        f2Col = clamp(mix(f2Col, half3(0.95, 0.98, 1.0), half(0.20)), half3(0.0), half3(1.0));\n" +
+            "        half3 fgBg = uLightingFilter.eval(rawBg).rgb;\n" +
+            "        f2Col = fusionCompute(fgBg, m1, uOpacity[2], uFusion[2]);\n" +
+            "        f2Col = clamp(mix(f2Col, half3(0.95, 0.98, 1.0), half(0.22)), half3(0.0), half3(1.0));\n" +
             "    }\n" +
             "\n" +
-            "    // Fast early-out for pure text/arc pixels (skips ALL normal/refraction/rim taps!)\n" +
+            "    // Fast early-out for pure text/arc pixels (skips ALL lens/refraction/rim taps!)\n" +
             "    if (mB <= half(0.01)) {\n" +
             "        half4 fgOnly = half4(f1Col * mR + f2Col * mG, totalMask);\n" +
             "        return saturate(uDimmingFilter.eval(fgOnly));\n" +
             "    }\n" +
             "\n" +
-            "    // ---- ULTRA-LIGHT KYANT0 LIQUID GLASS BODY (SINGLE 4-tap diagonal filter!) ----\n" +
-            "    // Computes BOTH smooth surface normal AND continuous bevel depth from just 4 reads (down from 12!)\n" +
-            "    float stepD = 3.2 + clamp(uKyantBand, 0.14, 1.0) * 6.8;\n" +
-            "    half sTR = widgetMaskSum(fragcoord + float2( stepD, -stepD));\n" +
-            "    half sTL = widgetMaskSum(fragcoord + float2(-stepD, -stepD));\n" +
-            "    half sBR = widgetMaskSum(fragcoord + float2( stepD,  stepD));\n" +
-            "    half sBL = widgetMaskSum(fragcoord + float2(-stepD,  stepD));\n" +
+            "    // ---- PRODUCTION KYANT0 LIQUID GLASS BODY (mB channel) ----\n" +
+            "    // 1. Wide diagonal sample -> silky convex lens bevel (ONLY drives refraction & 3D depth, NOT rim width!)\n" +
+            "    float wideD = 5.5 + clamp(uKyantBand, 0.14, 1.0) * 11.5;\n" +
+            "    half wTR = widgetMaskSum(fragcoord + float2( wideD, -wideD));\n" +
+            "    half wTL = widgetMaskSum(fragcoord + float2(-wideD, -wideD));\n" +
+            "    half wBR = widgetMaskSum(fragcoord + float2( wideD,  wideD));\n" +
+            "    half wBL = widgetMaskSum(fragcoord + float2(-wideD,  wideD));\n" +
+            "    half wideAvg = (wTR + wTL + wBR + wBL) * half(0.25);\n" +
+            "    half bevel = smoothstep(half(0.0), half(1.0), clamp((half(1.0) - wideAvg) * half(1.38), half(0.0), half(1.0)));\n" +
             "\n" +
-            "    float gx = float((sTR + sBR) - (sTL + sBL));\n" +
-            "    float gy = float((sBL + sBR) - (sTL + sTR));\n" +
-            "    float gLen = length(float2(gx, gy));\n" +
-            "    float2 norm = gLen > 0.005 ? (-float2(gx, gy) / gLen) : float2(0.0, -1.0);\n" +
+            "    float gxW = float((wTR + wBR) - (wTL + wBL));\n" +
+            "    float gyW = float((wBL + wBR) - (wTL + wTR));\n" +
+            "    float gLenW = length(float2(gxW, gyW));\n" +
+            "    float2 norm = gLenW > 0.005 ? (-float2(gxW, gyW) / gLenW) : float2(0.0, -1.0);\n" +
             "    half2 normH = half2(norm);\n" +
             "\n" +
-            "    // One silky continuous bevel curve (ZERO inner step/ring lines!)\n" +
-            "    half avgMask = (sTR + sTL + sBR + sBL) * half(0.25);\n" +
-            "    half edgeFactor = smoothstep(half(0.0), half(1.0), clamp((half(1.0) - avgMask) * half(2.2), half(0.0), half(1.0)));\n" +
-            "    half lens = kyantCircleMap(kyantCosCurve(edgeFactor));\n" +
-            "\n" +
-            "    // Exact same clock refraction & dispersion optics scaled to widget pixels\n" +
-            "    float magPx = max(uKyantRefraction, 0.0) * 24.0 * float(lens);\n" +
+            "    // 2. Smooth spherical Kyant0 lens refraction + optional RGB prism edge split\n" +
+            "    half lens = kyantCircleMap(kyantCosCurve(bevel));\n" +
+            "    float magPx = max(uKyantRefraction, 0.0) * 22.0 * float(lens);\n" +
             "    float2 refrCoord = fragcoord - norm * magPx;\n" +
-            "    half4 warped = uLightingFilter.eval(uBackground.eval(refrCoord));\n" +
-            "    half3 glass = mix(blurImg.rgb, warped.rgb, smoothstep(half(0.1), half(0.9), warped.a));\n" +
+            "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
+            "    half3 glass = mix(rawBg.rgb, warped.rgb, smoothstep(half(0.1), half(0.9), warped.a));\n" +
             "\n" +
-            "    float caPx = uKyantDispersion * 340.0 * float(edgeFactor);\n" +
+            "    float caPx = uKyantDispersion * 260.0 * float(bevel);\n" +
             "    if (caPx > 0.25) {\n" +
-            "        half rCh = uLightingFilter.eval(uBackground.eval(refrCoord + norm * caPx)).r;\n" +
-            "        half bCh = uLightingFilter.eval(uBackground.eval(refrCoord - norm * caPx)).b;\n" +
+            "        half rCh = half4(uBackground.eval(refrCoord + norm * caPx)).r;\n" +
+            "        half bCh = half4(uBackground.eval(refrCoord - norm * caPx)).b;\n" +
             "        glass = half3(rCh, glass.g, bCh);\n" +
             "    }\n" +
             "\n" +
-            "    // 100% clock-matched vibrance & independent glass tint (ZERO stock widget tint/fusion!)\n" +
+            "    // 3. Harmonious crystal vibrance & independent glass tint (no harsh neon shadow shift!)\n" +
             "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
-            "    glass = clamp(mix(half3(luma), glass, half(uKyantVibrance)), half3(0.0), half3(1.0));\n" +
+            "    half vibAmt = half(mix(1.0, uKyantVibrance, 0.65));\n" +
+            "    glass = clamp(mix(half3(luma), glass, vibAmt), half3(0.0), half3(1.0));\n" +
             "    glass = mix(glass, KYANT_TINT_RGB, half(saturate(uKyantTint)));\n" +
             "\n" +
-            "    // 3D inner depth + smooth anti-aliased meniscus rim (no hard double-edge line!)\n" +
-            "    half rimStr = half(max(uKyantRim, 0.0));\n" +
+            "    // 4. Gentle 3D inner convex depth\n" +
             "    half depthAmt = half(clamp(uKyantDepth, 0.0, 1.0));\n" +
             "    half shadowDot = max(dot(normH, half2(0.7071, 0.7071)), half(0.0));\n" +
-            "    glass *= (half(1.0) - edgeFactor * shadowDot * half(0.22) * depthAmt);\n" +
+            "    glass *= (half(1.0) - bevel * shadowDot * half(0.18) * depthAmt);\n" +
             "\n" +
-            "    if (rimStr > half(0.02)) {\n" +
-            "        half rimStart = half(clamp(0.46 - uKyantEdgeSharp * 0.9, 0.18, 0.48));\n" +
-            "        half hairline = smoothstep(rimStart, half(0.92), edgeFactor);\n" +
-            "        half tlDot = max(dot(normH, half2(-0.7071, -0.7071)), half(0.0));\n" +
-            "        half brDot = max(dot(normH, half2( 0.7071,  0.7071)), half(0.0));\n" +
-            "        half caustic = tlDot * tlDot * half(1.25) + brDot * brDot * brDot * half(0.92);\n" +
-            "        half gain = clamp((half(0.30) + caustic * half(0.95)) * rimStr, half(0.0), half(1.0));\n" +
-            "        half3 specCol = half3(1.0) - (half3(1.0) - glass) * (half3(1.0) - half3(0.97, 0.99, 1.0) * (half(0.42) + half(0.40) * hairline));\n" +
-            "        glass = mix(glass, specCol, clamp((edgeFactor * half(0.26) + hairline * half(0.92)) * gain, half(0.0), half(1.0)));\n" +
+            "    // 5. RAZOR-THIN 1.5-2.0px OPTICAL MENISCUS RIM (only sampled near the outer bevel!)\n" +
+            "    half rimStr = half(max(uKyantRim, 0.0));\n" +
+            "    if (rimStr > half(0.02) && bevel > half(0.02)) {\n" +
+            "        float rimD = clamp(1.35 + uKyantEdgeSharp * 5.0, 1.35, 2.25);\n" +
+            "        half tTR = widgetMaskSum(fragcoord + float2( rimD, -rimD));\n" +
+            "        half tTL = widgetMaskSum(fragcoord + float2(-rimD, -rimD));\n" +
+            "        half tBR = widgetMaskSum(fragcoord + float2( rimD,  rimD));\n" +
+            "        half tBL = widgetMaskSum(fragcoord + float2(-rimD,  rimD));\n" +
+            "        half tightAvg = (tTR + tTL + tBR + tBL) * half(0.25);\n" +
+            "        float gxT = float((tTR + tBR) - (tTL + tBL));\n" +
+            "        float gyT = float((tBL + tBR) - (tTL + tTR));\n" +
+            "        float gLenT = length(float2(gxT, gyT));\n" +
+            "        half2 rimN = gLenT > 0.005 ? half2(-float2(gxT, gyT) / gLenT) : normH;\n" +
+            "\n" +
+            "        // Razor-thin outer edge hairline (ZERO chunky white border!)\n" +
+            "        half hairline = smoothstep(half(0.06), half(0.68), half(1.0) - tightAvg);\n" +
+            "        half tlDot = max(dot(rimN, half2(-0.7071, -0.7071)), half(0.0));\n" +
+            "        half brDot = max(dot(rimN, half2( 0.7071,  0.7071)), half(0.0));\n" +
+            "        half caustic = tlDot * tlDot * half(1.35) + brDot * brDot * brDot * half(0.95);\n" +
+            "        half specGain = clamp((half(0.24) + caustic * half(0.95)) * rimStr, half(0.0), half(1.0));\n" +
+            "        half3 specCol = half3(1.0) - (half3(1.0) - glass) * (half3(1.0) - half3(0.97, 0.99, 1.0) * (half(0.28) + half(0.58) * hairline));\n" +
+            "        // Tight meniscus + faint silky sheen along bevel (matches purple reference 1:1!)\n" +
+            "        glass = mix(glass, specCol, clamp((bevel * half(0.09) + hairline * half(0.88)) * specGain, half(0.0), half(1.0)));\n" +
             "    }\n" +
             "\n" +
             "    half4 outC = half4(glass * mB + f1Col * mR + f2Col * mG, totalMask);\n" +
@@ -568,11 +582,11 @@ public final class Kyant0ClockRenderer {
         return clamp(sBlur / 32f, 0f, 1f);
     }
 
-    /** Hardware blur pyramid iteration cap: 0=crystal, 1=light frost (1..14px), 2=deep frost (15..32px). */
+    /** Hardware blur pyramid iteration cap: 0=crystal (0..2px), 1=light frost (3..16px), 2=deep frost (17..32px). */
     public static int getHardwareBlurIterations(int stockIter) {
         refreshCacheIfNeeded();
-        if (sBlur <= 0.25f) return 0;
-        if (sBlur <= 14f) return Math.min(Math.max(stockIter, 1), 1);
+        if (sBlur <= 2.0f) return 0;
+        if (sBlur <= 16f) return Math.min(Math.max(stockIter, 1), 1);
         return Math.min(Math.max(stockIter, 1), 2);
     }
 
@@ -608,7 +622,8 @@ public final class Kyant0ClockRenderer {
         for (int i = 0; i < UNIFORM_COUNT; i++) applied[i] = Float.NaN;
         TRACKED_SHADERS.put(rtShader, applied);
         applyUniformsInternal(rtShader, applied, null);
-        logDiag(null, "RT_OK(" + tag + ") v6-prod refr=" + sRefr
+        String ver = (tag != null && tag.contains("widget")) ? "v3-prod" : "v6-prod";
+        logDiag(null, "RT_OK(" + tag + ") " + ver + " refr=" + sRefr
                 + " hwBlur=" + getHardwareBlurStrength()
                 + " fps=" + getTargetGlassFps()
                 + " rim=" + sRim + " tint=" + sTint);
