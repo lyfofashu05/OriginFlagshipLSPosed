@@ -1195,6 +1195,154 @@ public final class AgslLiquidGlassRenderer {
             } catch (Throwable ignored) {}
         }
 
+        // 6. STATIC & LIGHTWEIGHT QS BACKDROP + KILL ZOOM-OUT (verified in vivo_qs_backdrop_godmode dump!)
+        installStaticLightweightQsBackdrop(cl, label);
+
         XposedBridge.log(TAG + ": Liquid Glass interceptor active for " + label + " (hooks=" + hooked + ")");
+    }
+
+    /**
+     * Freezes dynamic realtime QS backdrop updates & kills zoom-out scale on V2336 / OriginOS 6:
+     *  - NotificationShadeDepthController.computeBlurAndZoomOut() -> zoomOut = 0f
+     *  - VivoBlurRender.setForceRecording(false)
+     *  - VivoBlurRender.setPreserveTexture(true)
+     *  - VivoBlurRender.setGlobalRecordingFrameRate(capped)
+     *  - VBlurUtils / VivoMaterialBlurDelegator.setMaterialForceUpdateBg(false)
+     *  - RenderNode.nSetBlurBackgroundScale / VivoBlurRender.setBlurBackgroundScale -> 1.0f (no zoom-out)
+     */
+    private static void installStaticLightweightQsBackdrop(ClassLoader cl, String label) {
+        // A. Kill Shade/QS background zoom-out in NotificationShadeDepthController.computeBlurAndZoomOut()
+        String depthKey = label + ":NotificationShadeDepthController:" + System.identityHashCode(cl);
+        if (HOOKED_KEYS.add(depthKey)) {
+            try {
+                Class<?> depthCls = Class.forName(
+                        "com.android.systemui.statusbar.NotificationShadeDepthController", false, cl);
+                XposedBridge.hookAllMethods(depthCls, "computeBlurAndZoomOut", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (!isEngineActive()) return;
+                        Object res = param.getResult();
+                        if (res == null) return;
+                        // Returns kotlin.Pair<Float(blurRadius), Float(zoomOut)>
+                        try {
+                            Object first = res.getClass().getMethod("getFirst").invoke(res);
+                            Object second = res.getClass().getMethod("getSecond").invoke(res);
+                            if (first instanceof Float && second instanceof Float) {
+                                float rawRadius = (Float) first;
+                                float rawZoom = (Float) second;
+                                float targetRadius = Math.min(rawRadius, getBlurRadiusPx());
+                                if (Math.abs(rawZoom) > 0.001f || Math.abs(targetRadius - rawRadius) > 0.5f) {
+                                    Object pair = res.getClass()
+                                            .getConstructor(Object.class, Object.class)
+                                            .newInstance(targetRadius, 0f);
+                                    param.setResult(pair);
+                                    logHitOnce("DepthCtrl blur=" + targetRadius + " zoomOut=0 (was " + rawZoom + ")");
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // B. VivoBlurRender static/preserve/throttle gates (stops continuous realtime re-capture!)
+        String vbrKey = "VivoBlurRender:staticQs";
+        if (HOOKED_KEYS.add(vbrKey)) {
+            try {
+                Class<?> vbr = Class.forName("android.view.blur.VivoBlurRender", false, cl);
+                XposedBridge.hookAllMethods(vbr, "setForceRecording", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isEngineActive() || param.args == null || param.args.length < 1) return;
+                        if (Boolean.TRUE.equals(param.args[0])) {
+                            param.args[0] = Boolean.FALSE;
+                        }
+                    }
+                });
+                XposedBridge.hookAllMethods(vbr, "setPreserveTexture", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isEngineActive() || param.args == null || param.args.length < 1) return;
+                        if (Boolean.FALSE.equals(param.args[0])) {
+                            param.args[0] = Boolean.TRUE;
+                        }
+                    }
+                });
+                XposedBridge.hookAllMethods(vbr, "setGlobalRecordingFrameRate", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isEngineActive() || param.args == null || param.args.length < 1) return;
+                        if (!(param.args[0] instanceof Integer)) return;
+                        int limit = getFpsLimit();
+                        int cap = limit > 0 ? limit : 60;
+                        int cur = (Integer) param.args[0];
+                        if (cur <= 0 || cur > cap) {
+                            param.args[0] = cap;
+                        }
+                    }
+                });
+                XposedBridge.hookAllMethods(vbr, "setBlurBackgroundScale", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isEngineActive() || param.args == null) return;
+                        for (int i = 0; i < param.args.length; i++) {
+                            if (param.args[i] instanceof Float) {
+                                float s = (Float) param.args[i];
+                                if (s > 0.5f && Math.abs(s - 1.0f) > 0.005f) {
+                                    param.args[i] = 1.0f;
+                                }
+                            }
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // C. Kill per-frame setMaterialForceUpdateBg in VBlurUtils & VivoMaterialBlurDelegator
+        for (String clsName : new String[]{
+                "com.originui.core.utils.VBlurUtils",
+                "com.vivo.blur.VivoMaterialBlurDelegator",
+                "com.vivo.systemuiplugin.keyguard.blur.VivoMaterialBlurDelegator"
+        }) {
+            String fKey = label + ":noForceBg:" + clsName + ":" + System.identityHashCode(cl);
+            if (!HOOKED_KEYS.add(fKey)) continue;
+            try {
+                Class<?> cls = Class.forName(clsName, false, cl);
+                XposedBridge.hookAllMethods(cls, "setMaterialForceUpdateBg", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isEngineActive()) return;
+                        // 1-arg form setMaterialForceUpdateBg(View) -> skip forced re-capture
+                        if (param.args == null || param.args.length == 1) {
+                            param.setResult(null);
+                            return;
+                        }
+                        // 2-arg form setMaterialForceUpdateBg(View, boolean) -> force false
+                        if (param.args.length >= 2 && Boolean.TRUE.equals(param.args[1])) {
+                            param.args[1] = Boolean.FALSE;
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // D. Clamp RenderNode.nSetBlurBackgroundScale(long, float) -> 1.0f (no zoom-out)
+        String rnBgScaleKey = "RenderNode:bgScale";
+        if (HOOKED_KEYS.add(rnBgScaleKey)) {
+            try {
+                XposedBridge.hookAllMethods(RenderNode.class, "nSetBlurBackgroundScale", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!isEngineActive() || param.args == null || param.args.length < 2) return;
+                        if (param.args[1] instanceof Float) {
+                            float s = (Float) param.args[1];
+                            if (s > 0.5f && Math.abs(s - 1.0f) > 0.005f) {
+                                param.args[1] = 1.0f;
+                            }
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
     }
 }

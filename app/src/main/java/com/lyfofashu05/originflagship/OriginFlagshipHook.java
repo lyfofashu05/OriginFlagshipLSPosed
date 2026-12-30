@@ -394,73 +394,8 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             try { XposedHelpers.setStaticObjectField(cls, "PRODUCT_SERIES", "X"); fieldCount++; } catch (Throwable ignored) {}
         }
 
-        // 1. SLIDERS: Solid white fill + clean frosted glass track
-        Class<?> qsSeekBar = XposedHelpers.findClassIfExists(
-                "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsSeekBar", cl
-        );
-        if (qsSeekBar != null) {
-            for (String mName : new String[]{"addChildrenView", "updateColor", "updateBg", "updateProgress", "onAttachedToWindow"}) {
-                try {
-                    XposedBridge.hookAllMethods(qsSeekBar, mName, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            styleSliderViews(param.thisObject, cl);
-                        }
-                    });
-                    hookCount++;
-                } catch (Throwable ignored) {}
-            }
-        }
-
-        // 2. 2x2 QS MUSIC & 2x4 NOTIF MUSIC (com.vivo.musicwidgetmix views: s1.k, s1.p, media_parent)
-        String[] musicContainers = {
-                "com.vivo.systemuiplugin.systemui.vivoqscenter.view.VivoQsMixMusicContainer",
-                "com.vivo.systemuiplugin.systemui.vivoqscenter.view.VivoQs2x4MixMusicContainer"
-        };
-        for (String mcName : musicContainers) {
-            Class<?> mcCls = XposedHelpers.findClassIfExists(mcName, cl);
-            if (mcCls == null) continue;
-            for (String mName : new String[]{"onAttachedToWindow", "setMixWidgetView", "addMixWidgetView"}) {
-                try {
-                    XposedBridge.hookAllMethods(mcCls, mName, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            if (param.thisObject instanceof View) {
-                                scheduleMusicGlass((View) param.thisObject, cl);
-                            }
-                        }
-                    });
-                    hookCount++;
-                } catch (Throwable ignored) {}
-            }
-        }
-
-        // Prevent s1.k, s1.p, media_parent, panel_card from repainting opaque dark grey on track/state updates
-        if (source.endsWith(":main") || source.startsWith("com.vivo.musicwidgetmix")) {
-            try {
-                XposedBridge.hookAllMethods(View.class, "setBackground", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.thisObject instanceof View && isInsideMixMusicCard((View) param.thisObject)) {
-                            if (param.args != null && param.args.length > 0 && param.args[0] != null) {
-                                param.args[0] = null;
-                            }
-                        }
-                    }
-                });
-                XposedBridge.hookAllMethods(View.class, "setBackgroundColor", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (param.thisObject instanceof View && isInsideMixMusicCard((View) param.thisObject)) {
-                            if (param.args != null && param.args.length > 0) {
-                                param.args[0] = Color.TRANSPARENT;
-                            }
-                        }
-                    }
-                });
-                hookCount += 2;
-            } catch (Throwable ignored) {}
-        }
+        // 1 & 2. Keep QS sliders & music containers 100% stock layout/geometry/fill.
+        // Only Kyant0 Liquid Glass rendering & static lightweight backdrop are applied via AgslLiquidGlassRenderer.
 
         Class<?> musicBlurCtrl = XposedHelpers.findClassIfExists("com.vivo.blur.VivoMixMusicBlurController", cl);
         if (musicBlurCtrl != null) {
