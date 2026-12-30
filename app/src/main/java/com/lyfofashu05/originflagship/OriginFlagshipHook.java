@@ -271,11 +271,6 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
     private static void applyNativeBlur(View target, ClassLoader cl, float radiusPx, float alpha) {
         if (target == null || cl == null) return;
-        if (AgslLiquidGlassRenderer.shouldReplaceVivoBlur()) {
-            // Use Android's native BackgroundBlurDrawable + Liquid Glass specular rim instead of Vivo blur
-            AgslLiquidGlassRenderer.applySystemBackgroundBlur(target, radiusPx);
-            return;
-        }
         if (RendererTuner.getMaxRadiusPx() <= 0 || !RendererTuner.isTargetEnabled(RendererTuner.TARGET_IVIVOBLUR)) return;
         try {
             Class<?> vBlurUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VBlurUtils", cl);
@@ -286,6 +281,10 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
                 XposedHelpers.callStaticMethod(vBlurUtils, "setMaterialG2Style", target, RendererTuner.getQualityLevel() >= 1);
             }
         } catch (Throwable ignored) {}
+        if (AgslLiquidGlassRenderer.shouldReplaceVivoBlur()) {
+            float d = target.getResources() != null ? target.getResources().getDisplayMetrics().density : 3f;
+            AgslLiquidGlassRenderer.attachKyant0Overlay(target, radiusPx / Math.max(1f, d));
+        }
     }
 
     private static boolean isInsideMixMusicCard(View v) {

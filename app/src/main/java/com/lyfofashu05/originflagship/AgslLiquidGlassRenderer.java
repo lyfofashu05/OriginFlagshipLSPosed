@@ -759,9 +759,20 @@ public final class AgslLiquidGlassRenderer {
         float effRadius = (radius > 0f) ? radius : Math.min(h * 0.34f, dp(host, 28f));
         boolean dark = isDarkTheme(host);
 
-        BackdropHolder holder = ensurePreDrawCapture(host);
-        if (holder == null || holder.shader == null || holder.bitmap == null || holder.bitmap.isRecycled()) {
-            // Fast translucent glass fallback before first backdrop capture
+        // 1. Prefer ZERO-COPY live system HardwareBuffer backdrop from LayerRecorder!
+        BitmapShader backdropShader = null;
+        if (Kyant0SystemBackdrop.hasFreshBackdrop()) {
+            backdropShader = Kyant0SystemBackdrop.getAlignedShaderForView(host, l, t, new Matrix());
+        }
+        // 2. Fallback to downsampled pre-draw capture if no LayerRecorder buffer is available
+        if (backdropShader == null) {
+            BackdropHolder holder = ensurePreDrawCapture(host);
+            if (holder != null && holder.shader != null && holder.bitmap != null && !holder.bitmap.isRecycled()) {
+                backdropShader = holder.shader;
+            }
+        }
+        if (backdropShader == null) {
+            // Fast translucent glass fallback before first backdrop frame
             int tint = dark
                     ? Color.argb(Math.round(Math.min(1f, getGlassOpacity() + 0.14f) * 255f * alphaScale), 18, 26, 40)
                     : Color.argb(Math.round(Math.min(1f, getGlassOpacity() + 0.16f) * 255f * alphaScale), 245, 250, 255);
@@ -776,7 +787,7 @@ public final class AgslLiquidGlassRenderer {
         if (!useRefraction() || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             int save = canvas.save();
             canvas.translate(l, t);
-            sPaint.setShader(holder.shader);
+            sPaint.setShader(backdropShader);
             sPaint.setAlpha(Math.round(clamp(alphaScale, 0f, 1f) * 255f));
             canvas.drawRoundRect(0f, 0f, w, h, effRadius, effRadius, sPaint);
             sPaint.setShader(null);
@@ -789,14 +800,14 @@ public final class AgslLiquidGlassRenderer {
             return;
         }
 
-        // Mode 2: Full 1:1 AGSL Liquid Glass Lens + Chromatic Dispersion + Vibrance + Rim
+        // Mode 2: Full 1:1 Kyant0 AGSL Liquid Glass Lens + Chromatic Dispersion + Vibrance + Rim
         RuntimeShader lens = getLensShader();
         if (lens == null) {
             drawSoftRefractedRim(canvas, host, l, t, r, b, effRadius, alphaScale);
             return;
         }
 
-        lens.setInputShader("content", holder.shader);
+        lens.setInputShader("content", backdropShader);
         lens.setFloatUniform("size", w, h);
         lens.setFloatUniform("cornerRadius", effRadius);
         lens.setFloatUniform("refractionHeight", Math.max(12f, Math.min(effRadius * 0.85f, 36f)));
@@ -965,31 +976,71 @@ public final class AgslLiquidGlassRenderer {
         }
     }
 
-    private static void attachGlassToInterceptedView(View v, float fallbackRadDp) {
-        if (v == null) return;
-        float radPx = dp(v, fallbackRadDp);
-        if (useSystemBgBlur()) {
-            applySystemBackgroundBlur(v, radPx);
-        }
-        if (useRim()) {
-            attachForegroundRim(v, fallbackRadDp);
-        }
+    private static final int TAG_KYANT0_OVERLAY = 0x7F0A1611;
+
+    private static boolean isQsGlassTarget(View v) {
+        if (v == null) return false;
+        String cn = v.getClass().getName();
+        return cn.contains("systemuiplugin")
+                || cn.contains("VivoEffect")
+                || cn.contains("Qs")
+                || cn.contains("QS")
+                || cn.contains("MixMusic")
+                || cn.contains("PanelTile")
+                || cn.contains("VBlur");
     }
 
     /**
-     * Hooks every verified blur call site discovered on V2336 / OriginOS 6 (vivo_blur_callsites-dbdsd7.txt):
-     *  - com.originui.core.utils.VBlurUtils (setBlurEffect / setBlurEffectCustomized)
-     *  - com.vivo.blur.VivoMaterialBlurDelegator (setMaterial / setMaterialForce / setMaterialCustomized)
-     *  - com.vivo.systemuiplugin.keyguard.blur.VivoMaterialBlurDelegator (wrapper)
-     *  - android.graphics.RenderNode (setBlurRadius / nSetBlurRadius)
-     *  - com.android.internal.graphics.drawable.BackgroundBlurDrawable (setBlurRadius)
-     *  - android.view.Window (setBackgroundBlurRadius)
+     * Non-destructive Kyant0 Liquid Glass overlay via View.getOverlay() —
+     * NEVER replaces stock background, foreground, ripples, or child layout.
+     */
+    public static void attachKyant0Overlay(final View v, final float fallbackRadDp) {
+        if (v == null || !isEngineActive()) return;
+        if (Boolean.TRUE.equals(v.getTag(TAG_KYANT0_OVERLAY))) return;
+        v.setTag(TAG_KYANT0_OVERLAY, Boolean.TRUE);
+
+        final Drawable overlay = new Drawable() {
+            @Override
+            public void draw(Canvas canvas) {
+                if (!isEngineActive() || isCapturingBackdrop()) return;
+                if (v.getVisibility() != View.VISIBLE || v.getAlpha() <= 0.05f) return;
+                int w = v.getWidth();
+                int h = v.getHeight();
+                if (w <= 24 || h <= 24) return;
+                float rad = Math.min(dp(v, fallbackRadDp), Math.min(w, h) * 0.5f);
+                // Only draw crisp Kyant0 specular rim in overlay so foreground icons/text stay 100% razor sharp!
+                drawSoftRefractedRim(canvas, v, 0f, 0f, w, h, rad, v.getAlpha());
+            }
+
+            @Override public void setAlpha(int alpha) {}
+            @Override public void setColorFilter(ColorFilter colorFilter) {}
+            @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+        };
+
+        v.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            overlay.setBounds(0, 0, Math.max(0, right - left), Math.max(0, bottom - top));
+        });
+        overlay.setBounds(0, 0, Math.max(0, v.getWidth()), Math.max(0, v.getHeight()));
+        try {
+            v.getOverlay().add(overlay);
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Non-destructive Kyant0 Liquid Glass interceptor for V2336 / OriginOS 6:
+     *  1. Captures real live LayerRecorder HardwareBuffer via Kyant0SystemBackdrop
+     *  2. Keeps Vivo's LayerRecorder & stock backgrounds intact (NO param.setResult(null))
+     *  3. Attaches crisp Kyant0 overlay on QS/Control Center views
+     *  4. Smoothly tunes RenderNode.setBlurRadius / BackgroundBlurDrawable / Window blur
      */
     public static void installSystemBlurInterceptor(ClassLoader cl, String label) {
         if (cl == null) return;
         int hooked = 0;
 
-        // 1. com.originui.core.utils.VBlurUtils
+        // 0. Always install zero-copy live HardwareBuffer backdrop observer first
+        Kyant0SystemBackdrop.install();
+
+        // 1. com.originui.core.utils.VBlurUtils (non-destructive afterHook)
         String vBlurKey = label + ":VBlurUtils:" + System.identityHashCode(cl);
         if (HOOKED_KEYS.add(vBlurKey)) {
             try {
@@ -997,17 +1048,13 @@ public final class AgslLiquidGlassRenderer {
                 for (final String mName : new String[]{"setBlurEffect", "setBlurEffectCustomized"}) {
                     XposedBridge.hookAllMethods(vBlur, mName, new XC_MethodHook() {
                         @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
+                        protected void afterHookedMethod(MethodHookParam param) {
                             if (!shouldReplaceVivoBlur()) return;
                             if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof View)) return;
                             View v = (View) param.args[0];
-                            if ("setBlurEffect".equals(mName) && param.args.length >= 2 && param.args[1] instanceof Integer) {
-                                int style = (Integer) param.args[1];
-                                if (style == 0) return;
-                            }
-                            attachGlassToInterceptedView(v, 22f);
-                            param.setResult(null);
-                            logHitOnce("replaced VBlurUtils." + mName + " on " + v.getClass().getSimpleName());
+                            if (!isQsGlassTarget(v)) return;
+                            attachKyant0Overlay(v, 22f);
+                            logHitOnce("overlay VBlurUtils." + mName + " on " + v.getClass().getSimpleName());
                         }
                     });
                     hooked++;
@@ -1015,7 +1062,7 @@ public final class AgslLiquidGlassRenderer {
             } catch (Throwable ignored) {}
         }
 
-        // 2. VivoMaterialBlurDelegator (framework + keyguard wrapper)
+        // 2. VivoMaterialBlurDelegator (framework + keyguard wrapper — non-destructive afterHook)
         for (final String delegatorName : new String[]{
                 "com.vivo.blur.VivoMaterialBlurDelegator",
                 "com.vivo.systemuiplugin.keyguard.blur.VivoMaterialBlurDelegator"
@@ -1027,13 +1074,13 @@ public final class AgslLiquidGlassRenderer {
                 for (final String mName : new String[]{"setMaterial", "setMaterialForce", "setMaterialCustomized"}) {
                     XposedBridge.hookAllMethods(delegator, mName, new XC_MethodHook() {
                         @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
+                        protected void afterHookedMethod(MethodHookParam param) {
                             if (!shouldReplaceVivoBlur()) return;
                             if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof View)) return;
                             View v = (View) param.args[0];
-                            attachGlassToInterceptedView(v, 22f);
-                            param.setResult(null);
-                            logHitOnce("replaced " + delegator.getSimpleName() + "." + mName + " on " + v.getClass().getSimpleName());
+                            if (!isQsGlassTarget(v)) return;
+                            attachKyant0Overlay(v, 22f);
+                            logHitOnce("overlay " + delegator.getSimpleName() + "." + mName + " on " + v.getClass().getSimpleName());
                         }
                     });
                     hooked++;
