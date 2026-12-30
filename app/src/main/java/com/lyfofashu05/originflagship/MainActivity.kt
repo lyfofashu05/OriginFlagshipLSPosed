@@ -524,7 +524,7 @@ private fun ExpressiveHeroBanner(
                             color = if (isDark) Color.White else Color(0xFF0B172A)
                         )
                         Text(
-                            text = "Kyant0 AGSL v4 · MD3 Expressive",
+                            text = "Kyant0 v6 Hybrid · Clock & Widgets",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = if (isDark) Color(0xB8DCE8F8) else Color(0xFF475569)
@@ -872,7 +872,7 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                             color = titleColor
                         )
                         Text(
-                            text = "Zero pre-blur · Pure AGSL lens",
+                            text = "HW pyramid blur · Clock & Widgets",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = subColor
