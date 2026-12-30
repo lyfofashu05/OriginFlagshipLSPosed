@@ -127,17 +127,22 @@ public final class Kyant0ClockRenderer {
             "            col = float3(rCh, col.g, bCh);\n" +
             "        }\n" +
             "\n" +
-            "        // Optional lightweight 2-tap diagonal frost blur (only when user raises Blur slider)\n" +
-            "        if (uKyantBlur > 0.8) {\n" +
-            "            float2 blurUv = (uKyantBlur * 0.9) / safeBgSize;\n" +
-            "            float3 b1 = sampleBg(baseUv + float2( blurUv.x,  blurUv.y), safeBgSize).rgb;\n" +
-            "            float3 b2 = sampleBg(baseUv + float2(-blurUv.x, -blurUv.y), safeBgSize).rgb;\n" +
-            "            col = col * 0.50 + (b1 + b2) * 0.25;\n" +
+            "        // Symmetric 4-tap isotropic frost blur (0px = crystal clear, 32px = deep frosted glass)\n" +
+            "        if (uKyantBlur > 0.5) {\n" +
+            "            float r = uKyantBlur;\n" +
+            "            float2 d1 = float2( r * 0.92,  r * 0.38) / safeBgSize;\n" +
+            "            float2 d2 = float2(-r * 0.38,  r * 0.92) / safeBgSize;\n" +
+            "            float3 b1 = sampleBg(baseUv + d1, safeBgSize).rgb;\n" +
+            "            float3 b2 = sampleBg(baseUv - d1, safeBgSize).rgb;\n" +
+            "            float3 b3 = sampleBg(baseUv + d2, safeBgSize).rgb;\n" +
+            "            float3 b4 = sampleBg(baseUv - d2, safeBgSize).rgb;\n" +
+            "            float mixAmt = smoothstep(0.5, 4.0, r);\n" +
+            "            col = mix(col, col * 0.16 + (b1 + b2 + b3 + b4) * 0.21, mixAmt);\n" +
             "        }\n" +
             "\n" +
-            "        // 3. Crystal vibrance + clarity lift inside glass lens\n" +
+            "        // 3. Crystal vibrance + subtle clarity lift inside glass lens\n" +
             "        float luma = dot(col, float3(0.2126, 0.7152, 0.0722));\n" +
-            "        col = saturate(mix(float3(luma), col, uKyantVibrance) * (1.0 + 0.08 * interior));\n" +
+            "        col = saturate(mix(float3(luma), col, uKyantVibrance) * (1.0 + 0.03 * interior));\n" +
             "\n" +
             "        // 4. Adaptive frosted glass body tint\n" +
             "        col = mix(col, TINT_RGB, saturate(uKyantTint) * interior);\n" +
@@ -221,13 +226,13 @@ public final class Kyant0ClockRenderer {
         return clamp(rawCa * 0.0036f, 0f, 0.026f);
     }
 
-    /** Fast 9-tap backdrop blur radius in background pixels (0 .. 18). */
+    /** Symmetric 4-tap backdrop frost blur radius in background pixels (0 .. 48). */
     public static float getBlurPx() {
         float rawBlur = FlagshipPrefs.getFloat(
                 FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS,
                 FlagshipPrefs.DEF_KYANT_CLOCK_BLUR_RADIUS
         );
-        return clamp(rawBlur * 0.55f, 0f, 18f);
+        return clamp(rawBlur * 1.5f, 0f, 48f);
     }
 
     /** Specular rim & caustic intensity (0 .. 2.4) driven by "Glass & Rim" slider. */
@@ -292,9 +297,16 @@ public final class Kyant0ClockRenderer {
         return rtShader != null && Boolean.TRUE.equals(TRACKED_SHADERS.get(rtShader));
     }
 
+    private static volatile long sLastLiveSyncMs = 0L;
+
     /** Updates Kyant0 uniforms on an already-tracked RuntimeShader without recursion. */
     public static void applyUniformsIfTracked(Object rtShader, Method origSetFloatUniform) {
         if (!isTrackedShader(rtShader)) return;
+        if (origSetFloatUniform == null) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - sLastLiveSyncMs < 300L) return;
+            sLastLiveSyncMs = now;
+        }
         applyUniformsInternal(rtShader, origSetFloatUniform);
     }
 

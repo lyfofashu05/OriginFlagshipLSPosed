@@ -445,10 +445,13 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
 
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        if (param.args == null || param.args.length != 2 || !(param.args[0] instanceof String)) return;
+                        if (param.args == null || param.args.length < 2 || !(param.args[0] instanceof String)) return;
                         String uName = (String) param.args[0];
-                        if ("uGlobalIntensity".equals(uName) || "uLightIndensity".equals(uName)) {
+                        if (("uGlobalIntensity".equals(uName) || "uLightIndensity".equals(uName))
+                                && param.args.length == 2) {
                             Kyant0ClockRenderer.applyUniformsIfTracked(param.thisObject, (Method) param.method);
+                        } else if ("uGeneratorLight1".equals(uName)) {
+                            Kyant0ClockRenderer.applyUniformsIfTracked(param.thisObject, null);
                         }
                     }
                 });
