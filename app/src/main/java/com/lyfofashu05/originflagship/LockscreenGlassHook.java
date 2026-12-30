@@ -43,6 +43,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
 
     private static final ThreadLocal<Boolean> IN_DEFERRED_CLEAR = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> IN_DATE_GLASS = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> IN_TIME_BLUR_CUSTOMIZED = new ThreadLocal<>();
     private static final Set<View> WIDGET_VIEWS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<View, Boolean>()));
 
@@ -940,6 +941,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         protected void beforeHookedMethod(MethodHookParam param) {
                             if (!Kyant0ClockRenderer.isEnabled() || param.args == null || param.args.length < 6) return;
                             if (!(param.args[0] instanceof View)) return;
+                            IN_TIME_BLUR_CUSTOMIZED.set(Boolean.TRUE);
                             View v = (View) param.args[0];
                             float hwStrength = Kyant0ClockRenderer.getHardwareBlurStrength();
                             if (sDebugLogCount < 24) {
@@ -950,6 +952,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             }
                             if (param.args[4] instanceof Float) param.args[4] = hwStrength;
                             if (hwStrength <= 0.001f && param.args[5] instanceof Float) param.args[5] = 0f;
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            IN_TIME_BLUR_CUSTOMIZED.set(Boolean.FALSE);
                         }
                     });
                     hooks++;
@@ -982,18 +989,22 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         protected void beforeHookedMethod(MethodHookParam param) {
                             if (!Kyant0ClockRenderer.isEnabled() || param.args == null || param.args.length < 3) return;
                             if (!(param.args[0] instanceof View)) return;
+                            // Avoid double-scaling f1 when updateTimeBlurCustomized already mapped it
+                            if (Boolean.TRUE.equals(IN_TIME_BLUR_CUSTOMIZED.get())) return;
                             View v = (View) param.args[0];
-                            if (!isKeyguardTimeOrWidgetView(v)) return;
+                            boolean isWidget = isKeyguardWidgetView(v);
+                            if (!isWidget && !isKeyguardTimeView(v)) return;
                             if (param.args[1] instanceof Float) {
                                 float orig = (Float) param.args[1];
-                                float scaled = orig * Kyant0ClockRenderer.getBlurRatio();
+                                float hwStrength = Kyant0ClockRenderer.getHardwareBlurStrength();
+                                float target = isWidget ? hwStrength : Math.min(orig, hwStrength);
                                 if (sDebugLogCount < 24) {
                                     sDebugLogCount++;
                                     Kyant0ClockRenderer.logDiag(v.getContext(),
                                             "HW_BLUR setMaterialCustomized view=" + v.getClass().getSimpleName()
-                                                    + " f1=" + orig + "->" + scaled);
+                                                    + " widget=" + isWidget + " f1=" + orig + "->" + target);
                                 }
-                                param.args[1] = scaled;
+                                param.args[1] = target;
                             }
                         }
                     });
@@ -1018,6 +1029,25 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                         param.args[i] = Math.round((Integer) param.args[i] * ratio);
                                     } else if (param.args[i] instanceof Float) {
                                         param.args[i] = (Float) param.args[i] * ratio;
+                                    }
+                                }
+                            }
+                        });
+                        hooks++;
+                    } catch (Throwable ignored) {}
+                }
+                for (String fpsMethod : new String[]{"setMaterialFps", "setMaterialGlobalRecordingFrameRate"}) {
+                    try {
+                        XposedBridge.hookAllMethods(kgBlurDelegator, fpsMethod, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (!Kyant0ClockRenderer.isEnabled() || param.args == null || param.args.length < 2) return;
+                                if (!(param.args[0] instanceof View)) return;
+                                if (!isKeyguardTimeOrWidgetView((View) param.args[0])) return;
+                                if (param.args[1] instanceof Integer) {
+                                    int cap = Kyant0ClockRenderer.getTargetGlassFps();
+                                    if ((Integer) param.args[1] > cap) {
+                                        param.args[1] = cap;
                                     }
                                 }
                             }
