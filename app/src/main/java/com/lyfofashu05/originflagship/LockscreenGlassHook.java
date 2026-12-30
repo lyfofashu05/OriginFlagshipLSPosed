@@ -43,6 +43,9 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
 
     private static final ThreadLocal<Boolean> IN_DEFERRED_CLEAR = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> IN_DATE_GLASS = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> IN_WIDGET_GLASS = new ThreadLocal<>();
+    private static final Set<View> WIDGET_VIEWS =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<View, Boolean>()));
 
     private static final Pattern DATE_TEXT_PATTERN = Pattern.compile(
             ".*\\b(mon|tue|wed|thu|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
@@ -65,6 +68,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
     }
 
     private static boolean isKeyguardWidgetView(View v) {
+        if (v == null) return false;
+        if (WIDGET_VIEWS.contains(v)) return true;
         Object cur = v;
         for (int depth = 0; depth < 6 && cur instanceof View; depth++) {
             String cn = cur.getClass().getName().toLowerCase(Locale.ROOT);
@@ -79,6 +84,34 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
 
     private static boolean isKeyguardTimeOrWidgetView(View v) {
         return isKeyguardTimeView(v) || isKeyguardWidgetView(v);
+    }
+
+    private static void applyKyant0ToWidget(Object delegator, View v, ClassLoader cl) {
+        if (delegator == null || v == null || Boolean.TRUE.equals(IN_WIDGET_GLASS.get())) return;
+        IN_WIDGET_GLASS.set(Boolean.TRUE);
+        try {
+            patchFrameworkLiquidGlass(cl);
+            float rim = Kyant0ClockRenderer.getRimStrength();
+            XposedHelpers.callMethod(delegator, "setLiquidGlassEffect", v, 1.0f);
+            try {
+                XposedHelpers.callMethod(delegator, "setLiquidGlassRimLightIfNeeded", v, 1, Float.valueOf(rim));
+            } catch (Throwable ignored) {}
+            if (sDebugLogCount < 34) {
+                sDebugLogCount++;
+                Kyant0ClockRenderer.logDiag(v.getContext(),
+                        "WIDGET_KYANT_OK view=" + v.getClass().getSimpleName()
+                                + " w=" + v.getWidth() + " h=" + v.getHeight()
+                                + " rim=" + rim);
+            }
+        } catch (Throwable t) {
+            if (sDebugLogCount < 34) {
+                sDebugLogCount++;
+                Kyant0ClockRenderer.logDiag(v.getContext(),
+                        "WIDGET_KYANT_ERR view=" + v.getClass().getSimpleName() + " err=" + t);
+            }
+        } finally {
+            IN_WIDGET_GLASS.set(Boolean.FALSE);
+        }
     }
 
     private static boolean isLockscreenDateView(View v) {
@@ -946,7 +979,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     hooks++;
                 } catch (Throwable ignored) {}
 
-                // Lockscreen Widgets 1:1 parity hook (log exact params without mutating unknown floats)
+                // Lockscreen Widgets 1:1 Kyant0 parity:
+                //   widget_glass_research dump proved widgets call updateWidgetBlurCustomized() ->
+                //   setMaterialCustomized(f1=0.37) -> setVibrancyEffect(flat shader_vibrancy_effect.agsl)
+                //   and NEVER call setLiquidGlassEffect()!
+                //   Applying setLiquidGlassEffect right AFTER replaces flat vibrancy with KYANT0_VIVO_SDF_AGSL!
                 try {
                     XposedBridge.hookAllMethods(kgBlurDelegator, "updateWidgetBlurCustomized", new XC_MethodHook() {
                         @Override
@@ -954,13 +991,35 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if (!Kyant0ClockRenderer.isEnabled() || param.args == null || param.args.length < 4) return;
                             if (!(param.args[0] instanceof View)) return;
                             View v = (View) param.args[0];
-                            if (sDebugLogCount < 28) {
-                                sDebugLogCount++;
-                                Kyant0ClockRenderer.logDiag(v.getContext(),
-                                        "WIDGET_BLUR view=" + v.getClass().getSimpleName()
-                                                + " hasShader=" + (param.args[2] != null)
-                                                + " f=" + param.args[3]);
-                            }
+                            WIDGET_VIEWS.add(v);
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (Boolean.TRUE.equals(IN_WIDGET_GLASS.get())) return;
+                            if (!Kyant0ClockRenderer.isEnabled() || param.args == null || param.args.length < 1) return;
+                            if (!(param.args[0] instanceof View)) return;
+                            View v = (View) param.args[0];
+                            WIDGET_VIEWS.add(v);
+                            applyKyant0ToWidget(param.thisObject, v, cl);
+                        }
+                    });
+                    hooks++;
+                } catch (Throwable ignored) {}
+
+                // Also intercept direct setVibrancyEffect(View, RuntimeShader, int) on tracked widgets
+                // so Vivo never overwrites KYANT0_VIVO_SDF_AGSL back to flat shader_vibrancy_effect!
+                try {
+                    XposedBridge.hookAllMethods(kgBlurDelegator, "setVibrancyEffect", new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (Boolean.TRUE.equals(IN_WIDGET_GLASS.get())) return;
+                            if (!Kyant0ClockRenderer.isEnabled() || param.args == null || param.args.length < 2) return;
+                            if (!(param.args[0] instanceof View)) return;
+                            View v = (View) param.args[0];
+                            if (!WIDGET_VIEWS.contains(v) && !isKeyguardWidgetView(v)) return;
+                            WIDGET_VIEWS.add(v);
+                            applyKyant0ToWidget(param.thisObject, v, cl);
                         }
                     });
                     hooks++;
