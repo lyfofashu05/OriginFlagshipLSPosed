@@ -980,10 +980,9 @@ public final class AgslLiquidGlassRenderer {
 
     private static boolean isQsGlassTarget(View v) {
         if (v == null) return false;
-        // NEVER draw a rounded box rim on TextViews, Clock, Date, or Lockscreen keyguard time elements!
+        // NEVER draw a rounded box rim on TextViews, Clock, Date, Lockscreen, Sliders, or Expandable internals!
         if (v instanceof android.widget.TextView) return false;
-        String cn = v.getClass().getName();
-        String low = cn.toLowerCase(java.util.Locale.ROOT);
+        String low = v.getClass().getName().toLowerCase(java.util.Locale.ROOT);
         if (low.contains("keyguard")
                 || low.contains("clock")
                 || low.contains("date")
@@ -991,15 +990,34 @@ public final class AgslLiquidGlassRenderer {
                 || low.contains("battery")
                 || low.contains("statusbar")
                 || low.contains("notification")
-                || low.contains("lockscreen")) {
+                || low.contains("lockscreen")
+                || low.contains("seekbar")
+                || low.contains("slider")
+                || low.contains("progress")
+                || low.contains("thumb")
+                || low.contains("expand")
+                || low.contains("detail")
+                || low.contains("cover")
+                || low.contains("popup")
+                || low.contains("dialog")
+                || low.contains("menu")
+                || low.contains("footer")
+                || low.contains("header")
+                || low.contains("edit")) {
             return false;
         }
+        // Also skip direct children of SeekBar / Slider / Expandable detail containers
+        if (v.getParent() instanceof View) {
+            String pLow = v.getParent().getClass().getName().toLowerCase(java.util.Locale.ROOT);
+            if (pLow.contains("seekbar") || pLow.contains("slider")
+                    || pLow.contains("expand") || pLow.contains("detail")) {
+                return false;
+            }
+        }
         return low.contains("vivoqs")
-                || low.contains("qsseekbar")
                 || low.contains("mixmusic")
                 || low.contains("paneltile")
                 || low.contains("qstile")
-                || low.contains("vivoeffect")
                 || low.contains("vblurlinearlayout")
                 || low.contains("vblurframelayout")
                 || low.contains("vblurconstraintlayout");

@@ -394,8 +394,23 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
             try { XposedHelpers.setStaticObjectField(cls, "PRODUCT_SERIES", "X"); fieldCount++; } catch (Throwable ignored) {}
         }
 
-        // 1 & 2. Keep QS sliders & music containers 100% stock layout/geometry/fill.
-        // Only Kyant0 Liquid Glass rendering & static lightweight backdrop are applied via AgslLiquidGlassRenderer.
+        // 1. SLIDERS: Restore clean frosted glass track + crisp white fill using stock mRealRadius (no size changes)
+        Class<?> qsSeekBar = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.systemui.qs.ui.VivoQsSeekBar", cl
+        );
+        if (qsSeekBar != null) {
+            for (String mName : new String[]{"addChildrenView", "updateColor", "updateBg", "updateProgress", "onAttachedToWindow"}) {
+                try {
+                    XposedBridge.hookAllMethods(qsSeekBar, mName, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            styleSliderViews(param.thisObject, cl);
+                        }
+                    });
+                    hookCount++;
+                } catch (Throwable ignored) {}
+            }
+        }
 
         Class<?> musicBlurCtrl = XposedHelpers.findClassIfExists("com.vivo.blur.VivoMixMusicBlurController", cl);
         if (musicBlurCtrl != null) {
