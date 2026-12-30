@@ -194,6 +194,274 @@ public final class Kyant0ClockRenderer {
             "    return half4(finalCol, boxMask);\n" +
             "}\n";
 
+    public static final String WIDGET_SHADER_MARKER = "KYANT0_WIDGET_VIBRANCY";
+
+    /**
+     * Exact drop-in replacement for vivo-res.apk res/raw/shader_vibrancy_effect.agsl.
+     *  - Keeps ALL 13 native Vivo uniforms & uType 0/1 completely stock (zero side effects!)
+     *  - Upgrades uType == 2 (sepVibrancyEffect — 3-channel R/G/B lockscreen widgets) with:
+     *      * True Kyant0 liquid glass refraction + RGB prism edge split on the B (body) mask
+     *      * Analytic-feel smooth gradient normal + dual diagonal specular meniscus rim
+     *      * Subtle 3D inner bevel depth + independent vibrance & tint from the SAME sliders
+     *      * Crisp, luminous R (text/icon/active ring) & G (secondary arc) channels ON TOP!
+     */
+    public static final String KYANT0_WIDGET_VIBRANCY_AGSL =
+            "// " + WIDGET_SHADER_MARKER + " v1\n" +
+            "uniform shader uContext;\n" +
+            "uniform shader uBackground;\n" +
+            "uniform int uType;\n" +
+            "uniform int isDisplayP3;\n" +
+            "uniform float uSaturation;\n" +
+            "uniform float uMask_1[3];\n" +
+            "uniform float uMask_2[3];\n" +
+            "uniform float uOpacity[3];\n" +
+            "uniform int uFusion[3];\n" +
+            "uniform int doWithoutContent;\n" +
+            "uniform float uDimmingRatio;\n" +
+            "uniform colorFilter uLightingFilter;\n" +
+            "uniform colorFilter uDimmingFilter;\n" +
+            "\n" +
+            "// Same 10 live-tunable Kyant0 uniforms shared with the lockscreen clock\n" +
+            "uniform float uKyantRefraction;\n" +
+            "uniform float uKyantBand;\n" +
+            "uniform float uKyantDispersion;\n" +
+            "uniform float uKyantBlur;\n" +
+            "uniform float uKyantRim;\n" +
+            "uniform float uKyantDepth;\n" +
+            "uniform float uKyantEdgeSharp;\n" +
+            "uniform float uKyantTint;\n" +
+            "uniform float uKyantVibrance;\n" +
+            "uniform float uKyantGyro;\n" +
+            "\n" +
+            "const half3 KYANT_TINT_RGB = half3(0.95, 0.98, 1.0);\n" +
+            "\n" +
+            "half kyantCosCurve(half t) {\n" +
+            "    half t2 = t * t;\n" +
+            "    return t2 * (half(1.26) - half(0.26) * t2);\n" +
+            "}\n" +
+            "\n" +
+            "half kyantCircleMap(half x) {\n" +
+            "    half cx = clamp(x, half(0.0), half(1.0));\n" +
+            "    return half(1.0) - sqrt(max(half(1.0) - cx * cx, half(0.0)));\n" +
+            "}\n" +
+            "\n" +
+            "half3 saturation(half4 O) {\n" +
+            "    if (uSaturation == 0.0) return O.rgb;\n" +
+            "    float sat = uSaturation / 100.0;\n" +
+            "    half maxC = max(max(O.r, O.g), O.b);\n" +
+            "    half minC = min(min(O.r, O.g), O.b);\n" +
+            "    half delta = maxC - minC;\n" +
+            "    if (delta < 0.003) return O.rgb;\n" +
+            "    half L = maxC + minC;\n" +
+            "    half S = delta / (L < 1.0 ? L : (2.0 - L));\n" +
+            "    L = L * 0.5;\n" +
+            "    if (sat > 0.0) {\n" +
+            "        half A = (sat + S) >= 1.0 ? (1.0 - S) / S : sat / (1.0 - sat);\n" +
+            "        return saturate(O.rgb + (O.rgb - L) * A);\n" +
+            "    }\n" +
+            "    return saturate(L + (O.rgb - L) * (1.0 + sat));\n" +
+            "}\n" +
+            "\n" +
+            "half3 normal(half3 org, half3 mask, float opacity) { return mix(org, mask, opacity); }\n" +
+            "half3 lighten(half3 org, half3 mask, float opacity) { return mix(org, max(org, mask), opacity); }\n" +
+            "half3 darken(half3 org, half3 mask, float opacity) { return mix(org, min(org, mask), opacity); }\n" +
+            "half3 colorBurn(half3 org, half3 mask, float opacity) { return mix(org, (org + mask - 1.0) / (mask + 0.0000001), opacity); }\n" +
+            "half3 luminosity(half3 org, half3 mask, float opacity) {\n" +
+            "    float oLum = dot(org, half3(0.3, 0.59, 0.11));\n" +
+            "    float mLum = dot(mask, half3(0.3, 0.59, 0.11));\n" +
+            "    half3 c = org + (mLum - oLum);\n" +
+            "    float minC = min(c.r, min(c.g, c.b));\n" +
+            "    float maxC = max(c.r, max(c.g, c.b));\n" +
+            "    if (minC < 0.0) return mix(org, mLum + (c - mLum) * mLum / (mLum - minC), opacity);\n" +
+            "    if (maxC > 1.0) return mix(org, mLum + (c - mLum) * (1.0 - mLum) / (maxC - mLum), opacity);\n" +
+            "    return mix(org, c, opacity);\n" +
+            "}\n" +
+            "half3 hardLight(half3 org, half3 mask, float opacity) { return mix(org, mix(org * mask * 2.0, 1.0 - 2.0 * (1.0 - org) * (1.0 - mask), step(0.5, mask)), opacity); }\n" +
+            "half3 overlay(half3 org, half3 mask, float opacity) { return mix(org, mix(org * mask * 2.0, 1.0 - 2.0 * (1.0 - org) * (1.0 - mask), step(0.5, org)), opacity); }\n" +
+            "half3 colorDodge(half3 org, half3 mask, float opacity) { return mix(org, org / (1.0 - mask + 0.0000001), opacity); }\n" +
+            "half3 softLight(half3 org, half3 mask, float opacity) { return mix(org, mix((2.0 * mask - 1.0) * (org - org * org) + org, (2.0 * mask - 1.0) * (sqrt(max(org, half3(0.0))) - org) + org, step(mask, half3(0.5))), opacity); }\n" +
+            "half3 multiply(half3 org, half3 mask, float opacity) { return mix(org, org * mask, opacity); }\n" +
+            "half3 linearDodge(half3 org, half3 mask, float opacity) { return mix(org, org + mask, opacity); }\n" +
+            "half3 linearBurn(half3 org, half3 mask, float opacity) { return mix(org, org + mask - 1.0, opacity); }\n" +
+            "\n" +
+            "half3 fusionCompute(half3 org, half3 mask, float opacity, int fusion) {\n" +
+            "    return fusion == 1 ? lighten(org, mask, opacity)\n" +
+            "         : (fusion == 2 ? darken(org, mask, opacity)\n" +
+            "         : (fusion == 3 ? colorBurn(org, mask, opacity)\n" +
+            "         : (fusion == 4 ? luminosity(org, mask, opacity)\n" +
+            "         : (fusion == 5 ? hardLight(org, mask, opacity)\n" +
+            "         : (fusion == 6 ? overlay(org, mask, opacity)\n" +
+            "         : (fusion == 7 ? colorDodge(org, mask, opacity)\n" +
+            "         : (fusion == 8 ? softLight(org, mask, opacity)\n" +
+            "         : (fusion == 9 ? multiply(org, mask, opacity)\n" +
+            "         : (fusion == 10 ? linearDodge(org, mask, opacity)\n" +
+            "         : (fusion == 11 ? linearBurn(org, mask, opacity)\n" +
+            "         : normal(org, mask, opacity)))))))))));\n" +
+            "}\n" +
+            "\n" +
+            "half4 vibrancyEffect(float2 fragcoord) {\n" +
+            "    half4 contentColor;\n" +
+            "    if (doWithoutContent == 0) contentColor = uContext.eval(fragcoord);\n" +
+            "    half4 bg = uLightingFilter.eval(uBackground.eval(fragcoord));\n" +
+            "    half4 bgCol = half4(saturation(bg), 1.0);\n" +
+            "    half3 m1 = half3(uMask_1[0], uMask_1[1], uMask_1[2]);\n" +
+            "    half3 m2 = half3(uMask_2[0], uMask_2[1], uMask_2[2]);\n" +
+            "    half4 vibCol;\n" +
+            "    if (doWithoutContent > 0 || (contentColor.r + contentColor.g + contentColor.b + contentColor.a > 0.0)) {\n" +
+            "        half3 v = bgCol.rgb;\n" +
+            "        vibCol = bgCol;\n" +
+            "        half3 D = v;\n" +
+            "        if (uOpacity[0] != 0.0 || uOpacity[1] != 0.0) {\n" +
+            "            half3 B = uOpacity[2] < 1.0 ? mix(v, m1, uOpacity[0]) : fusionCompute(v, m1, uOpacity[0], uFusion[0]);\n" +
+            "            D = fusionCompute(B, m2, uOpacity[1], uFusion[1]);\n" +
+            "        }\n" +
+            "        vibCol.rgb = fusionCompute(v, D, uOpacity[2], uFusion[2]);\n" +
+            "    }\n" +
+            "    vibCol = uDimmingFilter.eval(vibCol);\n" +
+            "    return saturate(doWithoutContent > 0 ? vibCol : vibCol * contentColor.a);\n" +
+            "}\n" +
+            "\n" +
+            "half4 blurEffect(float2 uv) {\n" +
+            "    half4 contentColor;\n" +
+            "    if (doWithoutContent == 0) contentColor = uContext.eval(uv);\n" +
+            "    half4 blurImg = uLightingFilter.eval(uBackground.eval(uv));\n" +
+            "    half3 m1 = half3(uMask_1[0], uMask_1[1], uMask_1[2]);\n" +
+            "    half4 vibCol;\n" +
+            "    if (doWithoutContent > 0 || (contentColor.r + contentColor.g + contentColor.b + contentColor.a > 0.0)) {\n" +
+            "        vibCol.rgb = fusionCompute(blurImg.rgb, m1, uOpacity[0], uFusion[0]);\n" +
+            "        vibCol.a = blurImg.a;\n" +
+            "        if (blurImg.r + blurImg.g + blurImg.b + blurImg.a <= 0.0) {\n" +
+            "            vibCol.rgb = m1;\n" +
+            "            vibCol.a = 0.95;\n" +
+            "        }\n" +
+            "    }\n" +
+            "    vibCol = uDimmingFilter.eval(vibCol);\n" +
+            "    return saturate(doWithoutContent > 0 ? vibCol : vibCol * contentColor.a);\n" +
+            "}\n" +
+            "\n" +
+            "half3 convertP3tosRGB(half3 rgbP3) {\n" +
+            "    return saturate(half3(\n" +
+            "        rgbP3.r * 1.21297402 - rgbP3.g * 0.5654102,\n" +
+            "        -rgbP3.r * 0.24646086 + rgbP3.g * 1.13082041,\n" +
+            "        -rgbP3.r * 0.09722568 - rgbP3.g * 0.27111882 + rgbP3.b * 1.04508197\n" +
+            "    ));\n" +
+            "}\n" +
+            "\n" +
+            "// Read body channel alpha+blue mask safely (handles both circles & wide capsule pills!)\n" +
+            "float widgetBody(float2 p) {\n" +
+            "    half4 c = uContext.eval(p);\n" +
+            "    return float(max(c.b, max(c.r, c.g)));\n" +
+            "}\n" +
+            "\n" +
+            "half4 sepVibrancyEffect(float2 fragcoord) {\n" +
+            "    half4 contentColor = uContext.eval(fragcoord);\n" +
+            "    if (isDisplayP3 == 1) contentColor.rgb = convertP3tosRGB(contentColor.rgb);\n" +
+            "\n" +
+            "    half mR = saturate(contentColor.r);\n" +
+            "    half mG = saturate(contentColor.g);\n" +
+            "    half mB = saturate(contentColor.b);\n" +
+            "    half totalMask = mR + mG + mB;\n" +
+            "    if (totalMask <= half(0.004)) return half4(0.0);\n" +
+            "\n" +
+            "    half4 blurImg = uLightingFilter.eval(uBackground.eval(fragcoord));\n" +
+            "    if (blurImg.r + blurImg.g + blurImg.b + blurImg.a <= half(0.0)) {\n" +
+            "        return half4(0.0);\n" +
+            "    }\n" +
+            "\n" +
+            "    half3 m1 = half3(uMask_1[0], uMask_1[1], uMask_1[2]);\n" +
+            "    half3 m2 = half3(uMask_2[0], uMask_2[1], uMask_2[2]);\n" +
+            "\n" +
+            "    // ---- KYANT0 LIQUID GLASS BODY (mB channel) ----\n" +
+            "    half3 bCol = fusionCompute(blurImg.rgb, m2, uOpacity[1], uFusion[1]);\n" +
+            "    // Smooth 2D surface normal directly from the widget's REAL circle/pill mask!\n" +
+            "    float stepN = 4.5;\n" +
+            "    float gx = widgetBody(fragcoord + float2(stepN, 0.0)) - widgetBody(fragcoord - float2(stepN, 0.0));\n" +
+            "    float gy = widgetBody(fragcoord + float2(0.0, stepN)) - widgetBody(fragcoord - float2(0.0, stepN));\n" +
+            "    float gLen = length(float2(gx, gy));\n" +
+            "    float2 norm = gLen > 0.004 ? (-float2(gx, gy) / gLen) : float2(0.0, -1.0);\n" +
+            "    half2 normH = half2(norm);\n" +
+            "\n" +
+            "    // Inward bevel depth factor (works for ANY circle size OR capsule pill width!)\n" +
+            "    float stepR = 8.0 + clamp(uKyantBand, 0.14, 1.0) * 16.0;\n" +
+            "    float ring = (widgetBody(fragcoord + float2( stepR, 0.0))\n" +
+            "                + widgetBody(fragcoord + float2(-stepR, 0.0))\n" +
+            "                + widgetBody(fragcoord + float2(0.0,  stepR))\n" +
+            "                + widgetBody(fragcoord + float2(0.0, -stepR))) * 0.25;\n" +
+            "    half edgeFactor = half(clamp((1.0 - ring) * 1.45, 0.0, 1.0));\n" +
+            "    half lens = kyantCircleMap(kyantCosCurve(edgeFactor));\n" +
+            "\n" +
+            "    // Spherical refraction + RGB prism edge split directly in pixel coords\n" +
+            "    float magPx = max(uKyantRefraction, 0.0) * 26.0 * float(lens);\n" +
+            "    float2 refrCoord = fragcoord - norm * magPx;\n" +
+            "    half4 warped = uLightingFilter.eval(uBackground.eval(refrCoord));\n" +
+            "    half3 glass = mix(blurImg.rgb, warped.rgb, smoothstep(half(0.1), half(0.9), warped.a));\n" +
+            "\n" +
+            "    float caPx = uKyantDispersion * 380.0 * float(edgeFactor);\n" +
+            "    if (caPx > 0.25) {\n" +
+            "        half rCh = uLightingFilter.eval(uBackground.eval(refrCoord + norm * caPx)).r;\n" +
+            "        half bCh = uLightingFilter.eval(uBackground.eval(refrCoord - norm * caPx)).b;\n" +
+            "        glass = half3(rCh, glass.g, bCh);\n" +
+            "    }\n" +
+            "\n" +
+            "    // Vibrance + subtle glass tint (keeps translucent purple-reference clarity!)\n" +
+            "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
+            "    glass = clamp(mix(half3(luma), glass, half(uKyantVibrance)), half3(0.0), half3(1.0));\n" +
+            "    glass = mix(glass, KYANT_TINT_RGB, half(saturate(uKyantTint)));\n" +
+            "    // Blend softly with Vivo's stock widget tint (preserves legibility without flat opacity)\n" +
+            "    glass = mix(glass, bCol, half(0.16));\n" +
+            "\n" +
+            "    // 3D inner bevel depth + anti-aliased crisp meniscus specular rim (matches purple ref 1:1!)\n" +
+            "    half rimStr = half(max(uKyantRim, 0.0));\n" +
+            "    half depthAmt = half(clamp(uKyantDepth, 0.0, 1.0));\n" +
+            "    float stepEdge = clamp(uKyantEdgeSharp * 42.0, 2.2, 6.5);\n" +
+            "    float ringTight = (widgetBody(fragcoord + float2( stepEdge, 0.0))\n" +
+            "                     + widgetBody(fragcoord + float2(-stepEdge, 0.0))\n" +
+            "                     + widgetBody(fragcoord + float2(0.0,  stepEdge))\n" +
+            "                     + widgetBody(fragcoord + float2(0.0, -stepEdge))) * 0.25;\n" +
+            "    half hairline = half(clamp((1.0 - ringTight) * 2.1, 0.0, 1.0));\n" +
+            "\n" +
+            "    half shadowDot = max(dot(normH, half2(0.7071, 0.7071)), half(0.0));\n" +
+            "    glass *= (half(1.0) - edgeFactor * shadowDot * half(0.22) * depthAmt);\n" +
+            "\n" +
+            "    if (rimStr > half(0.02)) {\n" +
+            "        half tlDot = max(dot(normH, half2(-0.7071, -0.7071)), half(0.0));\n" +
+            "        half brDot = max(dot(normH, half2( 0.7071,  0.7071)), half(0.0));\n" +
+            "        half caustic = tlDot * tlDot * half(1.30) + brDot * brDot * brDot * half(0.95);\n" +
+            "        half gain = clamp((half(0.32) + caustic * half(0.95)) * rimStr, half(0.0), half(1.0));\n" +
+            "        half3 specCol = half3(1.0) - (half3(1.0) - glass) * (half3(1.0) - half3(0.97, 0.99, 1.0) * (half(0.48) + half(0.42) * hairline));\n" +
+            "        glass = mix(glass, specCol, clamp((edgeFactor * half(0.42) + hairline * half(0.92)) * gain, half(0.0), half(1.0)));\n" +
+            "    }\n" +
+            "\n" +
+            "    // ---- CRISP FOREGROUND R & G CHANNELS (text, icons, battery & weather arcs!) ----\n" +
+            "    half3 f1Col = fusionCompute(blurImg.rgb, m1, uOpacity[0], uFusion[0]);\n" +
+            "    half3 f2Col = fusionCompute(blurImg.rgb, m1, uOpacity[2], uFusion[2]);\n" +
+            "    // Gently lift clarity so rings/digits shine crisp like the purple flagship reference\n" +
+            "    f1Col = clamp(mix(f1Col, half3(0.98, 0.99, 1.0), half(0.28)), half3(0.0), half3(1.0));\n" +
+            "    f2Col = clamp(mix(f2Col, half3(0.94, 0.97, 1.0), half(0.18)), half3(0.0), half3(1.0));\n" +
+            "\n" +
+            "    half4 outC = half4(glass * mB + f1Col * mR + f2Col * mG, totalMask);\n" +
+            "    outC = uDimmingFilter.eval(outC);\n" +
+            "    return saturate(outC);\n" +
+            "}\n" +
+            "\n" +
+            "half4 main(in float2 uv) {\n" +
+            "    switch (uType) {\n" +
+            "    case 0: return vibrancyEffect(uv);\n" +
+            "    case 1: return blurEffect(uv);\n" +
+            "    case 2: return sepVibrancyEffect(uv);\n" +
+            "    default: return half4(0.0);\n" +
+            "    }\n" +
+            "}\n";
+
+    /** Returns true if {@code src} is Vivo's stock shader_vibrancy_effect.agsl (3-channel widgets). */
+    public static boolean isVivoWidgetVibrancyShader(String src) {
+        if (src == null || src.isEmpty()) return false;
+        if (src.contains(WIDGET_SHADER_MARKER) || src.contains(SHADER_MARKER)) return false;
+        return src.contains("sepVibrancyEffect")
+                && src.contains("uMask_1")
+                && src.contains("uLightingFilter");
+    }
+
     private static final int UNIFORM_COUNT = 10;
     private static final Map<Object, float[]> TRACKED_SHADERS =
             Collections.synchronizedMap(new WeakHashMap<Object, float[]>());
