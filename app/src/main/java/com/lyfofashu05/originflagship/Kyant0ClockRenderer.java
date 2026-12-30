@@ -39,7 +39,7 @@ public final class Kyant0ClockRenderer {
      * Matches Vivo's exact uniform contract so VivoViewImpl.initLiquidGlassShader() works unchanged.
      */
     public static final String KYANT0_VIVO_SDF_AGSL =
-            "// " + SHADER_MARKER + " v2\n" +
+            "// " + SHADER_MARKER + " v3-fast\n" +
             "uniform float2 texSize;\n" +
             "uniform float2 sdfTexSize;\n" +
             "uniform float2 uBackgroundSize;\n" +
@@ -65,22 +65,7 @@ public final class Kyant0ClockRenderer {
             "uniform float uKyantVibrance;\n" +
             "\n" +
             "const float PI = 3.1415926;\n" +
-            "const float3 TINT_RGB = float3(0.94, 0.97, 1.0);\n" +
-            "\n" +
-            "struct Shared {\n" +
-            "    float EPS;\n" +
-            "    float2 UV;\n" +
-            "    float d;\n" +
-            "    float2 norm;\n" +
-            "};\n" +
-            "\n" +
-            "float4 getSDF(float2 pos) {\n" +
-            "    float4 sdf = sdfTex.eval(pos);\n" +
-            "    sdf.x = sdf.x / (16.0 * sqrt(2.0));\n" +
-            "    float nLen = length(sdf.yz);\n" +
-            "    sdf.yz = nLen > 1e-5 ? (sdf.yz / nLen) : float2(0.0, -1.0);\n" +
-            "    return sdf;\n" +
-            "}\n" +
+            "const float3 TINT_RGB = float3(0.95, 0.98, 1.0);\n" +
             "\n" +
             "float lerpClamped(float minV, float maxV, float v) {\n" +
             "    float denom = max(abs(maxV - minV), 1e-5);\n" +
@@ -96,88 +81,9 @@ public final class Kyant0ClockRenderer {
             "    return 1.0 - (1.0 - a) * (1.0 - b);\n" +
             "}\n" +
             "\n" +
-            "float3 blendLighten(float3 a, float3 b) {\n" +
-            "    return max(a, b);\n" +
-            "}\n" +
-            "\n" +
-            "float4 sampleBgSafe(float2 uv, float2 bgSz) {\n" +
+            "float4 sampleBg(float2 uv, float2 bgSz) {\n" +
             "    float2 px = clamp(uv * bgSz, float2(0.5), max(bgSz - float2(0.5), float2(1.0)));\n" +
             "    return uBackground.eval(px);\n" +
-            "}\n" +
-            "\n" +
-            "float4 sampleBgBlurred(float2 uv, float2 bgSz, float radiusPx) {\n" +
-            "    float4 center = sampleBgSafe(uv, bgSz);\n" +
-            "    if (radiusPx < 0.5) return center;\n" +
-            "    float2 px = clamp(uv * bgSz, float2(0.5), max(bgSz - float2(0.5), float2(1.0)));\n" +
-            "    float2 maxPx = max(bgSz - float2(0.5), float2(1.0));\n" +
-            "    float r = radiusPx;\n" +
-            "    float d = r * 0.7071;\n" +
-            "    float3 sum = center.rgb * 0.24;\n" +
-            "    sum += uBackground.eval(clamp(px + float2( r,  0.0), float2(0.5), maxPx)).rgb * 0.11;\n" +
-            "    sum += uBackground.eval(clamp(px + float2(-r,  0.0), float2(0.5), maxPx)).rgb * 0.11;\n" +
-            "    sum += uBackground.eval(clamp(px + float2( 0.0,  r), float2(0.5), maxPx)).rgb * 0.11;\n" +
-            "    sum += uBackground.eval(clamp(px + float2( 0.0, -r), float2(0.5), maxPx)).rgb * 0.11;\n" +
-            "    sum += uBackground.eval(clamp(px + float2( d,  d),   float2(0.5), maxPx)).rgb * 0.08;\n" +
-            "    sum += uBackground.eval(clamp(px + float2(-d,  d),   float2(0.5), maxPx)).rgb * 0.08;\n" +
-            "    sum += uBackground.eval(clamp(px + float2( d, -d),   float2(0.5), maxPx)).rgb * 0.08;\n" +
-            "    sum += uBackground.eval(clamp(px + float2(-d, -d),   float2(0.5), maxPx)).rgb * 0.08;\n" +
-            "    return float4(sum, center.a);\n" +
-            "}\n" +
-            "\n" +
-            "float3 kyantRefraction(Shared s, float2 bgSz, float refr, float disp, float blurPx) {\n" +
-            "    float band = mix(0.32, 0.88, saturate(refr));\n" +
-            "    float boundary = lerpClamped(-band, s.EPS, s.d);\n" +
-            "    boundary = mix(boundary, 0.0, smoothstep(0.0, s.EPS, s.d));\n" +
-            "    float cosB = 1.0 - cos(boundary * PI * 0.5);\n" +
-            "    float lens = circleMap(cosB);\n" +
-            "    float interior = smoothstep(s.EPS, 0.0, s.d);\n" +
-            "\n" +
-            "    float mag = 0.04 + 0.16 * refr;\n" +
-            "    float2 baseUv = s.UV - s.norm * (mag * interior * (0.45 * cosB + 0.55 * lens));\n" +
-            "\n" +
-            "    float4 gSample = sampleBgBlurred(baseUv, bgSz, blurPx);\n" +
-            "    if (gSample.a < 0.5) {\n" +
-            "        baseUv = s.UV;\n" +
-            "        gSample = sampleBgBlurred(baseUv, bgSz, blurPx);\n" +
-            "    }\n" +
-            "\n" +
-            "    float ca = disp * interior * cosB;\n" +
-            "    if (ca > 0.0005) {\n" +
-            "        float rCh = sampleBgBlurred(baseUv + s.norm * ca, bgSz, blurPx).r;\n" +
-            "        float bCh = sampleBgBlurred(baseUv - s.norm * ca, bgSz, blurPx).b;\n" +
-            "        return float3(rCh, gSample.g, bCh);\n" +
-            "    }\n" +
-            "    return gSample.rgb;\n" +
-            "}\n" +
-            "\n" +
-            "float3 kyantSpecularRim(float3 col, Shared s, float2 bgSz, float rimStrength) {\n" +
-            "    float edgeDim = 0.22 + 0.12 * min(rimStrength, 1.5);\n" +
-            "    float edge = lerpClamped(-edgeDim, 0.0, s.d);\n" +
-            "    float cosEdge = 1.0 - cos(edge * PI * 0.5);\n" +
-            "\n" +
-            "    float3 grad = float3(s.norm.x, -s.norm.y, 0.0);\n" +
-            "    float l1Len = length(uGeneratorLight1);\n" +
-            "    float l2Len = length(uGeneratorLight2);\n" +
-            "    float3 l1Dir = l1Len > 1e-5 ? (uGeneratorLight1 / l1Len) : float3(-0.7071, 0.7071, 0.0);\n" +
-            "    float3 l2Dir = l2Len > 1e-5 ? (uGeneratorLight2 / l2Len) : float3(0.7071, -0.7071, 0.0);\n" +
-            "\n" +
-            "    float gyro1 = max(0.0, dot(grad, l1Dir));\n" +
-            "    float gyro2 = max(0.0, dot(grad, l2Dir));\n" +
-            "    float gyroLight = smoothstep(0.0, 1.0, (gyro1 + gyro2 + 0.42) / 1.8);\n" +
-            "\n" +
-            "    // Signature Kyant0 dual diagonal caustics hugging the real glyph SDF contour\n" +
-            "    float tl = pow(max(dot(s.norm, float2(-0.7071, -0.7071)), 1e-4), 2.1);\n" +
-            "    float br = pow(max(dot(s.norm, float2( 0.7071,  0.7071)), 1e-4), 2.5);\n" +
-            "    float caustic = tl * 1.10 + br * 0.85;\n" +
-            "\n" +
-            "    float lightMix = gyroLight * 0.60 + caustic * 0.80;\n" +
-            "    float rimGain = saturate(lightMix * max(uLightIndensity, 0.85) * rimStrength);\n" +
-            "\n" +
-            "    float2 reflOffset = (0.065 + 0.018 * cosEdge) * s.norm;\n" +
-            "    float3 reflCol = saturate(sampleBgSafe(s.UV + reflOffset, bgSz).rgb);\n" +
-            "    float3 mergedEdge = blendScreen(float3(0.58), reflCol) * rimGain;\n" +
-            "    float3 edgeCol = blendLighten(col, mergedEdge);\n" +
-            "    return mix(col, edgeCol, cosEdge);\n" +
             "}\n" +
             "\n" +
             "float4 main(float2 texCoord) {\n" +
@@ -190,23 +96,80 @@ public final class Kyant0ClockRenderer {
             "\n" +
             "    if (boxMask > 0.0 && baseTex.a > 0.0) {\n" +
             "        float EPS = 2.0 / max(sdfTexSize.y, 1.0);\n" +
-            "        float4 sdf = getSDF(texCoord);\n" +
-            "        Shared s = Shared(EPS, uv, sdf.x, sdf.yz);\n" +
+            "        float4 sdf = sdfTex.eval(texCoord);\n" +
+            "        float d = sdf.x / (16.0 * sqrt(2.0));\n" +
+            "        float nLen = length(sdf.yz);\n" +
+            "        float2 norm = nLen > 1e-5 ? (sdf.yz / nLen) : float2(0.0, -1.0);\n" +
             "\n" +
-            "        // 1. Spherical lens refraction + RGB chromatic dispersion + 9-tap blur\n" +
-            "        float3 col = kyantRefraction(s, safeBgSize, uKyantRefraction, uKyantDispersion, uKyantBlur);\n" +
+            "        float interior = smoothstep(EPS, 0.0, d);\n" +
+            "        float refr = max(uKyantRefraction, 0.0);\n" +
             "\n" +
-            "        // 2. Vibrance boost inside refracted glass body\n" +
+            "        // 1. Spherical Kyant0 lens bevel displacement\n" +
+            "        float band = mix(0.28, 0.92, saturate(refr));\n" +
+            "        float bVal = lerpClamped(-band, EPS, d);\n" +
+            "        bVal = mix(bVal, 0.0, smoothstep(0.0, EPS, d));\n" +
+            "        float cosB = 1.0 - cos(bVal * PI * 0.5);\n" +
+            "        float lens = circleMap(cosB);\n" +
+            "        float mag = 0.05 + 0.24 * refr;\n" +
+            "        float2 baseUv = uv - norm * (mag * interior * (0.35 * cosB + 0.65 * lens));\n" +
+            "\n" +
+            "        // 2. FAST crisp RGB chromatic dispersion (MAX 3-5 taps total — silky smooth on Adreno 613!)\n" +
+            "        float4 center = sampleBg(baseUv, safeBgSize);\n" +
+            "        if (center.a < 0.5) {\n" +
+            "            baseUv = uv;\n" +
+            "            center = baseTex;\n" +
+            "        }\n" +
+            "        float ca = uKyantDispersion * interior * (0.35 + 1.35 * cosB);\n" +
+            "        float3 col = center.rgb;\n" +
+            "        if (ca > 0.0005) {\n" +
+            "            float rCh = sampleBg(baseUv + norm * ca, safeBgSize).r;\n" +
+            "            float bCh = sampleBg(baseUv - norm * ca, safeBgSize).b;\n" +
+            "            col = float3(rCh, col.g, bCh);\n" +
+            "        }\n" +
+            "\n" +
+            "        // Optional lightweight 2-tap diagonal frost blur (only when user raises Blur slider)\n" +
+            "        if (uKyantBlur > 0.8) {\n" +
+            "            float2 blurUv = (uKyantBlur * 0.9) / safeBgSize;\n" +
+            "            float3 b1 = sampleBg(baseUv + float2( blurUv.x,  blurUv.y), safeBgSize).rgb;\n" +
+            "            float3 b2 = sampleBg(baseUv + float2(-blurUv.x, -blurUv.y), safeBgSize).rgb;\n" +
+            "            col = col * 0.50 + (b1 + b2) * 0.25;\n" +
+            "        }\n" +
+            "\n" +
+            "        // 3. Crystal vibrance + clarity lift inside glass lens\n" +
             "        float luma = dot(col, float3(0.2126, 0.7152, 0.0722));\n" +
-            "        col = saturate(mix(float3(luma), col, uKyantVibrance));\n" +
+            "        col = saturate(mix(float3(luma), col, uKyantVibrance) * (1.0 + 0.08 * interior));\n" +
             "\n" +
-            "        // 3. Crisp liquid glass body tint\n" +
-            "        float interior = smoothstep(s.EPS, 0.0, s.d);\n" +
+            "        // 4. Adaptive frosted glass body tint\n" +
             "        col = mix(col, TINT_RGB, saturate(uKyantTint) * interior);\n" +
             "\n" +
-            "        // 4. Dual diagonal specular caustics + live gyroscope rim light\n" +
-            "        if (uEdgeLightType > 0 || uKyantRim > 0.02) {\n" +
-            "            col = kyantSpecularRim(col, s, safeBgSize, uKyantRim);\n" +
+            "        // 5. Razor-sharp Kyant0 meniscus rim + 3D inner depth + live gyroscope caustics\n" +
+            "        float rimStrength = max(uKyantRim, 0.0);\n" +
+            "        if (rimStrength > 0.02 || uEdgeLightType > 0) {\n" +
+            "            // Tight outer glass edge highlight\n" +
+            "            float edgeBand = lerpClamped(-0.26, 0.0, d);\n" +
+            "            float outerRim = pow(max(1.0 - cos(edgeBand * PI * 0.5), 1e-4), 1.65);\n" +
+            "            float hairline = smoothstep(-0.085, -0.005, d) * smoothstep(EPS, -0.008, d);\n" +
+            "\n" +
+            "            // Subtle 3D opposite inner bevel depth\n" +
+            "            float shadowDot = max(dot(norm, float2(0.7071, 0.7071)), 0.0);\n" +
+            "            float innerShade = outerRim * shadowDot * 0.22;\n" +
+            "            col *= (1.0 - innerShade * min(rimStrength, 1.5));\n" +
+            "\n" +
+            "            // Live gyroscope + dual diagonal specular caustics\n" +
+            "            float3 grad = float3(norm.x, -norm.y, 0.0);\n" +
+            "            float l1Len = length(uGeneratorLight1);\n" +
+            "            float l2Len = length(uGeneratorLight2);\n" +
+            "            float3 l1Dir = l1Len > 1e-5 ? (uGeneratorLight1 / l1Len) : float3(-0.7071, 0.7071, 0.0);\n" +
+            "            float3 l2Dir = l2Len > 1e-5 ? (uGeneratorLight2 / l2Len) : float3(0.7071, -0.7071, 0.0);\n" +
+            "            float gyro = smoothstep(0.0, 1.0, (max(0.0, dot(grad, l1Dir)) + max(0.0, dot(grad, l2Dir)) + 0.35) / 1.7);\n" +
+            "\n" +
+            "            float tlSpec = pow(max(dot(norm, float2(-0.7071, -0.7071)), 1e-4), 2.2);\n" +
+            "            float brSpec = pow(max(dot(norm, float2( 0.7071,  0.7071)), 1e-4), 2.8);\n" +
+            "            float caustic = tlSpec * 1.25 + brSpec * 0.90;\n" +
+            "\n" +
+            "            float specGain = saturate((gyro * 0.45 + caustic * 0.95) * rimStrength);\n" +
+            "            float3 specCol = blendScreen(col, float3(0.96, 0.98, 1.0) * (0.48 + 0.38 * hairline));\n" +
+            "            col = mix(col, specCol, saturate((outerRim * 0.78 + hairline * 0.92) * specGain));\n" +
             "        }\n" +
             "\n" +
             "        col = saturate(col);\n" +
