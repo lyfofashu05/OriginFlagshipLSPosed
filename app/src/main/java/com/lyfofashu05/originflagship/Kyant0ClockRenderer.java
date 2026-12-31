@@ -206,7 +206,7 @@ public final class Kyant0ClockRenderer {
      *      * Crisp, luminous R (text/icon/active ring) & G (secondary arc) channels ON TOP!
      */
     public static final String KYANT0_WIDGET_VIBRANCY_AGSL =
-            "// " + WIDGET_SHADER_MARKER + " v7-dome150\n" +
+            "// " + WIDGET_SHADER_MARKER + " v8-studio-fix\n" +
             "uniform shader uContext;\n" +
             "uniform shader uBackground;\n" +
             "uniform int uType;\n" +
@@ -221,7 +221,7 @@ public final class Kyant0ClockRenderer {
             "uniform colorFilter uLightingFilter;\n" +
             "uniform colorFilter uDimmingFilter;\n" +
             "\n" +
-            "// Exact same 10 live-tunable Kyant0 uniforms as the lockscreen clock!\n" +
+            "// Independent live-tunable Kyant0 widget uniforms + touch-and-hold milky lift!\n" +
             "uniform float uKyantRefraction;\n" +
             "uniform float uKyantBand;\n" +
             "uniform float uKyantDispersion;\n" +
@@ -232,6 +232,7 @@ public final class Kyant0ClockRenderer {
             "uniform float uKyantTint;\n" +
             "uniform float uKyantVibrance;\n" +
             "uniform float uKyantGyro;\n" +
+            "uniform float uKyantHoldMilky;\n" +
             "\n" +
             "const half3 KYANT_TINT_RGB = half3(0.95, 0.98, 1.0);\n" +
             "\n" +

@@ -156,65 +156,66 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         va.start();
     }
 
-    private static void ensureWidgetHoldHooks() {
+    private static synchronized void ensureWidgetHoldHooks() {
         if (sWidgetHoldHooksInstalled) return;
         sWidgetHoldHooksInstalled = true;
         try {
             XposedBridge.hookAllMethods(View.class, "dispatchTouchEvent", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!Kyant0ClockRenderer.isWidgetElasticHoldEnabled()) return;
-                    if (!(param.thisObject instanceof View) || param.args == null || param.args.length < 1) return;
-                    if (!(param.args[0] instanceof MotionEvent)) return;
-                    final View v = (View) param.thisObject;
-                    if (!WIDGET_VIEWS.contains(v)) return;
-                    final MotionEvent ev = (MotionEvent) param.args[0];
-                    final int act = ev.getActionMasked();
-                    final WidgetHoldState st = getWidgetHoldState(v);
+                    try {
+                        if (WIDGET_VIEWS.isEmpty() || !Kyant0ClockRenderer.isWidgetElasticHoldEnabled()) return;
+                        if (!(param.thisObject instanceof View) || param.args == null || param.args.length < 1) return;
+                        if (!(param.args[0] instanceof MotionEvent)) return;
+                        final View v = (View) param.thisObject;
+                        if (!WIDGET_VIEWS.contains(v)) return;
+                        final MotionEvent ev = (MotionEvent) param.args[0];
+                        final int act = ev.getActionMasked();
+                        final WidgetHoldState st = getWidgetHoldState(v);
 
-                    if (act == MotionEvent.ACTION_DOWN) {
-                        st.down = true;
-                        st.held = false;
-                        st.downRawX = ev.getRawX();
-                        st.downRawY = ev.getRawY();
-                        if (st.holdRunnable != null) v.removeCallbacks(st.holdRunnable);
-                        st.holdRunnable = new Runnable() {
-                            @Override
-                            public void run() {
-                                if (!st.down || !Kyant0ClockRenderer.isWidgetElasticHoldEnabled()) return;
-                                st.held = true;
-                                v.setAlpha(1.0f);
-                                // Subtle elastic liquid-glass stretch & milky translucent lift (ONLY on hold!)
-                                animateWidgetElastic(v, st, 1.055f, 0.965f, 1.0f, 520L);
-                            }
-                        };
-                        v.postDelayed(st.holdRunnable, WIDGET_HOLD_DELAY_MS);
-                    } else if (act == MotionEvent.ACTION_MOVE && st.held) {
-                        float dx = (ev.getRawX() - st.downRawX);
-                        float dy = (ev.getRawY() - st.downRawY);
-                        float maxPull = 14f;
-                        float tx = Math.max(-maxPull, Math.min(maxPull, dx * 0.14f));
-                        float ty = Math.max(-maxPull, Math.min(maxPull, dy * 0.14f));
-                        v.setTranslationX(tx);
-                        v.setTranslationY(ty);
-                        float stretchBias = Math.max(-0.04f, Math.min(0.04f, (Math.abs(dx) - Math.abs(dy)) * 0.0005f));
-                        v.setScaleX(1.055f + stretchBias);
-                        v.setScaleY(0.965f - stretchBias);
-                        st.currentScaleX = v.getScaleX();
-                        st.currentScaleY = v.getScaleY();
-                        v.invalidate();
-                    } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
-                        st.down = false;
-                        if (st.holdRunnable != null) {
-                            v.removeCallbacks(st.holdRunnable);
-                            st.holdRunnable = null;
-                        }
-                        if (st.held) {
+                        if (act == MotionEvent.ACTION_DOWN) {
+                            st.down = true;
                             st.held = false;
-                            v.animate().translationX(0f).translationY(0f).setDuration(280L).start();
-                            animateWidgetElastic(v, st, 1.0f, 1.0f, 0.0f, 560L);
+                            st.downRawX = ev.getRawX();
+                            st.downRawY = ev.getRawY();
+                            if (st.holdRunnable != null) v.removeCallbacks(st.holdRunnable);
+                            st.holdRunnable = new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (!st.down || !Kyant0ClockRenderer.isWidgetElasticHoldEnabled()) return;
+                                    st.held = true;
+                                    v.setAlpha(1.0f);
+                                    animateWidgetElastic(v, st, 1.055f, 0.965f, 1.0f, 520L);
+                                }
+                            };
+                            v.postDelayed(st.holdRunnable, WIDGET_HOLD_DELAY_MS);
+                        } else if (act == MotionEvent.ACTION_MOVE && st.held) {
+                            float dx = (ev.getRawX() - st.downRawX);
+                            float dy = (ev.getRawY() - st.downRawY);
+                            float maxPull = 14f;
+                            float tx = Math.max(-maxPull, Math.min(maxPull, dx * 0.14f));
+                            float ty = Math.max(-maxPull, Math.min(maxPull, dy * 0.14f));
+                            v.setTranslationX(tx);
+                            v.setTranslationY(ty);
+                            float stretchBias = Math.max(-0.04f, Math.min(0.04f, (Math.abs(dx) - Math.abs(dy)) * 0.0005f));
+                            v.setScaleX(1.055f + stretchBias);
+                            v.setScaleY(0.965f - stretchBias);
+                            st.currentScaleX = v.getScaleX();
+                            st.currentScaleY = v.getScaleY();
+                            v.invalidate();
+                        } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                            st.down = false;
+                            if (st.holdRunnable != null) {
+                                v.removeCallbacks(st.holdRunnable);
+                                st.holdRunnable = null;
+                            }
+                            if (st.held) {
+                                st.held = false;
+                                v.animate().translationX(0f).translationY(0f).setDuration(280L).start();
+                                animateWidgetElastic(v, st, 1.0f, 1.0f, 0.0f, 560L);
+                            }
                         }
-                    }
+                    } catch (Throwable ignored) {}
                 }
             });
         } catch (Throwable ignored) {}
@@ -224,14 +225,16 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             XposedBridge.hookAllMethods(View.class, "setAlpha", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!Kyant0ClockRenderer.isWidgetElasticHoldEnabled()) return;
-                    if (!(param.thisObject instanceof View) || param.args == null || param.args.length < 1) return;
-                    if (!(param.args[0] instanceof Float)) return;
-                    View v = (View) param.thisObject;
-                    WidgetHoldState st = WIDGET_HOLD_STATES.get(v);
-                    if (st != null && st.held && (Float) param.args[0] < 0.96f) {
-                        param.args[0] = 1.0f;
-                    }
+                    try {
+                        if (WIDGET_HOLD_STATES.isEmpty() || !Kyant0ClockRenderer.isWidgetElasticHoldEnabled()) return;
+                        if (!(param.thisObject instanceof View) || param.args == null || param.args.length < 1) return;
+                        if (!(param.args[0] instanceof Float)) return;
+                        View v = (View) param.thisObject;
+                        WidgetHoldState st = WIDGET_HOLD_STATES.get(v);
+                        if (st != null && st.held && (Float) param.args[0] < 0.96f) {
+                            param.args[0] = 1.0f;
+                        }
+                    } catch (Throwable ignored) {}
                 }
             });
         } catch (Throwable ignored) {}
@@ -598,7 +601,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             param.args[0] = Kyant0ClockRenderer.KYANT0_VIVO_SDF_AGSL;
                         } else if (Kyant0ClockRenderer.isWidgetEnabled() && Kyant0ClockRenderer.isVivoWidgetVibrancyShader(src)) {
                             param.args[0] = Kyant0ClockRenderer.KYANT0_WIDGET_VIBRANCY_AGSL;
-                            ensureWidgetHoldHooks();
                         }
                     }
 
