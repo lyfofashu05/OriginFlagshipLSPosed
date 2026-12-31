@@ -65,6 +65,10 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         float currentScaleX = 1f;
         float currentScaleY = 1f;
         float currentMilky = 0f;
+        float smoothNx = 0f;
+        float smoothNy = 0f;
+        float pivotXFrac = 0.5f;
+        float pivotYFrac = 0.5f;
     }
 
     private static final Pattern DATE_TEXT_PATTERN = Pattern.compile(
@@ -199,6 +203,10 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         final float startSX = st.currentScaleX;
         final float startSY = st.currentScaleY;
         final float startM = st.currentMilky;
+        final float px = v.getWidth() * st.pivotXFrac;
+        final float py = v.getHeight() * st.pivotYFrac;
+        final float dirX = st.smoothNx;
+        final float dirY = st.smoothNy;
         ValueAnimator va = ValueAnimator.ofFloat(0f, 1f);
         va.setDuration(durationMs);
         va.setInterpolator(new LinearInterpolator());
@@ -206,20 +214,19 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             @Override
             public void onAnimationUpdate(ValueAnimator animation) {
                 float t = (Float) animation.getAnimatedValue();
-                // Closed-form underdamped spring response (zeta ~0.43, crisp spring settle)
-                float spring = 1f - (float) (Math.exp(-5.2 * t) * Math.cos(12.8 * t));
+                // Closed-form underdamped spring response (zeta ~0.46, smooth zero-tremor settle)
+                float spring = 1f - (float) (Math.exp(-5.4 * t) * Math.cos(11.6 * t));
                 float sx = startSX + (targetSX - startSX) * spring;
                 float sy = startSY + (targetSY - startSY) * spring;
                 float m = startM + (targetMilky - startM) * Math.min(1f, t * 1.4f);
                 st.currentScaleX = sx;
                 st.currentScaleY = sy;
                 st.currentMilky = m;
-                v.setPivotX(v.getWidth() * 0.5f);
-                v.setPivotY(v.getHeight() * 0.5f);
+                v.setPivotX(px);
+                v.setPivotY(py);
                 v.setScaleX(sx);
                 v.setScaleY(sy);
-                // Strictly ONLY this single widget's RuntimeShader gets the inner center milky glow!
-                Kyant0ClockRenderer.setSingleWidgetHoldMilky(v, m);
+                Kyant0ClockRenderer.setSingleWidgetTouchGlow(v, m, dirX, dirY);
                 v.invalidate();
             }
         });
@@ -269,6 +276,10 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             st.held = false;
                             st.downRawX = ev.getRawX();
                             st.downRawY = ev.getRawY();
+                            st.smoothNx = 0f;
+                            st.smoothNy = 0f;
+                            st.pivotXFrac = 0.5f;
+                            st.pivotYFrac = 0.5f;
                             if (st.holdRunnable != null) v.removeCallbacks(st.holdRunnable);
                             st.holdRunnable = new Runnable() {
                                 @Override
@@ -277,8 +288,10 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                             || !Kyant0ClockRenderer.isWidgetElasticHoldEnabled()) return;
                                     st.held = true;
                                     v.setAlpha(1.0f);
-                                    // Pure in-place uniform scale + inner center milky glow (NO translation, NO box!)
-                                    animateWidgetElastic(v, st, 1.028f, 1.028f, 0.58f, 360L);
+                                    // Rock-steady hold: NO tremor, NO jump, just subtle inner glow ready for drag!
+                                    st.currentMilky = 0.35f;
+                                    Kyant0ClockRenderer.setSingleWidgetTouchGlow(v, 0.35f, 0f, 0f);
+                                    v.invalidate();
                                 }
                             };
                             v.postDelayed(st.holdRunnable, WIDGET_HOLD_DELAY_MS);
@@ -293,25 +306,46 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             }
                             float dx = ev.getRawX() - st.downRawX;
                             float dy = ev.getRawY() - st.downRawY;
-                            float refW = Math.max(v.getWidth(), 140f);
-                            float refH = Math.max(v.getHeight(), 140f);
-                            float nx = Math.max(-1f, Math.min(1f, dx / (refW * 0.90f)));
-                            float ny = Math.max(-1f, Math.min(1f, dy / (refH * 0.90f)));
-                            float ax = Math.abs(nx);
-                            float ay = Math.abs(ny);
+                            float dist = (float) Math.hypot(dx, dy);
+                            float targetNx = 0f;
+                            float targetNy = 0f;
+                            // 6px deadzone eliminates micro finger tremor while holding still!
+                            if (dist >= 6f) {
+                                float refW = Math.max(v.getWidth(), 140f);
+                                float refH = Math.max(v.getHeight(), 140f);
+                                targetNx = Math.max(-1f, Math.min(1f, dx / (refW * 0.90f)));
+                                targetNy = Math.max(-1f, Math.min(1f, dy / (refH * 0.90f)));
+                            }
+                            // Low-pass EMA smoothing eliminates jitter completely
+                            st.smoothNx += (targetNx - st.smoothNx) * 0.22f;
+                            st.smoothNy += (targetNy - st.smoothNy) * 0.22f;
+
+                            // Snap tiny noise to exact zero
+                            float nx = Math.abs(st.smoothNx) < 0.015f ? 0f : st.smoothNx;
+                            float ny = Math.abs(st.smoothNy) < 0.015f ? 0f : st.smoothNy;
+
+                            // ONE-SIDED opposite-edge anchor pivot:
+                            //   pull down (+ny) -> pivotY = 0 (TOP pinned, ONLY bottom stretches!)
+                            //   pull up   (-ny) -> pivotY = h (BOTTOM pinned, ONLY top stretches!)
+                            //   pull right(+nx) -> pivotX = 0 (LEFT pinned, ONLY right stretches!)
+                            //   pull left (-nx) -> pivotX = w (RIGHT pinned, ONLY left stretches!)
+                            st.pivotXFrac = Math.max(0f, Math.min(1f, 0.5f - 0.5f * nx));
+                            st.pivotYFrac = Math.max(0f, Math.min(1f, 0.5f - 0.5f * ny));
+
+                            // Pure one-sided capped stretch (0..+5.5%), ZERO squish on opposite axis!
+                            float sx = 1.0f + Math.min(0.055f, Math.abs(nx) * 0.055f);
+                            float sy = 1.0f + Math.min(0.055f, Math.abs(ny) * 0.055f);
                             float mag = Math.min(1f, (float) Math.hypot(nx, ny));
-                            // Volume-preserving subtle directional stretch IN PLACE (capped ±3.5%, ZERO translation!)
-                            float sx = 1.028f + Math.max(-0.022f, Math.min(0.035f, (ax - ay) * 0.048f));
-                            float sy = 1.028f + Math.max(-0.022f, Math.min(0.035f, (ay - ax) * 0.048f));
-                            float milky = Math.min(1.0f, 0.58f + mag * 0.42f);
-                            v.setPivotX(v.getWidth() * 0.5f);
-                            v.setPivotY(v.getHeight() * 0.5f);
+                            float glow = Math.min(1.0f, 0.35f + mag * 0.65f);
+
+                            v.setPivotX(v.getWidth() * st.pivotXFrac);
+                            v.setPivotY(v.getHeight() * st.pivotYFrac);
                             v.setScaleX(sx);
                             v.setScaleY(sy);
                             st.currentScaleX = sx;
                             st.currentScaleY = sy;
-                            st.currentMilky = milky;
-                            Kyant0ClockRenderer.setSingleWidgetHoldMilky(v, milky);
+                            st.currentMilky = glow;
+                            Kyant0ClockRenderer.setSingleWidgetTouchGlow(v, glow, nx, ny);
                             v.invalidate();
                         } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
                             final View v = sActiveHeldWidget;
@@ -326,7 +360,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             sActiveHeldWidget = null;
                             if (st.held) {
                                 st.held = false;
-                                animateWidgetElastic(v, st, 1.0f, 1.0f, 0f, 480L);
+                                animateWidgetElastic(v, st, 1.0f, 1.0f, 0f, 440L);
                             }
                         }
                     } catch (Throwable ignored) {}

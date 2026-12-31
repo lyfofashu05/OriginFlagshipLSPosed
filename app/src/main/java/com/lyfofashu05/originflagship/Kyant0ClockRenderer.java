@@ -233,6 +233,8 @@ public final class Kyant0ClockRenderer {
             "uniform float uKyantVibrance;\n" +
             "uniform float uKyantGyro;\n" +
             "uniform float uKyantHoldMilky;\n" +
+            "uniform float uKyantTouchX;\n" +
+            "uniform float uKyantTouchY;\n" +
             "\n" +
             "const half3 KYANT_TINT_RGB = half3(0.95, 0.98, 1.0);\n" +
             "\n" +
@@ -502,12 +504,14 @@ public final class Kyant0ClockRenderer {
             "        }\n" +
             "    }\n" +
             "\n" +
-    // Silky subtle center milky glow strictly INSIDE widget glass body on hold/stretch!
+    // Subtle finger-tracked additive glassy glow strictly INSIDE widget SDF (no milky washout!)
             "    if (uKyantHoldMilky > 0.004) {\n" +
-            "        half milkAmt = half(clamp(uKyantHoldMilky, 0.0, 1.0));\n" +
-            "        half innerCenter = half(1.0) - dome;\n" +
-            "        half glowMask = (half(0.28) + half(0.72) * innerCenter) * interior;\n" +
-            "        col = mix(col, half3(0.96, 0.98, 1.0), milkAmt * glowMask * half(0.22));\n" +
+            "        half glowAmt = half(clamp(uKyantHoldMilky, 0.0, 1.0));\n" +
+            "        half2 touchDir = half2(uKyantTouchX, uKyantTouchY);\n" +
+            "        half dirAlign = max(dot(normH, touchDir), half(0.0));\n" +
+            "        half centerFocus = half(1.0) - dome;\n" +
+            "        half glowField = (centerFocus * half(0.55) + dirAlign * dome * half(0.95)) * interior;\n" +
+            "        col += half3(1.0, 0.99, 0.97) * (glowAmt * glowField * half(0.14));\n" +
             "    }\n" +
             "\n" +
             "    col = clamp(col, half3(0.0), half3(1.0));\n" +
@@ -759,17 +763,27 @@ public final class Kyant0ClockRenderer {
         WIDGET_VIEW_SHADERS.put(widgetView, rtShader);
     }
 
-    /** Updates live inner milky center glow (0..1) on ONLY the single touched widget's shader. */
-    public static void setSingleWidgetHoldMilky(Object widgetView, float amount) {
+    /** Updates live subtle finger-tracked glow on ONLY the single touched widget's shader. */
+    public static void setSingleWidgetTouchGlow(Object widgetView, float amount, float touchDirX, float touchDirY) {
         if (widgetView == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
         Object sh = WIDGET_VIEW_SHADERS.get(widgetView);
         if (!(sh instanceof RuntimeShader)) return;
         float clamped = clamp(amount, 0f, 1f);
+        float tx = clamp(touchDirX, -1f, 1f);
+        float ty = clamp(touchDirY, -1f, 1f);
         try {
-            ((RuntimeShader) sh).setFloatUniform("uKyantHoldMilky", clamped);
+            RuntimeShader rs = (RuntimeShader) sh;
+            rs.setFloatUniform("uKyantHoldMilky", clamped);
+            rs.setFloatUniform("uKyantTouchX", tx);
+            rs.setFloatUniform("uKyantTouchY", ty);
             float[] last = TRACKED_SHADERS.get(sh);
             if (last != null && last.length > 10) last[10] = clamped;
         } catch (Throwable ignored) {}
+    }
+
+    /** Updates live inner glow (0..1) on ONLY the single touched widget's shader. */
+    public static void setSingleWidgetHoldMilky(Object widgetView, float amount) {
+        setSingleWidgetTouchGlow(widgetView, amount, 0f, 0f);
     }
 
     /** Updates live milky lift (0..1) on all tracked widget shaders (kept for reset/compatibility). */
@@ -945,6 +959,8 @@ public final class Kyant0ClockRenderer {
             if (isWidget) {
                 float hm = sWidgetHoldMilky;
                 setUniform(rtShader, origSetFloatUniform, "uKyantHoldMilky", hm);
+                setUniform(rtShader, origSetFloatUniform, "uKyantTouchX", 0f);
+                setUniform(rtShader, origSetFloatUniform, "uKyantTouchY", 0f);
                 last[10] = hm;
             }
         } catch (Throwable t) {
