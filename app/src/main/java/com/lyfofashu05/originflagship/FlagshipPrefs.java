@@ -65,6 +65,56 @@ public final class FlagshipPrefs {
     public static final float DEF_KYANT_CLOCK_RIM_INTENSITY = 1.20f;
     public static final float DEF_KYANT_CLOCK_EDGE_SOFTNESS = 2.0f;
 
+    // Kyant0 Lockscreen Widget Renderer (independent sliders, defaults match v7-dome150)
+    public static final String KYANT_WIDGET_ENABLED = "kyant_widget_enabled";
+    public static final String KYANT_WIDGET_DEPTH_EFFECT = "kyant_widget_depth_effect";
+    public static final String KYANT_WIDGET_DEPTH_STRENGTH = "kyant_widget_depth_strength";
+    public static final String KYANT_WIDGET_REFRACTION_HEIGHT = "kyant_widget_refraction_height";
+    public static final String KYANT_WIDGET_REFRACTION_AMOUNT = "kyant_widget_refraction_amount";
+    public static final String KYANT_WIDGET_CHROMATIC_ABERRATION = "kyant_widget_chromatic_aberration";
+    public static final String KYANT_WIDGET_BLUR_RADIUS = "kyant_widget_blur_radius";
+    public static final String KYANT_WIDGET_TINT_OPACITY = "kyant_widget_tint_opacity";
+    public static final String KYANT_WIDGET_VIBRANCE = "kyant_widget_vibrance";
+    public static final String KYANT_WIDGET_RIM_INTENSITY = "kyant_widget_rim_intensity";
+    public static final String KYANT_WIDGET_EDGE_SOFTNESS = "kyant_widget_edge_softness";
+    public static final String KYANT_WIDGET_ELASTIC_HOLD = "kyant_widget_elastic_hold";
+
+    public static final boolean DEF_KYANT_WIDGET_ENABLED = true;
+    public static final boolean DEF_KYANT_WIDGET_DEPTH_EFFECT = true;
+    public static final float DEF_KYANT_WIDGET_DEPTH_STRENGTH = 0.65f;
+    public static final float DEF_KYANT_WIDGET_REFRACTION_HEIGHT = 32f;
+    public static final float DEF_KYANT_WIDGET_REFRACTION_AMOUNT = 42f; // 150% of 28f
+    public static final float DEF_KYANT_WIDGET_CHROMATIC_ABERRATION = 4.8f;
+    public static final float DEF_KYANT_WIDGET_BLUR_RADIUS = 0f;
+    public static final float DEF_KYANT_WIDGET_TINT_OPACITY = 0.04f;
+    public static final float DEF_KYANT_WIDGET_VIBRANCE = 1.28f;
+    public static final float DEF_KYANT_WIDGET_RIM_INTENSITY = 0.85f;
+    public static final float DEF_KYANT_WIDGET_EDGE_SOFTNESS = 1.6f;
+    public static final boolean DEF_KYANT_WIDGET_ELASTIC_HOLD = true;
+
+    // Kyant0 Lockscreen Shortcuts Renderer (flashlight / camera / phone discs)
+    public static final String KYANT_SHORTCUT_ENABLED = "kyant_shortcut_enabled";
+    public static final String KYANT_SHORTCUT_DEPTH_STRENGTH = "kyant_shortcut_depth_strength";
+    public static final String KYANT_SHORTCUT_REFRACTION_HEIGHT = "kyant_shortcut_refraction_height";
+    public static final String KYANT_SHORTCUT_REFRACTION_AMOUNT = "kyant_shortcut_refraction_amount";
+    public static final String KYANT_SHORTCUT_CHROMATIC_ABERRATION = "kyant_shortcut_chromatic_aberration";
+    public static final String KYANT_SHORTCUT_BLUR_RADIUS = "kyant_shortcut_blur_radius";
+    public static final String KYANT_SHORTCUT_TINT_OPACITY = "kyant_shortcut_tint_opacity";
+    public static final String KYANT_SHORTCUT_VIBRANCE = "kyant_shortcut_vibrance";
+    public static final String KYANT_SHORTCUT_RIM_INTENSITY = "kyant_shortcut_rim_intensity";
+    public static final String KYANT_SHORTCUT_EDGE_SOFTNESS = "kyant_shortcut_edge_softness";
+
+    public static final boolean DEF_KYANT_SHORTCUT_ENABLED = true;
+    public static final float DEF_KYANT_SHORTCUT_DEPTH_STRENGTH = 0.55f;
+    public static final float DEF_KYANT_SHORTCUT_REFRACTION_HEIGHT = 24f;
+    public static final float DEF_KYANT_SHORTCUT_REFRACTION_AMOUNT = 32f;
+    public static final float DEF_KYANT_SHORTCUT_CHROMATIC_ABERRATION = 4.8f;
+    public static final float DEF_KYANT_SHORTCUT_BLUR_RADIUS = 2f;
+    public static final float DEF_KYANT_SHORTCUT_TINT_OPACITY = 0.04f;
+    public static final float DEF_KYANT_SHORTCUT_VIBRANCE = 1.25f;
+    public static final float DEF_KYANT_SHORTCUT_RIM_INTENSITY = 1.10f;
+    public static final float DEF_KYANT_SHORTCUT_EDGE_SOFTNESS = 2.0f;
+
     private static final Map<String, String> RAW_CACHE = new ConcurrentHashMap<>();
     private static volatile long sLastSyncMs = 0L;
     private static volatile boolean sSyncing = false;

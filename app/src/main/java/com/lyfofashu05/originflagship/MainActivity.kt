@@ -732,53 +732,11 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
     val context = LocalContext.current
     val prefs = remember { FlagshipPrefs.getAppPrefs(context) }
     val cardShape = RoundedCornerShape(32.dp)
-    val accent = Color(0xFF00B4D8)
     val titleColor = if (isDark) Color.White else Color(0xFF0B172A)
     val subColor = if (isDark) Color(0xB3DCE8F8) else Color(0xFF475569)
 
-    var enabled by remember {
-        mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_CLOCK_ENABLED, FlagshipPrefs.DEF_KYANT_CLOCK_ENABLED))
-    }
-    var refraction by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_AMOUNT))
-    }
-    var bevelDepth by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_HEIGHT))
-    }
-    var dispersion by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_CLOCK_CHROMATIC_ABERRATION))
-    }
-    var blurRadius by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_CLOCK_BLUR_RADIUS))
-    }
-    var rimStrength by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_CLOCK_RIM_INTENSITY))
-    }
-    var depthEnabled by remember {
-        mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT, FlagshipPrefs.DEF_KYANT_CLOCK_DEPTH_EFFECT))
-    }
-    var depthStrength by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_DEPTH_STRENGTH, FlagshipPrefs.DEF_KYANT_CLOCK_DEPTH_STRENGTH))
-    }
-    var edgeSoft by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_CLOCK_EDGE_SOFTNESS))
-    }
-    var tintOpacity by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_CLOCK_TINT_OPACITY))
-    }
-    var vibrance by remember {
-        mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_VIBRANCE, FlagshipPrefs.DEF_KYANT_CLOCK_VIBRANCE))
-    }
-    var gyroEnabled by remember {
-        mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_CLOCK_GYRO_LIGHT, FlagshipPrefs.DEF_KYANT_CLOCK_GYRO_LIGHT))
-    }
-
-    var expanded by remember { mutableStateOf(false) }
-    val chevronRot by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "chevronRot"
-    )
+    // Accordion state: null = all collapsed, or "clock" / "widget" / "shortcut"
+    var openSection by remember { mutableStateOf<String?>(null) }
 
     fun saveBatch(vararg pairs: Pair<String, Any>) {
         val batch = HashMap<String, Any>()
@@ -786,18 +744,59 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
         FlagshipPrefs.commitAndMirror(context, batch)
     }
 
-    fun applyPreset(p: ClockPreset) {
-        refraction = p.refraction
-        bevelDepth = p.bevelDepth
-        dispersion = p.dispersion
-        blurRadius = p.blur
-        rimStrength = p.rim
-        depthStrength = p.depthStrength
-        edgeSoft = p.edgeSoft
-        tintOpacity = p.tint
-        vibrance = p.vibrance
-        gyroEnabled = p.gyro
-        depthEnabled = p.depthEnabled
+    // ── CLOCK STATE ──
+    var cEnabled by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_CLOCK_ENABLED, FlagshipPrefs.DEF_KYANT_CLOCK_ENABLED)) }
+    var cRefraction by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_AMOUNT)) }
+    var cBevel by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_HEIGHT)) }
+    var cDisp by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_CLOCK_CHROMATIC_ABERRATION)) }
+    var cBlur by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_CLOCK_BLUR_RADIUS)) }
+    var cRim by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_CLOCK_RIM_INTENSITY)) }
+    var cDepthOn by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT, FlagshipPrefs.DEF_KYANT_CLOCK_DEPTH_EFFECT)) }
+    var cDepth by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_DEPTH_STRENGTH, FlagshipPrefs.DEF_KYANT_CLOCK_DEPTH_STRENGTH)) }
+    var cEdge by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_CLOCK_EDGE_SOFTNESS)) }
+    var cTint by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_CLOCK_TINT_OPACITY)) }
+    var cVib by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_VIBRANCE, FlagshipPrefs.DEF_KYANT_CLOCK_VIBRANCE)) }
+    var cGyro by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_CLOCK_GYRO_LIGHT, FlagshipPrefs.DEF_KYANT_CLOCK_GYRO_LIGHT)) }
+
+    // ── WIDGET STATE (defaults to 150% refraction = 42f / 28f) ──
+    var wEnabled by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_WIDGET_ENABLED, FlagshipPrefs.DEF_KYANT_WIDGET_ENABLED)) }
+    var wRefraction by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_WIDGET_REFRACTION_AMOUNT)) }
+    var wBevel by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_WIDGET_REFRACTION_HEIGHT)) }
+    var wDisp by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_WIDGET_CHROMATIC_ABERRATION)) }
+    var wBlur by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_WIDGET_BLUR_RADIUS)) }
+    var wRim by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_WIDGET_RIM_INTENSITY)) }
+    var wDepthOn by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_WIDGET_DEPTH_EFFECT, FlagshipPrefs.DEF_KYANT_WIDGET_DEPTH_EFFECT)) }
+    var wDepth by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_DEPTH_STRENGTH, FlagshipPrefs.DEF_KYANT_WIDGET_DEPTH_STRENGTH)) }
+    var wEdge by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_WIDGET_EDGE_SOFTNESS)) }
+    var wTint by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_WIDGET_TINT_OPACITY)) }
+    var wVib by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_VIBRANCE, FlagshipPrefs.DEF_KYANT_WIDGET_VIBRANCE)) }
+    var wElastic by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_WIDGET_ELASTIC_HOLD, FlagshipPrefs.DEF_KYANT_WIDGET_ELASTIC_HOLD)) }
+
+    // ── SHORTCUT STATE ──
+    var sEnabled by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_SHORTCUT_ENABLED, FlagshipPrefs.DEF_KYANT_SHORTCUT_ENABLED)) }
+    var sRefraction by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_SHORTCUT_REFRACTION_AMOUNT)) }
+    var sBevel by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_SHORTCUT_REFRACTION_HEIGHT)) }
+    var sDisp by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_SHORTCUT_CHROMATIC_ABERRATION)) }
+    var sBlur by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_SHORTCUT_BLUR_RADIUS)) }
+    var sRim by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_SHORTCUT_RIM_INTENSITY)) }
+    var sDepth by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_DEPTH_STRENGTH, FlagshipPrefs.DEF_KYANT_SHORTCUT_DEPTH_STRENGTH)) }
+    var sEdge by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_SHORTCUT_EDGE_SOFTNESS)) }
+    var sTint by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_SHORTCUT_TINT_OPACITY)) }
+    var sVib by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_VIBRANCE, FlagshipPrefs.DEF_KYANT_SHORTCUT_VIBRANCE)) }
+
+    fun applyClockPreset(p: ClockPreset) {
+        cRefraction = p.refraction
+        cBevel = p.bevelDepth
+        cDisp = p.dispersion
+        cBlur = p.blur
+        cRim = p.rim
+        cDepth = p.depthStrength
+        cEdge = p.edgeSoft
+        cTint = p.tint
+        cVib = p.vibrance
+        cGyro = p.gyro
+        cDepthOn = p.depthEnabled
+        cEnabled = true
         saveBatch(
             FlagshipPrefs.KYANT_CLOCK_ENABLED to true,
             FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT to p.refraction,
@@ -812,7 +811,60 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
             FlagshipPrefs.KYANT_CLOCK_GYRO_LIGHT to p.gyro,
             FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT to p.depthEnabled
         )
-        enabled = true
+    }
+
+    fun resetWidgetDefaults() {
+        wEnabled = FlagshipPrefs.DEF_KYANT_WIDGET_ENABLED
+        wRefraction = FlagshipPrefs.DEF_KYANT_WIDGET_REFRACTION_AMOUNT
+        wBevel = FlagshipPrefs.DEF_KYANT_WIDGET_REFRACTION_HEIGHT
+        wDisp = FlagshipPrefs.DEF_KYANT_WIDGET_CHROMATIC_ABERRATION
+        wBlur = FlagshipPrefs.DEF_KYANT_WIDGET_BLUR_RADIUS
+        wRim = FlagshipPrefs.DEF_KYANT_WIDGET_RIM_INTENSITY
+        wDepthOn = FlagshipPrefs.DEF_KYANT_WIDGET_DEPTH_EFFECT
+        wDepth = FlagshipPrefs.DEF_KYANT_WIDGET_DEPTH_STRENGTH
+        wEdge = FlagshipPrefs.DEF_KYANT_WIDGET_EDGE_SOFTNESS
+        wTint = FlagshipPrefs.DEF_KYANT_WIDGET_TINT_OPACITY
+        wVib = FlagshipPrefs.DEF_KYANT_WIDGET_VIBRANCE
+        wElastic = FlagshipPrefs.DEF_KYANT_WIDGET_ELASTIC_HOLD
+        saveBatch(
+            FlagshipPrefs.KYANT_WIDGET_ENABLED to wEnabled,
+            FlagshipPrefs.KYANT_WIDGET_REFRACTION_AMOUNT to wRefraction,
+            FlagshipPrefs.KYANT_WIDGET_REFRACTION_HEIGHT to wBevel,
+            FlagshipPrefs.KYANT_WIDGET_CHROMATIC_ABERRATION to wDisp,
+            FlagshipPrefs.KYANT_WIDGET_BLUR_RADIUS to wBlur,
+            FlagshipPrefs.KYANT_WIDGET_RIM_INTENSITY to wRim,
+            FlagshipPrefs.KYANT_WIDGET_DEPTH_EFFECT to wDepthOn,
+            FlagshipPrefs.KYANT_WIDGET_DEPTH_STRENGTH to wDepth,
+            FlagshipPrefs.KYANT_WIDGET_EDGE_SOFTNESS to wEdge,
+            FlagshipPrefs.KYANT_WIDGET_TINT_OPACITY to wTint,
+            FlagshipPrefs.KYANT_WIDGET_VIBRANCE to wVib,
+            FlagshipPrefs.KYANT_WIDGET_ELASTIC_HOLD to wElastic
+        )
+    }
+
+    fun resetShortcutDefaults() {
+        sEnabled = FlagshipPrefs.DEF_KYANT_SHORTCUT_ENABLED
+        sRefraction = FlagshipPrefs.DEF_KYANT_SHORTCUT_REFRACTION_AMOUNT
+        sBevel = FlagshipPrefs.DEF_KYANT_SHORTCUT_REFRACTION_HEIGHT
+        sDisp = FlagshipPrefs.DEF_KYANT_SHORTCUT_CHROMATIC_ABERRATION
+        sBlur = FlagshipPrefs.DEF_KYANT_SHORTCUT_BLUR_RADIUS
+        sRim = FlagshipPrefs.DEF_KYANT_SHORTCUT_RIM_INTENSITY
+        sDepth = FlagshipPrefs.DEF_KYANT_SHORTCUT_DEPTH_STRENGTH
+        sEdge = FlagshipPrefs.DEF_KYANT_SHORTCUT_EDGE_SOFTNESS
+        sTint = FlagshipPrefs.DEF_KYANT_SHORTCUT_TINT_OPACITY
+        sVib = FlagshipPrefs.DEF_KYANT_SHORTCUT_VIBRANCE
+        saveBatch(
+            FlagshipPrefs.KYANT_SHORTCUT_ENABLED to sEnabled,
+            FlagshipPrefs.KYANT_SHORTCUT_REFRACTION_AMOUNT to sRefraction,
+            FlagshipPrefs.KYANT_SHORTCUT_REFRACTION_HEIGHT to sBevel,
+            FlagshipPrefs.KYANT_SHORTCUT_CHROMATIC_ABERRATION to sDisp,
+            FlagshipPrefs.KYANT_SHORTCUT_BLUR_RADIUS to sBlur,
+            FlagshipPrefs.KYANT_SHORTCUT_RIM_INTENSITY to sRim,
+            FlagshipPrefs.KYANT_SHORTCUT_DEPTH_STRENGTH to sDepth,
+            FlagshipPrefs.KYANT_SHORTCUT_EDGE_SOFTNESS to sEdge,
+            FlagshipPrefs.KYANT_SHORTCUT_TINT_OPACITY to sTint,
+            FlagshipPrefs.KYANT_SHORTCUT_VIBRANCE to sVib
+        )
     }
 
     Box(
@@ -838,182 +890,322 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
             )
             .padding(18.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            // Header
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Card Title
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Brush.linearGradient(listOf(Color(0xFF00B4D8), Color(0xFF7C3AED)))),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Schedule,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(23.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "Kyant0 Clock Studio",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = titleColor
-                        )
-                        Text(
-                            text = "HW pyramid blur · Clock & Widgets",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = subColor
-                        )
-                    }
-                }
-                KyantLiquidGlassToggle(
-                    checked = enabled,
-                    accentColor = accent,
-                    isDark = isDark,
-                    onCheckedChange = {
-                        enabled = it
-                        saveBatch(FlagshipPrefs.KYANT_CLOCK_ENABLED to it)
-                    }
-                )
-            }
-
-            // Live Interactive Preview
-            LiveGlassClockPreview(
-                enabled = enabled,
-                blurPx = blurRadius,
-                rimStrength = rimStrength,
-                tintOpacity = tintOpacity,
-                dispersion = dispersion,
-                refraction = refraction
-            )
-
-            // 1-Tap Expressive Presets
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CLOCK_PRESETS.forEach { preset ->
-                    val isSelected = enabled
-                        && kotlin.math.abs(blurRadius - preset.blur) < 1.2f
-                        && kotlin.math.abs(refraction - preset.refraction) < 2.5f
-                        && kotlin.math.abs(dispersion - preset.dispersion) < 1.0f
-                    val chipScale by animateFloatAsState(
-                        targetValue = if (isSelected) 1.04f else 1f,
-                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-                        label = "chipScale"
-                    )
-                    val chipBg by animateColorAsState(
-                        targetValue = if (isSelected) accent else (if (isDark) Color(0x28FFFFFF) else Color(0xCCFFFFFF)),
-                        animationSpec = tween(200),
-                        label = "chipBg"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .scale(chipScale)
-                            .clip(CircleShape)
-                            .background(chipBg)
-                            .border(
-                                1.dp,
-                                if (isSelected) Color.White.copy(alpha = 0.6f)
-                                else (if (isDark) Color(0x30FFFFFF) else Color(0x1F0F172A)),
-                                CircleShape
-                            )
-                            .clickable { applyPreset(preset) }
-                            .padding(horizontal = 15.dp, vertical = 7.dp)
-                    ) {
-                        Text(
-                            text = preset.label,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isSelected) Color.White else titleColor
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = if (isDark) Color(0x1CFFFFFF) else Color(0x140F172A))
-
-            // Primary 3 sliders (always visible)
-            ExpressivePillSlider(
-                label = "Refraction Lens",
-                valueText = "${((refraction / 48f) * 100f).roundToInt()}%",
-                value = refraction,
-                range = 0f..48f,
-                accent = Color(0xFF00B4D8),
-                isDark = isDark,
-                onValueChange = { refraction = it },
-                onFinished = { saveBatch(FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT to refraction) }
-            )
-
-            ExpressivePillSlider(
-                label = "Frost Blur",
-                valueText = "${blurRadius.roundToInt()} px",
-                value = blurRadius,
-                range = 0f..32f,
-                accent = Color(0xFF7C3AED),
-                isDark = isDark,
-                onValueChange = { blurRadius = it.roundToInt().toFloat() },
-                onFinished = {
-                    val exactPx = blurRadius.roundToInt().toFloat()
-                    blurRadius = exactPx
-                    saveBatch(FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS to exactPx)
-                }
-            )
-
-            ExpressivePillSlider(
-                label = "Specular Rim",
-                valueText = "${(rimStrength * 100f).roundToInt()}%",
-                value = rimStrength,
-                range = 0f..2.2f,
-                accent = Color(0xFF06B6D4),
-                isDark = isDark,
-                onValueChange = { rimStrength = it },
-                onFinished = { saveBatch(FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY to rimStrength) }
-            )
-
-            // Expandable All Optics drawer
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(if (isDark) Color(0x22FFFFFF) else Color(0x70E2EBF6))
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Brush.linearGradient(listOf(Color(0xFF00B4D8), Color(0xFF7C3AED)))),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Tune,
                         contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(18.dp)
+                        tint = Color.White,
+                        modifier = Modifier.size(23.dp)
+                    )
+                }
+                Column {
+                    Text(
+                        text = "Kyant0 Glass Studio",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = titleColor
                     )
                     Text(
-                        text = "All Library Optics (8 controls)",
-                        fontSize = 13.sp,
+                        text = "Tap a section · Clock · Widget · Shortcut",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = subColor
+                    )
+                }
+            }
+
+            // 1) CLOCK ACCORDION
+            StudioAccordionSection(
+                title = "Lockscreen Clock",
+                subtitle = "${((cRefraction / 48f) * 100f).roundToInt()}% refr · ${cBlur.roundToInt()}px blur",
+                icon = Icons.Rounded.Schedule,
+                accent = Color(0xFF00B4D8),
+                enabled = cEnabled,
+                expanded = openSection == "clock",
+                isDark = isDark,
+                onToggleExpand = { openSection = if (openSection == "clock") null else "clock" },
+                onEnabledChange = {
+                    cEnabled = it
+                    saveBatch(FlagshipPrefs.KYANT_CLOCK_ENABLED to it)
+                }
+            ) {
+                LiveGlassClockPreview(
+                    enabled = cEnabled,
+                    blurPx = cBlur,
+                    rimStrength = cRim,
+                    tintOpacity = cTint,
+                    dispersion = cDisp,
+                    refraction = cRefraction
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CLOCK_PRESETS.forEach { preset ->
+                        val isSel = cEnabled
+                            && kotlin.math.abs(cBlur - preset.blur) < 1.2f
+                            && kotlin.math.abs(cRefraction - preset.refraction) < 2.5f
+                        val bg by animateColorAsState(
+                            targetValue = if (isSel) Color(0xFF00B4D8) else (if (isDark) Color(0x28FFFFFF) else Color(0xCCFFFFFF)),
+                            animationSpec = tween(200),
+                            label = "cPresetBg"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(bg)
+                                .clickable { applyClockPreset(preset) }
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = preset.label,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSel) Color.White else titleColor
+                            )
+                        }
+                    }
+                }
+                ExpressivePillSlider("Refraction Lens", "${((cRefraction / 48f) * 100f).roundToInt()}%", cRefraction, 0f..48f, Color(0xFF00B4D8), isDark, { cRefraction = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT to cRefraction)
+                }
+                ExpressivePillSlider("Frost Blur", "${cBlur.roundToInt()} px", cBlur, 0f..32f, Color(0xFF7C3AED), isDark, { cBlur = it.roundToInt().toFloat() }) {
+                    val exact = cBlur.roundToInt().toFloat(); cBlur = exact
+                    saveBatch(FlagshipPrefs.KYANT_CLOCK_BLUR_RADIUS to exact)
+                }
+                ExpressivePillSlider("Specular Rim", "${(cRim * 100f).roundToInt()}%", cRim, 0f..2.2f, Color(0xFF06B6D4), isDark, { cRim = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_CLOCK_RIM_INTENSITY to cRim)
+                }
+                ExpressivePillSlider("Lens Bevel Depth", "${(((cBevel - 2f) / 38f) * 100f).roundToInt().coerceIn(0, 100)}%", cBevel, 2f..40f, Color(0xFF0EA5E9), isDark, { cBevel = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT to cBevel)
+                }
+                ExpressivePillSlider("Chromatic Dispersion", "${((cDisp / 12f) * 100f).roundToInt()}%", cDisp, 0f..12f, Color(0xFFEC4899), isDark, { cDisp = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION to cDisp)
+                }
+                ExpressivePillSlider("3D Inner Depth", "${(cDepth * 100f).roundToInt()}%", cDepth, 0f..1f, Color(0xFF6366F1), isDark, { cDepth = it }) {
+                    cDepthOn = cDepth > 0.02f
+                    saveBatch(FlagshipPrefs.KYANT_CLOCK_DEPTH_STRENGTH to cDepth, FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT to cDepthOn)
+                }
+                ExpressivePillSlider("Edge Softness", String.format(java.util.Locale.US, "%.1f", cEdge), cEdge, 0.5f..6.0f, Color(0xFF14B8A6), isDark, { cEdge = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_CLOCK_EDGE_SOFTNESS to cEdge)
+                }
+                ExpressivePillSlider("Glass Tint Veil", "${(cTint * 100f).roundToInt()}%", cTint, 0f..0.45f, Color(0xFF64748B), isDark, { cTint = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY to cTint)
+                }
+                ExpressivePillSlider("Color Vibrance", "${(cVib * 100f).roundToInt()}%", cVib, 0.8f..2.0f, Color(0xFFF59E0B), isDark, { cVib = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_CLOCK_VIBRANCE to cVib)
+                }
+                ExpressiveOptionToggleRow(Icons.Rounded.ScreenRotation, "Gyroscope Caustics", "Live tilt specular light", cGyro, Color(0xFF00B4D8), isDark) {
+                    cGyro = it; saveBatch(FlagshipPrefs.KYANT_CLOCK_GYRO_LIGHT to it)
+                }
+                ExpressiveOptionToggleRow(Icons.Rounded.ViewInAr, "3D Depth Shading", "Opposite bevel shadow", cDepthOn, Color(0xFF6366F1), isDark) {
+                    cDepthOn = it; saveBatch(FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT to it)
+                }
+                StudioResetButton("Reset Clock Defaults", isDark, titleColor) { applyClockPreset(CLOCK_PRESETS.first()) }
+            }
+
+            // 2) WIDGET ACCORDION
+            StudioAccordionSection(
+                title = "Lockscreen Widgets",
+                subtitle = "${((wRefraction / 28f) * 100f).roundToInt()}% refr · ${wBlur.roundToInt()}px blur${if (wElastic) " · Elastic" else ""}",
+                icon = Icons.Rounded.GridView,
+                accent = Color(0xFF7C3AED),
+                enabled = wEnabled,
+                expanded = openSection == "widget",
+                isDark = isDark,
+                onToggleExpand = { openSection = if (openSection == "widget") null else "widget" },
+                onEnabledChange = {
+                    wEnabled = it
+                    saveBatch(FlagshipPrefs.KYANT_WIDGET_ENABLED to it)
+                }
+            ) {
+                ExpressivePillSlider("Refraction Lens", "${((wRefraction / 28f) * 100f).roundToInt()}%", wRefraction, 0f..56f, Color(0xFF7C3AED), isDark, { wRefraction = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_WIDGET_REFRACTION_AMOUNT to wRefraction)
+                }
+                ExpressivePillSlider("Frost Blur", "${wBlur.roundToInt()} px", wBlur, 0f..32f, Color(0xFF6366F1), isDark, { wBlur = it.roundToInt().toFloat() }) {
+                    val exact = wBlur.roundToInt().toFloat(); wBlur = exact
+                    saveBatch(FlagshipPrefs.KYANT_WIDGET_BLUR_RADIUS to exact)
+                }
+                ExpressivePillSlider("Specular Rim", "${(wRim * 100f).roundToInt()}%", wRim, 0f..2.2f, Color(0xFF06B6D4), isDark, { wRim = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_WIDGET_RIM_INTENSITY to wRim)
+                }
+                ExpressivePillSlider("Lens Bevel Depth", "${(((wBevel - 2f) / 38f) * 100f).roundToInt().coerceIn(0, 100)}%", wBevel, 2f..40f, Color(0xFF0EA5E9), isDark, { wBevel = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_WIDGET_REFRACTION_HEIGHT to wBevel)
+                }
+                ExpressivePillSlider("Chromatic Dispersion", "${((wDisp / 12f) * 100f).roundToInt()}%", wDisp, 0f..12f, Color(0xFFEC4899), isDark, { wDisp = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_WIDGET_CHROMATIC_ABERRATION to wDisp)
+                }
+                ExpressivePillSlider("3D Inner Depth", "${(wDepth * 100f).roundToInt()}%", wDepth, 0f..1f, Color(0xFF8B5CF6), isDark, { wDepth = it }) {
+                    wDepthOn = wDepth > 0.02f
+                    saveBatch(FlagshipPrefs.KYANT_WIDGET_DEPTH_STRENGTH to wDepth, FlagshipPrefs.KYANT_WIDGET_DEPTH_EFFECT to wDepthOn)
+                }
+                ExpressivePillSlider("Edge Softness", String.format(java.util.Locale.US, "%.1f", wEdge), wEdge, 0.5f..6.0f, Color(0xFF14B8A6), isDark, { wEdge = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_WIDGET_EDGE_SOFTNESS to wEdge)
+                }
+                ExpressivePillSlider("Glass Tint Veil", "${(wTint * 100f).roundToInt()}%", wTint, 0f..0.45f, Color(0xFF64748B), isDark, { wTint = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_WIDGET_TINT_OPACITY to wTint)
+                }
+                ExpressivePillSlider("Color Vibrance", "${(wVib * 100f).roundToInt()}%", wVib, 0.8f..2.0f, Color(0xFFF59E0B), isDark, { wVib = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_WIDGET_VIBRANCE to wVib)
+                }
+                ExpressiveOptionToggleRow(Icons.Rounded.Bolt, "Elastic Hold & Milky Lift", "Spring wiggle on press & hold, no greyout", wElastic, Color(0xFF7C3AED), isDark) {
+                    wElastic = it; saveBatch(FlagshipPrefs.KYANT_WIDGET_ELASTIC_HOLD to it)
+                }
+                ExpressiveOptionToggleRow(Icons.Rounded.ViewInAr, "3D Depth Shading", "Opposite bevel shadow", wDepthOn, Color(0xFF6366F1), isDark) {
+                    wDepthOn = it; saveBatch(FlagshipPrefs.KYANT_WIDGET_DEPTH_EFFECT to it)
+                }
+                StudioResetButton("Reset Widget Defaults (150% refr)", isDark, titleColor) { resetWidgetDefaults() }
+            }
+
+            // 3) SHORTCUT ACCORDION
+            StudioAccordionSection(
+                title = "Lockscreen Shortcuts",
+                subtitle = "${((sRefraction / 28f) * 100f).roundToInt()}% refr · ${sBlur.roundToInt()}px blur · Kyant0",
+                icon = Icons.Rounded.Adjust,
+                accent = Color(0xFF14B8A6),
+                enabled = sEnabled,
+                expanded = openSection == "shortcut",
+                isDark = isDark,
+                onToggleExpand = { openSection = if (openSection == "shortcut") null else "shortcut" },
+                onEnabledChange = {
+                    sEnabled = it
+                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_ENABLED to it)
+                }
+            ) {
+                ExpressivePillSlider("Refraction Lens", "${((sRefraction / 28f) * 100f).roundToInt()}%", sRefraction, 0f..56f, Color(0xFF14B8A6), isDark, { sRefraction = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_REFRACTION_AMOUNT to sRefraction)
+                }
+                ExpressivePillSlider("Frost Blur", "${sBlur.roundToInt()} px", sBlur, 0f..32f, Color(0xFF06B6D4), isDark, { sBlur = it.roundToInt().toFloat() }) {
+                    val exact = sBlur.roundToInt().toFloat(); sBlur = exact
+                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_BLUR_RADIUS to exact)
+                }
+                ExpressivePillSlider("Specular Rim", "${(sRim * 100f).roundToInt()}%", sRim, 0f..2.2f, Color(0xFF0EA5E9), isDark, { sRim = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_RIM_INTENSITY to sRim)
+                }
+                ExpressivePillSlider("Lens Bevel Depth", "${(((sBevel - 2f) / 38f) * 100f).roundToInt().coerceIn(0, 100)}%", sBevel, 2f..40f, Color(0xFF00B4D8), isDark, { sBevel = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_REFRACTION_HEIGHT to sBevel)
+                }
+                ExpressivePillSlider("Chromatic Dispersion", "${((sDisp / 12f) * 100f).roundToInt()}%", sDisp, 0f..12f, Color(0xFFEC4899), isDark, { sDisp = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_CHROMATIC_ABERRATION to sDisp)
+                }
+                ExpressivePillSlider("3D Inner Depth", "${(sDepth * 100f).roundToInt()}%", sDepth, 0f..1f, Color(0xFF6366F1), isDark, { sDepth = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_DEPTH_STRENGTH to sDepth)
+                }
+                ExpressivePillSlider("Edge Softness", String.format(java.util.Locale.US, "%.1f", sEdge), sEdge, 0.5f..6.0f, Color(0xFF10B981), isDark, { sEdge = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_EDGE_SOFTNESS to sEdge)
+                }
+                ExpressivePillSlider("Glass Tint Veil", "${(sTint * 100f).roundToInt()}%", sTint, 0f..0.45f, Color(0xFF64748B), isDark, { sTint = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_TINT_OPACITY to sTint)
+                }
+                ExpressivePillSlider("Color Vibrance", "${(sVib * 100f).roundToInt()}%", sVib, 0.8f..2.0f, Color(0xFFF59E0B), isDark, { sVib = it }) {
+                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_VIBRANCE to sVib)
+                }
+                StudioResetButton("Reset Shortcut Defaults", isDark, titleColor) { resetShortcutDefaults() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioAccordionSection(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    accent: Color,
+    enabled: Boolean,
+    expanded: Boolean,
+    isDark: Boolean,
+    onToggleExpand: () -> Unit,
+    onEnabledChange: (Boolean) -> Unit,
+    content: @Composable () -> Unit
+) {
+    val titleColor = if (isDark) Color.White else Color(0xFF0B172A)
+    val subColor = if (isDark) Color(0xB3DCE8F8) else Color(0xFF475569)
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "secChevron_$title"
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(if (isDark) Color(0x24FFFFFF) else Color(0x88E8F0FA))
+            .border(
+                width = 1.dp,
+                color = if (expanded) accent.copy(alpha = 0.55f) else (if (isDark) Color(0x22FFFFFF) else Color(0x180F172A)),
+                shape = RoundedCornerShape(22.dp)
+            )
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggleExpand() },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(accent.copy(alpha = if (enabled) 0.24f else 0.10f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (enabled) accent else subColor,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Column {
+                    Text(
+                        text = title,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = titleColor
                     )
+                    Text(
+                        text = subtitle,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = subColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                KyantLiquidGlassToggle(
+                    checked = enabled,
+                    accentColor = accent,
+                    isDark = isDark,
+                    onCheckedChange = onEnabledChange
+                )
                 Icon(
                     imageVector = Icons.Rounded.ExpandMore,
                     contentDescription = null,
@@ -1023,148 +1215,58 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                         .rotate(chevronRot)
                 )
             }
-
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
-                exit = shrinkVertically(tween(220)) + fadeOut(tween(150))
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+            exit = shrinkVertically(tween(220)) + fadeOut(tween(150))
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(top = 4.dp)
             ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(top = 2.dp)
-                ) {
-                    ExpressivePillSlider(
-                        label = "Lens Bevel Depth",
-                        valueText = "${(((bevelDepth - 2f) / 38f) * 100f).roundToInt().coerceIn(0, 100)}%",
-                        value = bevelDepth,
-                        range = 2f..40f,
-                        accent = Color(0xFF0EA5E9),
-                        isDark = isDark,
-                        onValueChange = { bevelDepth = it },
-                        onFinished = { saveBatch(FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT to bevelDepth) }
-                    )
-
-                    ExpressivePillSlider(
-                        label = "Chromatic Dispersion",
-                        valueText = "${((dispersion / 12f) * 100f).roundToInt()}%",
-                        value = dispersion,
-                        range = 0f..12f,
-                        accent = Color(0xFFEC4899),
-                        isDark = isDark,
-                        onValueChange = { dispersion = it },
-                        onFinished = { saveBatch(FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION to dispersion) }
-                    )
-
-                    ExpressivePillSlider(
-                        label = "3D Inner Depth",
-                        valueText = "${(depthStrength * 100f).roundToInt()}%",
-                        value = depthStrength,
-                        range = 0f..1f,
-                        accent = Color(0xFF6366F1),
-                        isDark = isDark,
-                        onValueChange = { depthStrength = it },
-                        onFinished = {
-                            saveBatch(
-                                FlagshipPrefs.KYANT_CLOCK_DEPTH_STRENGTH to depthStrength,
-                                FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT to (depthStrength > 0.02f)
-                            )
-                            depthEnabled = depthStrength > 0.02f
-                        }
-                    )
-
-                    ExpressivePillSlider(
-                        label = "Edge Softness",
-                        valueText = String.format(java.util.Locale.US, "%.1f", edgeSoft),
-                        value = edgeSoft,
-                        range = 0.5f..6.0f,
-                        accent = Color(0xFF14B8A6),
-                        isDark = isDark,
-                        onValueChange = { edgeSoft = it },
-                        onFinished = { saveBatch(FlagshipPrefs.KYANT_CLOCK_EDGE_SOFTNESS to edgeSoft) }
-                    )
-
-                    ExpressivePillSlider(
-                        label = "Glass Tint Veil",
-                        valueText = "${(tintOpacity * 100f).roundToInt()}%",
-                        value = tintOpacity,
-                        range = 0f..0.45f,
-                        accent = Color(0xFF64748B),
-                        isDark = isDark,
-                        onValueChange = { tintOpacity = it },
-                        onFinished = { saveBatch(FlagshipPrefs.KYANT_CLOCK_TINT_OPACITY to tintOpacity) }
-                    )
-
-                    ExpressivePillSlider(
-                        label = "Color Vibrance",
-                        valueText = "${(vibrance * 100f).roundToInt()}%",
-                        value = vibrance,
-                        range = 0.8f..2.0f,
-                        accent = Color(0xFFF59E0B),
-                        isDark = isDark,
-                        onValueChange = { vibrance = it },
-                        onFinished = { saveBatch(FlagshipPrefs.KYANT_CLOCK_VIBRANCE to vibrance) }
-                    )
-
-                    HorizontalDivider(color = if (isDark) Color(0x18FFFFFF) else Color(0x120F172A))
-
-                    ExpressiveOptionToggleRow(
-                        icon = Icons.Rounded.ScreenRotation,
-                        label = "Gyroscope Caustics",
-                        sub = "Live tilt specular light",
-                        checked = gyroEnabled,
-                        accent = Color(0xFF00B4D8),
-                        isDark = isDark,
-                        onCheckedChange = {
-                            gyroEnabled = it
-                            saveBatch(FlagshipPrefs.KYANT_CLOCK_GYRO_LIGHT to it)
-                        }
-                    )
-
-                    ExpressiveOptionToggleRow(
-                        icon = Icons.Rounded.ViewInAr,
-                        label = "3D Depth Shading",
-                        sub = "Opposite bevel shadow",
-                        checked = depthEnabled,
-                        accent = Color(0xFF6366F1),
-                        isDark = isDark,
-                        onCheckedChange = {
-                            depthEnabled = it
-                            saveBatch(FlagshipPrefs.KYANT_CLOCK_DEPTH_EFFECT to it)
-                        }
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(CircleShape)
-                            .background(if (isDark) Color(0x28FFFFFF) else Color(0xCCFFFFFF))
-                            .border(
-                                1.dp,
-                                if (isDark) Color(0x30FFFFFF) else Color(0x220F172A),
-                                CircleShape
-                            )
-                            .clickable { applyPreset(CLOCK_PRESETS.first()) }
-                            .padding(vertical = 10.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.RestartAlt,
-                            contentDescription = null,
-                            tint = titleColor,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Reset to Crystal Defaults",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = titleColor
-                        )
-                    }
-                }
+                HorizontalDivider(color = if (isDark) Color(0x1CFFFFFF) else Color(0x140F172A))
+                content()
             }
         }
+    }
+}
+
+@Composable
+private fun StudioResetButton(
+    label: String,
+    isDark: Boolean,
+    titleColor: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(if (isDark) Color(0x28FFFFFF) else Color(0xCCFFFFFF))
+            .border(
+                1.dp,
+                if (isDark) Color(0x30FFFFFF) else Color(0x220F172A),
+                CircleShape
+            )
+            .clickable { onClick() }
+            .padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.RestartAlt,
+            contentDescription = null,
+            tint = titleColor,
+            modifier = Modifier.size(17.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = titleColor
+        )
     }
 }
 

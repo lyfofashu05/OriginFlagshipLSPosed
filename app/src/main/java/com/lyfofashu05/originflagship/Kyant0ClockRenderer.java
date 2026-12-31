@@ -449,8 +449,8 @@ public final class Kyant0ClockRenderer {
             "    // Smooth wide dome carries the same lens bend gently into the widget center\n" +
             "    half dome = smoothstep(half(0.0), half(1.0), clamp(half(1.0) + half(d), half(0.0), half(1.0)));\n" +
             "    half bendCurve = half(0.35) * cosB + half(0.65) * lens + half(0.18) * kyantCircleMap(dome);\n" +
-            "    // Fixed non-adjustable 150% widget refraction (ignores clock refraction slider!)\n" +
-            "    float magPx = 1.50 * 28.0;\n" +
+            "    // Driven by independent Widget Refraction slider (default 42f = 150%!)\n" +
+            "    float magPx = max(uKyantRefraction, 0.0) * 28.0;\n" +
             "    float2 refrCoord = fragcoord - norm * (magPx * float(interior) * float(bendCurve));\n" +
             "\n" +
             "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
@@ -501,9 +501,17 @@ public final class Kyant0ClockRenderer {
             "        }\n" +
             "    }\n" +
             "\n" +
+            "    // Very subtle translucent milky glass lift on TOUCH & HOLD (NO greyout!)\n" +
+            "    if (uKyantHoldMilky > 0.004) {\n" +
+            "        half milkAmt = half(clamp(uKyantHoldMilky, 0.0, 1.0));\n" +
+            "        col = mix(col, half3(0.95, 0.97, 1.0), milkAmt * half(0.18));\n" +
+            "    }\n" +
+            "\n" +
             "    col = clamp(col, half3(0.0), half3(1.0));\n" +
             "    half4 outC = half4(col * mB + f1Col * mR + f2Col * mG, totalMask);\n" +
-            "    outC = uDimmingFilter.eval(outC);\n" +
+            "    if (uKyantHoldMilky <= 0.004) {\n" +
+            "        outC = uDimmingFilter.eval(outC);\n" +
+            "    }\n" +
             "    return saturate(outC);\n" +
             "}\n" +
             "\n" +
@@ -525,9 +533,11 @@ public final class Kyant0ClockRenderer {
                 && src.contains("uLightingFilter");
     }
 
-    private static final int UNIFORM_COUNT = 10;
+    private static final int UNIFORM_COUNT = 11;
     private static final Map<Object, float[]> TRACKED_SHADERS =
             Collections.synchronizedMap(new WeakHashMap<Object, float[]>());
+    private static final Map<Object, Boolean> SHADER_IS_WIDGET =
+            Collections.synchronizedMap(new WeakHashMap<Object, Boolean>());
     private static final ThreadLocal<Boolean> IN_UNIFORM_APPLY = new ThreadLocal<Boolean>() {
         @Override protected Boolean initialValue() { return Boolean.FALSE; }
     };
@@ -537,6 +547,8 @@ public final class Kyant0ClockRenderer {
     // Cached plain-primitive snapshot refreshed every 500ms (zero HashMap/JNI churn per frame!)
     private static volatile long sLastCacheMs = 0L;
     private static volatile boolean sCachedEnabled = true;
+
+    // ---- CLOCK ----
     private static volatile float sRefr = 1.0f;
     private static volatile float sBand = 0.65f;
     private static volatile float sDisp = 0.015f;
@@ -547,6 +559,32 @@ public final class Kyant0ClockRenderer {
     private static volatile float sTint = 0.04f;
     private static volatile float sVib = 1.28f;
     private static volatile float sGyro = 1.0f;
+
+    // ---- WIDGET (independent sliders + live touch-and-hold milky lift) ----
+    private static volatile boolean sWidgetEnabled = true;
+    private static volatile float sWRefr = 1.50f;
+    private static volatile float sWBand = 0.82f;
+    private static volatile float sWDisp = 0.01536f;
+    private static volatile float sWBlur = 0.0f;
+    private static volatile float sWRim = 0.85f;
+    private static volatile float sWDepth = 0.65f;
+    private static volatile float sWEdge = 0.072f;
+    private static volatile float sWTint = 0.04f;
+    private static volatile float sWVib = 1.28f;
+    private static volatile boolean sWElasticHold = true;
+    private static volatile float sWidgetHoldMilky = 0.0f;
+
+    // ---- SHORTCUT (independent sliders) ----
+    private static volatile boolean sShortcutEnabled = true;
+    private static volatile float sSRefr = 1.14f;
+    private static volatile float sSBand = 0.65f;
+    private static volatile float sSDisp = 0.01536f;
+    private static volatile float sSBlur = 2.0f;
+    private static volatile float sSRim = 1.10f;
+    private static volatile float sSDepth = 0.55f;
+    private static volatile float sSEdge = 0.08f;
+    private static volatile float sSTint = 0.04f;
+    private static volatile float sSVib = 1.25f;
 
     private Kyant0ClockRenderer() {}
 
@@ -560,11 +598,12 @@ public final class Kyant0ClockRenderer {
         if (sLastCacheMs != 0L && (now - sLastCacheMs) < 500L) return;
         sLastCacheMs = now;
 
-        boolean en = FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LS_CLOCK_WIDGETS_GLASS, true)
+        boolean masterLs = FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LS_CLOCK_WIDGETS_GLASS, true);
+        boolean en = masterLs
                 && FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_CLOCK_ENABLED, FlagshipPrefs.DEF_KYANT_CLOCK_ENABLED);
         sCachedEnabled = en;
-        if (!en) return;
 
+        // Clock
         float rawAmt = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_CLOCK_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_AMOUNT);
         float rawH = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_CLOCK_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_CLOCK_REFRACTION_HEIGHT);
         float rawCa = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_CLOCK_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_CLOCK_CHROMATIC_ABERRATION);
@@ -577,7 +616,7 @@ public final class Kyant0ClockRenderer {
         float rawVib = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_CLOCK_VIBRANCE, FlagshipPrefs.DEF_KYANT_CLOCK_VIBRANCE);
         boolean gyroOn = FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_CLOCK_GYRO_LIGHT, FlagshipPrefs.DEF_KYANT_CLOCK_GYRO_LIGHT);
 
-        sRefr = clamp(rawAmt / 28f, 0f, 1.5f);
+        sRefr = clamp(rawAmt / 28f, 0f, 1.8f);
         sBand = clamp(0.14f + (rawH / 40f) * 0.86f, 0.14f, 1.0f);
         sDisp = clamp(rawCa * 0.0032f, 0f, 0.036f);
         sBlur = clamp(rawBlur, 0f, 32f);
@@ -587,6 +626,54 @@ public final class Kyant0ClockRenderer {
         sTint = clamp(rawTint, 0f, 0.45f);
         sVib = clamp(rawVib, 0.8f, 2.0f);
         sGyro = gyroOn ? 1.0f : 0.0f;
+
+        // Widget
+        sWidgetEnabled = masterLs
+                && FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_WIDGET_ENABLED, FlagshipPrefs.DEF_KYANT_WIDGET_ENABLED);
+        float wAmt = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_WIDGET_REFRACTION_AMOUNT);
+        float wH = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_WIDGET_REFRACTION_HEIGHT);
+        float wCa = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_WIDGET_CHROMATIC_ABERRATION);
+        float wBlur = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_WIDGET_BLUR_RADIUS);
+        float wRim = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_WIDGET_RIM_INTENSITY);
+        boolean wDepthOn = FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_WIDGET_DEPTH_EFFECT, FlagshipPrefs.DEF_KYANT_WIDGET_DEPTH_EFFECT);
+        float wDepth = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_DEPTH_STRENGTH, FlagshipPrefs.DEF_KYANT_WIDGET_DEPTH_STRENGTH);
+        float wSoft = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_WIDGET_EDGE_SOFTNESS);
+        float wTint = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_WIDGET_TINT_OPACITY);
+        float wVib = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_VIBRANCE, FlagshipPrefs.DEF_KYANT_WIDGET_VIBRANCE);
+        sWElasticHold = FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_WIDGET_ELASTIC_HOLD, FlagshipPrefs.DEF_KYANT_WIDGET_ELASTIC_HOLD);
+
+        sWRefr = clamp(wAmt / 28f, 0f, 2.0f);
+        sWBand = clamp(0.14f + (wH / 40f) * 0.86f, 0.14f, 1.0f);
+        sWDisp = clamp(wCa * 0.0032f, 0f, 0.036f);
+        sWBlur = clamp(wBlur, 0f, 32f);
+        sWRim = clamp(wRim, 0f, 2.4f);
+        sWDepth = wDepthOn ? clamp(wDepth, 0f, 1.0f) : 0f;
+        sWEdge = clamp(0.036f + (wSoft / 6f) * 0.134f, 0.036f, 0.17f);
+        sWTint = clamp(wTint, 0f, 0.45f);
+        sWVib = clamp(wVib, 0.8f, 2.0f);
+
+        // Shortcut
+        sShortcutEnabled = FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LS_SHORTCUTS_GLASS, true)
+                && FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_SHORTCUT_ENABLED, FlagshipPrefs.DEF_KYANT_SHORTCUT_ENABLED);
+        float sAmt = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_SHORTCUT_REFRACTION_AMOUNT);
+        float sH = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_SHORTCUT_REFRACTION_HEIGHT);
+        float sCa = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_SHORTCUT_CHROMATIC_ABERRATION);
+        float sBlurRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_SHORTCUT_BLUR_RADIUS);
+        float sRimRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_SHORTCUT_RIM_INTENSITY);
+        float sDepthRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_DEPTH_STRENGTH, FlagshipPrefs.DEF_KYANT_SHORTCUT_DEPTH_STRENGTH);
+        float sSoftRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_SHORTCUT_EDGE_SOFTNESS);
+        float sTintRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_SHORTCUT_TINT_OPACITY);
+        float sVibRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_SHORTCUT_VIBRANCE, FlagshipPrefs.DEF_KYANT_SHORTCUT_VIBRANCE);
+
+        sSRefr = clamp(sAmt / 28f, 0f, 2.0f);
+        sSBand = clamp(0.14f + (sH / 40f) * 0.86f, 0.14f, 1.0f);
+        sSDisp = clamp(sCa * 0.0032f, 0f, 0.036f);
+        sSBlur = clamp(sBlurRaw, 0f, 32f);
+        sSRim = clamp(sRimRaw, 0f, 2.4f);
+        sSDepth = clamp(sDepthRaw, 0f, 1.0f);
+        sSEdge = clamp(0.036f + (sSoftRaw / 6f) * 0.134f, 0.036f, 0.17f);
+        sSTint = clamp(sTintRaw, 0f, 0.45f);
+        sSVib = clamp(sVibRaw, 0.8f, 2.0f);
     }
 
     // ---- Fast Cached Live Getters ----
@@ -596,6 +683,22 @@ public final class Kyant0ClockRenderer {
         return sCachedEnabled;
     }
 
+    public static boolean isWidgetEnabled() {
+        refreshCacheIfNeeded();
+        return sWidgetEnabled;
+    }
+
+    public static boolean isWidgetElasticHoldEnabled() {
+        refreshCacheIfNeeded();
+        return sWidgetEnabled && sWElasticHold;
+    }
+
+    public static boolean isShortcutEnabled() {
+        refreshCacheIfNeeded();
+        return sShortcutEnabled;
+    }
+
+    // Clock getters
     public static float getRefractionFactor() { refreshCacheIfNeeded(); return sRefr; }
     public static float getBevelBand()        { refreshCacheIfNeeded(); return sBand; }
     public static float getDispersionUv()     { refreshCacheIfNeeded(); return sDisp; }
@@ -608,11 +711,67 @@ public final class Kyant0ClockRenderer {
     public static float getVibrance()         { refreshCacheIfNeeded(); return sVib; }
     public static float getGyroFlag()         { refreshCacheIfNeeded(); return sGyro; }
 
+    // Shortcut getters
+    public static float getShortcutRefractionFactor() { refreshCacheIfNeeded(); return sSRefr; }
+    public static float getShortcutBevelBand()        { refreshCacheIfNeeded(); return sSBand; }
+    public static float getShortcutDispersionUv()     { refreshCacheIfNeeded(); return sSDisp; }
+    public static float getShortcutBlurPx()           { refreshCacheIfNeeded(); return sSBlur; }
+    public static float getShortcutRimStrength()      { refreshCacheIfNeeded(); return sSRim; }
+    public static float getShortcutDepthStrength()    { refreshCacheIfNeeded(); return sSDepth; }
+    public static float getShortcutEdgeWidth()        { refreshCacheIfNeeded(); return sSEdge; }
+    public static float getShortcutTintOpacity()      { refreshCacheIfNeeded(); return sSTint; }
+    public static float getShortcutVibrance()         { refreshCacheIfNeeded(); return sSVib; }
+
+    // Widget blur getters (independent of Clock!)
+    public static float getWidgetBlurPx() {
+        refreshCacheIfNeeded();
+        return sWBlur;
+    }
+
+    public static float getWidgetBlurRatio() {
+        refreshCacheIfNeeded();
+        return clamp(sWBlur / 32f, 0f, 1f);
+    }
+
+    public static float getWidgetHardwareBlurStrength() {
+        refreshCacheIfNeeded();
+        if (sWBlur <= 0.25f) return 0f;
+        float r = clamp(sWBlur / 32f, 0f, 1f);
+        return clamp(r * r * 0.42f, 0f, 0.45f);
+    }
+
+    public static int getWidgetHardwareBlurIterations(int stockIter) {
+        refreshCacheIfNeeded();
+        if (sWBlur <= 2.0f) return 0;
+        if (sWBlur <= 16f) return Math.min(Math.max(stockIter, 1), 1);
+        return Math.min(Math.max(stockIter, 1), 2);
+    }
+
+    /** Updates live milky lift (0..1) on all tracked widget shaders during press-and-hold! */
+    public static void setWidgetHoldMilky(float amount) {
+        float clamped = clamp(amount, 0f, 1f);
+        if (Math.abs(sWidgetHoldMilky - clamped) < 0.002f) return;
+        sWidgetHoldMilky = clamped;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        synchronized (SHADER_IS_WIDGET) {
+            for (Map.Entry<Object, Boolean> entry : SHADER_IS_WIDGET.entrySet()) {
+                if (!Boolean.TRUE.equals(entry.getValue())) continue;
+                Object sh = entry.getKey();
+                if (sh instanceof RuntimeShader) {
+                    try {
+                        ((RuntimeShader) sh).setFloatUniform("uKyantHoldMilky", clamped);
+                        float[] last = TRACKED_SHADERS.get(sh);
+                        if (last != null && last.length > 10) last[10] = clamped;
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+    }
+
     /**
      * Exact normalized blur strength for Vivo's native hardware separable Gaussian pyramid
      * (verified from device log: stock f1=0.37, NOT pixel radius!).
-     * Smooth quadratic curve matches the crisp clock look 1:1 across BOTH clock & widgets:
-     *   0px -> 0.000 (crystal clear), 8px -> 0.026, 16px -> 0.105, 24px -> 0.236, 32px -> 0.420.
+     * Smooth quadratic curve: 0px -> 0.000, 8px -> 0.026, 16px -> 0.105, 24px -> 0.236, 32px -> 0.420.
      */
     public static float getHardwareBlurStrength() {
         refreshCacheIfNeeded();
@@ -633,16 +792,6 @@ public final class Kyant0ClockRenderer {
         if (sBlur <= 2.0f) return 0;
         if (sBlur <= 16f) return Math.min(Math.max(stockIter, 1), 1);
         return Math.min(Math.max(stockIter, 1), 2);
-    }
-
-    /** Fixed production-grade 2px HW blur for lockscreen widgets (independent of clock sliders!). */
-    public static float getWidgetHardwareBlurStrength() {
-        return 0.024f;
-    }
-
-    /** Fixed 1 HW Gaussian pyramid pass for silky 2px widget micro-frost. */
-    public static int getWidgetHardwareBlurIterations() {
-        return 1;
     }
 
     /** Adaptive GPU FPS cap: 15fps with gyro caustics (50% savings vs stock 30), 2fps when static (>90% savings). */
@@ -670,19 +819,25 @@ public final class Kyant0ClockRenderer {
         return isEnabled() ? KYANT0_VIVO_SDF_AGSL : stockFallback;
     }
 
-    /** Registers a RuntimeShader built from {@link #KYANT0_VIVO_SDF_AGSL} and pushes live uniforms. */
+    /** Registers a RuntimeShader built from Clock or Widget Kyant0 AGSL and pushes live uniforms. */
     public static void trackAndApply(Object rtShader, String tag) {
         if (rtShader == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        boolean isWidget = tag != null && tag.contains("widget");
         float[] applied = new float[UNIFORM_COUNT];
         for (int i = 0; i < UNIFORM_COUNT; i++) applied[i] = Float.NaN;
         TRACKED_SHADERS.put(rtShader, applied);
-        applyUniformsInternal(rtShader, applied, null);
-        boolean isWidget = tag != null && tag.contains("widget");
-        String ver = isWidget ? "v7-dome150(wRefr=150%)" : "v6-prod";
-        logDiag(null, "RT_OK(" + tag + ") " + ver + " refr=" + sRefr
-                + " hwBlur=" + getHardwareBlurStrength()
-                + " fps=" + getTargetGlassFps()
-                + " rim=" + sRim + " tint=" + sTint);
+        SHADER_IS_WIDGET.put(rtShader, isWidget);
+        applyUniformsInternal(rtShader, applied, isWidget, null);
+        if (isWidget) {
+            logDiag(null, "RT_OK(" + tag + ") v8-studio wRefr=" + sWRefr
+                    + " wBlur=" + getWidgetHardwareBlurStrength()
+                    + " wRim=" + sWRim + " hold=" + sWElasticHold);
+        } else {
+            logDiag(null, "RT_OK(" + tag + ") v6-prod refr=" + sRefr
+                    + " hwBlur=" + getHardwareBlurStrength()
+                    + " fps=" + getTargetGlassFps()
+                    + " rim=" + sRim + " tint=" + sTint);
+        }
     }
 
     public static boolean isTrackedShader(Object rtShader) {
@@ -694,20 +849,36 @@ public final class Kyant0ClockRenderer {
         if (rtShader == null) return;
         float[] last = TRACKED_SHADERS.get(rtShader);
         if (last == null) return;
+        boolean isWidget = Boolean.TRUE.equals(SHADER_IS_WIDGET.get(rtShader));
         refreshCacheIfNeeded();
-        if (Math.abs(last[0] - sRefr) < 1e-4f
-                && Math.abs(last[1] - sBand) < 1e-4f
-                && Math.abs(last[2] - sDisp) < 1e-4f
-                && Math.abs(last[3] - sBlur) < 1e-4f
-                && Math.abs(last[4] - sRim) < 1e-4f
-                && Math.abs(last[5] - sDepth) < 1e-4f
-                && Math.abs(last[6] - sEdge) < 1e-4f
-                && Math.abs(last[7] - sTint) < 1e-4f
-                && Math.abs(last[8] - sVib) < 1e-4f
-                && Math.abs(last[9] - sGyro) < 1e-4f) {
-            return;
+        if (isWidget) {
+            if (Math.abs(last[0] - sWRefr) < 1e-4f
+                    && Math.abs(last[1] - sWBand) < 1e-4f
+                    && Math.abs(last[2] - sWDisp) < 1e-4f
+                    && Math.abs(last[3] - sWBlur) < 1e-4f
+                    && Math.abs(last[4] - sWRim) < 1e-4f
+                    && Math.abs(last[5] - sWDepth) < 1e-4f
+                    && Math.abs(last[6] - sWEdge) < 1e-4f
+                    && Math.abs(last[7] - sWTint) < 1e-4f
+                    && Math.abs(last[8] - sWVib) < 1e-4f
+                    && Math.abs(last[10] - sWidgetHoldMilky) < 1e-3f) {
+                return;
+            }
+        } else {
+            if (Math.abs(last[0] - sRefr) < 1e-4f
+                    && Math.abs(last[1] - sBand) < 1e-4f
+                    && Math.abs(last[2] - sDisp) < 1e-4f
+                    && Math.abs(last[3] - sBlur) < 1e-4f
+                    && Math.abs(last[4] - sRim) < 1e-4f
+                    && Math.abs(last[5] - sDepth) < 1e-4f
+                    && Math.abs(last[6] - sEdge) < 1e-4f
+                    && Math.abs(last[7] - sTint) < 1e-4f
+                    && Math.abs(last[8] - sVib) < 1e-4f
+                    && Math.abs(last[9] - sGyro) < 1e-4f) {
+                return;
+            }
         }
-        applyUniformsInternal(rtShader, last, origSetFloatUniform);
+        applyUniformsInternal(rtShader, last, isWidget, origSetFloatUniform);
     }
 
     private static void setUniform(Object rtShader, Method orig, String name, float val) throws Throwable {
@@ -718,14 +889,22 @@ public final class Kyant0ClockRenderer {
         }
     }
 
-    private static void applyUniformsInternal(Object rtShader, float[] last, Method origSetFloatUniform) {
+    private static void applyUniformsInternal(Object rtShader, float[] last, boolean isWidget, Method origSetFloatUniform) {
         if (rtShader == null || Boolean.TRUE.equals(IN_UNIFORM_APPLY.get())) return;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
         IN_UNIFORM_APPLY.set(Boolean.TRUE);
         try {
             refreshCacheIfNeeded();
-            float r = sRefr, b = sBand, d = sDisp, bl = sBlur, rm = sRim;
-            float dp = sDepth, ed = sEdge, ti = sTint, vb = sVib, gy = sGyro;
+            float r = isWidget ? sWRefr : sRefr;
+            float b = isWidget ? sWBand : sBand;
+            float d = isWidget ? sWDisp : sDisp;
+            float bl = isWidget ? sWBlur : sBlur;
+            float rm = isWidget ? sWRim : sRim;
+            float dp = isWidget ? sWDepth : sDepth;
+            float ed = isWidget ? sWEdge : sEdge;
+            float ti = isWidget ? sWTint : sTint;
+            float vb = isWidget ? sWVib : sVib;
+            float gy = isWidget ? 0.0f : sGyro;
             setUniform(rtShader, origSetFloatUniform, "uKyantRefraction", r);
             setUniform(rtShader, origSetFloatUniform, "uKyantBand", b);
             setUniform(rtShader, origSetFloatUniform, "uKyantDispersion", d);
@@ -738,6 +917,11 @@ public final class Kyant0ClockRenderer {
             setUniform(rtShader, origSetFloatUniform, "uKyantGyro", gy);
             last[0] = r; last[1] = b; last[2] = d; last[3] = bl; last[4] = rm;
             last[5] = dp; last[6] = ed; last[7] = ti; last[8] = vb; last[9] = gy;
+            if (isWidget) {
+                float hm = sWidgetHoldMilky;
+                setUniform(rtShader, origSetFloatUniform, "uKyantHoldMilky", hm);
+                last[10] = hm;
+            }
         } catch (Throwable t) {
             logDiag(null, "UNIFORM_ERR: " + t);
         } finally {
