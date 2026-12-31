@@ -105,6 +105,35 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         return isKeyguardTimeView(v) || isKeyguardWidgetView(v);
     }
 
+    private static View resolveWidgetRoot(View v) {
+        if (v == null) return null;
+        View best = v;
+        Object cur = v;
+        for (int depth = 0; depth < 5 && cur instanceof View; depth++) {
+            View cv = (View) cur;
+            String cn = cv.getClass().getName().toLowerCase(Locale.ROOT);
+            if (cn.contains("widgetcontainer") || cn.contains("widgetitem")
+                    || cn.contains("widgetpreview") || cn.contains("appwidgethostview")
+                    || cn.contains("keyguard.appwidget") || cn.contains("keyguardwidget")
+                    || cn.contains("keyguard.widget")) {
+                best = cv;
+            }
+            cur = cv.getParent();
+        }
+        return best;
+    }
+
+    private static boolean isWidgetHoldActiveFor(View v) {
+        if (v == null || WIDGET_HOLD_STATES.isEmpty()) return false;
+        Object cur = v;
+        for (int depth = 0; depth < 6 && cur instanceof View; depth++) {
+            WidgetHoldState st = WIDGET_HOLD_STATES.get(cur);
+            if (st != null && (st.down || st.held)) return true;
+            cur = ((View) cur).getParent();
+        }
+        return false;
+    }
+
     private static WidgetHoldState getWidgetHoldState(View v) {
         WidgetHoldState st = WIDGET_HOLD_STATES.get(v);
         if (st == null) {
@@ -136,11 +165,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             @Override
             public void onAnimationUpdate(ValueAnimator animation) {
                 float t = (Float) animation.getAnimatedValue();
-                // Closed-form underdamped spring response (zeta ~0.44, omega ~14 rad/s)
-                float spring = 1f - (float) (Math.exp(-5.4 * t) * Math.cos(12.2 * t));
+                // Closed-form underdamped spring response (zeta ~0.42, lively jelly wiggle)
+                float spring = 1f - (float) (Math.exp(-5.0 * t) * Math.cos(13.0 * t));
                 float sx = startSX + (targetSX - startSX) * spring;
                 float sy = startSY + (targetSY - startSY) * spring;
-                float m = startM + (targetMilky - startM) * Math.min(1f, t * 1.4f);
+                float m = startM + (targetMilky - startM) * Math.min(1f, t * 1.6f);
                 st.currentScaleX = sx;
                 st.currentScaleY = sy;
                 st.currentMilky = m;
@@ -164,46 +193,61 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     try {
-                        if (WIDGET_VIEWS.isEmpty() || !Kyant0ClockRenderer.isWidgetElasticHoldEnabled()) return;
+                        if (!Kyant0ClockRenderer.isWidgetElasticHoldEnabled()) return;
                         if (!(param.thisObject instanceof View) || param.args == null || param.args.length < 1) return;
                         if (!(param.args[0] instanceof MotionEvent)) return;
-                        final View v = (View) param.thisObject;
-                        if (!WIDGET_VIEWS.contains(v)) return;
+                        final View rawV = (View) param.thisObject;
+                        if (!WIDGET_VIEWS.contains(rawV) && !isKeyguardWidgetView(rawV)) return;
+                        final View v = resolveWidgetRoot(rawV);
                         final MotionEvent ev = (MotionEvent) param.args[0];
                         final int act = ev.getActionMasked();
                         final WidgetHoldState st = getWidgetHoldState(v);
 
                         if (act == MotionEvent.ACTION_DOWN) {
+                            if (st.down) return; // child already bubbled down to this root
                             st.down = true;
                             st.held = false;
                             st.downRawX = ev.getRawX();
                             st.downRawY = ev.getRawY();
                             if (st.holdRunnable != null) v.removeCallbacks(st.holdRunnable);
+                            if (sDebugLogCount < 40) {
+                                sDebugLogCount++;
+                                Kyant0ClockRenderer.logDiag(v.getContext(),
+                                        "HOLD_DOWN root=" + v.getClass().getSimpleName()
+                                                + " raw=" + rawV.getClass().getSimpleName());
+                            }
                             st.holdRunnable = new Runnable() {
                                 @Override
                                 public void run() {
                                     if (!st.down || !Kyant0ClockRenderer.isWidgetElasticHoldEnabled()) return;
                                     st.held = true;
                                     v.setAlpha(1.0f);
-                                    animateWidgetElastic(v, st, 1.055f, 0.965f, 1.0f, 520L);
+                                    if (sDebugLogCount < 40) {
+                                        sDebugLogCount++;
+                                        Kyant0ClockRenderer.logDiag(v.getContext(),
+                                                "HOLD_FIRE root=" + v.getClass().getSimpleName());
+                                    }
+                                    // Kyant0 elastic liquid-glass stretch & subtle milky translucent lift (ONLY on hold!)
+                                    animateWidgetElastic(v, st, 1.08f, 0.94f, 1.0f, 540L);
                                 }
                             };
                             v.postDelayed(st.holdRunnable, WIDGET_HOLD_DELAY_MS);
                         } else if (act == MotionEvent.ACTION_MOVE && st.held) {
                             float dx = (ev.getRawX() - st.downRawX);
                             float dy = (ev.getRawY() - st.downRawY);
-                            float maxPull = 14f;
-                            float tx = Math.max(-maxPull, Math.min(maxPull, dx * 0.14f));
-                            float ty = Math.max(-maxPull, Math.min(maxPull, dy * 0.14f));
+                            float maxPull = 16f;
+                            float tx = Math.max(-maxPull, Math.min(maxPull, dx * 0.16f));
+                            float ty = Math.max(-maxPull, Math.min(maxPull, dy * 0.16f));
                             v.setTranslationX(tx);
                             v.setTranslationY(ty);
-                            float stretchBias = Math.max(-0.04f, Math.min(0.04f, (Math.abs(dx) - Math.abs(dy)) * 0.0005f));
-                            v.setScaleX(1.055f + stretchBias);
-                            v.setScaleY(0.965f - stretchBias);
+                            float stretchBias = Math.max(-0.045f, Math.min(0.045f, (Math.abs(dx) - Math.abs(dy)) * 0.0006f));
+                            v.setScaleX(1.08f + stretchBias);
+                            v.setScaleY(0.94f - stretchBias);
                             st.currentScaleX = v.getScaleX();
                             st.currentScaleY = v.getScaleY();
                             v.invalidate();
                         } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                            if (!st.down && !st.held) return;
                             st.down = false;
                             if (st.holdRunnable != null) {
                                 v.removeCallbacks(st.holdRunnable);
@@ -211,8 +255,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             }
                             if (st.held) {
                                 st.held = false;
-                                v.animate().translationX(0f).translationY(0f).setDuration(280L).start();
-                                animateWidgetElastic(v, st, 1.0f, 1.0f, 0.0f, 560L);
+                                v.animate().translationX(0f).translationY(0f).setDuration(300L).start();
+                                animateWidgetElastic(v, st, 1.0f, 1.0f, 0.0f, 580L);
                             }
                         }
                     } catch (Throwable ignored) {}
@@ -220,7 +264,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable ignored) {}
 
-        // Prevent Vivo's stock greyed-out alpha dimming while user holds a widget
+        // Prevent Vivo's stock greyed-out alpha dimming on the widget root OR any child while pressed/held
         try {
             XposedBridge.hookAllMethods(View.class, "setAlpha", new XC_MethodHook() {
                 @Override
@@ -229,9 +273,10 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         if (WIDGET_HOLD_STATES.isEmpty() || !Kyant0ClockRenderer.isWidgetElasticHoldEnabled()) return;
                         if (!(param.thisObject instanceof View) || param.args == null || param.args.length < 1) return;
                         if (!(param.args[0] instanceof Float)) return;
+                        float alpha = (Float) param.args[0];
+                        if (alpha >= 0.96f) return;
                         View v = (View) param.thisObject;
-                        WidgetHoldState st = WIDGET_HOLD_STATES.get(v);
-                        if (st != null && st.held && (Float) param.args[0] < 0.96f) {
+                        if (isWidgetHoldActiveFor(v)) {
                             param.args[0] = 1.0f;
                         }
                     } catch (Throwable ignored) {}
@@ -1201,6 +1246,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if (!(param.args[0] instanceof View)) return;
                             View v = (View) param.args[0];
                             WIDGET_VIEWS.add(v);
+                            View root = resolveWidgetRoot(v);
+                            if (root != null) WIDGET_VIEWS.add(root);
                             ensureWidgetHoldHooks();
                             if (param.args[2] != null) {
                                 Kyant0ClockRenderer.applyUniformsIfTracked(param.args[2], null);
