@@ -61,9 +61,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static final float SWIPE_GAIN = 4.20f;
     private static final float TOUCH_TAP_DAMP_DP = 12f;
 
-    // Kyant0 Liquid Glass Disc Shader (v8-studio):
+    // Kyant0 Liquid Glass Disc Shader (v9-hwblur):
+    // - Samples pre-blurred HW RenderEffect Gaussian wallpaper (0 lines, 0 ghosting, 1 tap!)
     // - Exact Kyant0 circleMap meniscus dome refraction + center depth bend
-    // - Lightweight 9-tap circular frost blur (0 extra taps when uBlurRadius <= 0.25)
     // - Chromatic dispersion along the curved bevel, vibrance, tint, 3D inner depth shadow
     // - Subtle Fresnel top-left specular + bottom-right caustic bounce, reactive to touch
     private static final String AGSL_PLAIN_REFRACTION =
@@ -89,21 +89,8 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "}\n" +
             "\n" +
             "half4 sampleKyantFrost(float2 uv, float rPx) {\n" +
-            "    if (rPx <= 0.25) {\n" +
-            "        return uWallpaper.eval(uv);\n" +
-            "    }\n" +
-            "    float r = min(rPx, 24.0);\n" +
-            "    float d = r * 0.7071;\n" +
-            "    half4 acc = uWallpaper.eval(uv) * half(0.28);\n" +
-            "    acc += uWallpaper.eval(uv + float2( r,  0.0)) * half(0.09);\n" +
-            "    acc += uWallpaper.eval(uv + float2(-r,  0.0)) * half(0.09);\n" +
-            "    acc += uWallpaper.eval(uv + float2( 0.0,  r)) * half(0.09);\n" +
-            "    acc += uWallpaper.eval(uv + float2( 0.0, -r)) * half(0.09);\n" +
-            "    acc += uWallpaper.eval(uv + float2( d,  d)) * half(0.09);\n" +
-            "    acc += uWallpaper.eval(uv + float2(-d,  d)) * half(0.09);\n" +
-            "    acc += uWallpaper.eval(uv + float2( d, -d)) * half(0.09);\n" +
-            "    acc += uWallpaper.eval(uv + float2(-d, -d)) * half(0.09);\n" +
-            "    return acc;\n" +
+            "    // Wallpaper shader is already smoothly Gaussian-blurred on GPU at exact uBlurRadius!\n" +
+            "    return uWallpaper.eval(uv);\n" +
             "}\n" +
             "\n" +
             "half4 main(float2 fragCoord) {\n" +
@@ -204,12 +191,14 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         final int x;
         final int y;
         final int size;
+        final float blurPx;
         final Bitmap bitmap;
 
-        CachedPatch(int x, int y, int size, Bitmap bitmap) {
+        CachedPatch(int x, int y, int size, float blurPx, Bitmap bitmap) {
             this.x = x;
             this.y = y;
             this.size = size;
+            this.blurPx = blurPx;
             this.bitmap = bitmap;
         }
     }
@@ -244,6 +233,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static volatile Bitmap sWallpaperBitmap = null;
     private static volatile Bitmap sScaledWallpaperBitmap = null;
     private static volatile BitmapShader sWallpaperShader = null;
+    private static volatile Bitmap sBlurredWallpaperBitmap = null;
+    private static volatile BitmapShader sBlurredWallpaperShader = null;
+    private static volatile float sBlurredForPx = -1f;
     private static volatile int sScaledW = 0;
     private static volatile int sScaledH = 0;
     private static volatile boolean sWallpaperFromRootView = false;
@@ -332,6 +324,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         sWallpaperBitmap = null;
         sScaledWallpaperBitmap = null;
         sWallpaperShader = null;
+        sBlurredWallpaperBitmap = null;
+        sBlurredWallpaperShader = null;
+        sBlurredForPx = -1f;
         sScaledW = 0;
         sScaledH = 0;
         sWallpaperFromRootView = false;
@@ -544,6 +539,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static Bitmap getOrRenderBlurredPatch(View v, int patchSize) {
         if (v == null || patchSize <= 0) return null;
 
+        float blurPx = Kyant0ClockRenderer.getShortcutBlurPx();
         int[] loc = new int[2];
         v.getLocationOnScreen(loc);
         int screenW = v.getResources() != null ? v.getResources().getDisplayMetrics().widthPixels : 1080;
@@ -560,7 +556,8 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 && !cached.bitmap.isRecycled()
                 && cached.x == clampedX
                 && cached.y == clampedY
-                && cached.size == patchSize) {
+                && cached.size == patchSize
+                && Math.abs(cached.blurPx - blurPx) < 0.25f) {
             return cached.bitmap;
         }
 
@@ -570,7 +567,8 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         float scaleX = (float) wp.getWidth() / (float) screenW;
         float scaleY = (float) wp.getHeight() / (float) screenH;
 
-        int pad = Math.round(BLUR_SIGMA * 2.5f);
+        int boxR = blurPx <= 0.25f ? 0 : Math.max(1, Math.min(22, Math.round(blurPx * 0.65f)));
+        int pad = Math.round(boxR * 2.5f);
         int srcLeft = Math.max(0, Math.round((clampedX - pad) * scaleX));
         int srcTop = Math.max(0, Math.round((clampedY - pad) * scaleY));
         int srcRight = Math.min(wp.getWidth(), Math.round((clampedX + patchSize + pad) * scaleX));
@@ -582,13 +580,15 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
         Canvas tc = new Canvas(target);
         tc.drawBitmap(cropped, null, new Rect(0, 0, target.getWidth(), target.getHeight()), BLUR_PAINT);
-        fastBoxBlurInPlace(target, 7);
+        if (boxR > 0) {
+            fastBoxBlurInPlace(target, boxR);
+        }
 
         if (cropped != wp) cropped.recycle();
-        Bitmap finalPatch = Bitmap.createBitmap(target, pad, pad, patchSize, patchSize);
-        target.recycle();
+        Bitmap finalPatch = pad > 0 ? Bitmap.createBitmap(target, pad, pad, patchSize, patchSize) : target;
+        if (pad > 0) target.recycle();
 
-        PATCH_CACHE.put(v, new CachedPatch(clampedX, clampedY, patchSize, finalPatch));
+        PATCH_CACHE.put(v, new CachedPatch(clampedX, clampedY, patchSize, blurPx, finalPatch));
         return finalPatch;
     }
 
@@ -842,11 +842,122 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             sScaledW = screenW;
             sScaledH = screenH;
             sWallpaperShader = new BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            sBlurredWallpaperBitmap = null;
+            sBlurredWallpaperShader = null;
+            sBlurredForPx = -1f;
             return sWallpaperShader;
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": ensureScreenWallpaperShader err: " + t);
             return null;
         }
+    }
+
+    /**
+     * Produces a truly smooth Gaussian-blurred wallpaper BitmapShader matching the exact
+     * Shortcut Frost Blur slider (0..32 px) using Skia's hardware RenderEffect pyramid at
+     * half-res (0 lines, 0 ghosting, 1 tap in AGSL, ultra-low GPU load on Adreno 613).
+     * Regenerates ONLY when the user moves the slider or wallpaper changes.
+     */
+    private static synchronized BitmapShader ensureBlurredWallpaperShader(View anchorView, float blurPx) {
+        BitmapShader crisp = ensureScreenWallpaperShader(anchorView);
+        if (crisp == null) return null;
+        if (blurPx <= 0.25f) return crisp;
+
+        Bitmap base = sScaledWallpaperBitmap;
+        if (base == null || base.isRecycled()) return crisp;
+
+        if (sBlurredWallpaperShader != null
+                && sBlurredWallpaperBitmap != null
+                && !sBlurredWallpaperBitmap.isRecycled()
+                && Math.abs(sBlurredForPx - blurPx) < 0.25f) {
+            return sBlurredWallpaperShader;
+        }
+
+        int fullW = base.getWidth();
+        int fullH = base.getHeight();
+        int halfW = Math.max(64, fullW / 2);
+        int halfH = Math.max(64, fullH / 2);
+        // Smooth perceptual sigma mapped directly from 1..32 px slider
+        float sigma = Math.max(0.8f, blurPx * 0.58f);
+
+        Bitmap blurredHalf = null;
+        String mode = "HW";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ImageReader reader = null;
+            HardwareRenderer renderer = null;
+            try {
+                reader = ImageReader.newInstance(
+                        halfW, halfH, PixelFormat.RGBA_8888, 1,
+                        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
+                renderer = new HardwareRenderer();
+                renderer.setSurface(reader.getSurface());
+
+                RenderNode node = new RenderNode("ShortcutWpBlur");
+                node.setPosition(0, 0, halfW, halfH);
+                node.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
+                        sigma, sigma, Shader.TileMode.CLAMP));
+
+                android.graphics.RecordingCanvas rc = node.beginRecording(halfW, halfH);
+                rc.drawBitmap(base, null, new Rect(0, 0, halfW, halfH), BLUR_PAINT);
+                node.endRecording();
+
+                renderer.setContentRoot(node);
+                renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
+
+                Image img = reader.acquireLatestImage();
+                if (img != null) {
+                    try {
+                        HardwareBuffer hb = img.getHardwareBuffer();
+                        if (hb != null) {
+                            Bitmap hw = Bitmap.wrapHardwareBuffer(hb, null);
+                            if (hw != null) {
+                                blurredHalf = hw.copy(Bitmap.Config.ARGB_8888, false);
+                                hw.recycle();
+                            }
+                            hb.close();
+                        }
+                    } finally {
+                        img.close();
+                    }
+                }
+            } catch (Throwable ignored) {
+                blurredHalf = null;
+            } finally {
+                if (renderer != null) {
+                    try { renderer.destroy(); } catch (Throwable ignored) {}
+                }
+                if (reader != null) {
+                    try { reader.close(); } catch (Throwable ignored) {}
+                }
+            }
+        }
+
+        if (blurredHalf == null) {
+            mode = "SW";
+            try {
+                blurredHalf = Bitmap.createScaledBitmap(base, halfW, halfH, true);
+                int r = Math.max(1, Math.min(20, Math.round(sigma * 0.9f)));
+                fastBoxBlurInPlace(blurredHalf, r);
+            } catch (Throwable ignored) {
+                return crisp;
+            }
+        }
+
+        BitmapShader bs = new BitmapShader(blurredHalf, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        Matrix mat = new Matrix();
+        mat.setScale((float) fullW / (float) halfW, (float) fullH / (float) halfH);
+        bs.setLocalMatrix(mat);
+
+        Bitmap old = sBlurredWallpaperBitmap;
+        sBlurredWallpaperBitmap = blurredHalf;
+        sBlurredWallpaperShader = bs;
+        sBlurredForPx = blurPx;
+        if (old != null && old != blurredHalf && !old.isRecycled()) {
+            try { old.recycle(); } catch (Throwable ignored) {}
+        }
+        Kyant0ClockRenderer.logDiag(anchorView != null ? anchorView.getContext() : null,
+                "SC_BLUR mode=" + mode + " px=" + blurPx + " sigma=" + sigma);
+        return bs;
     }
 
     private static void applyShortcutKyantUniforms(RuntimeShader shader, BitmapShader wpShader,
@@ -955,7 +1066,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         float posX = loc[0] + left;
         float posY = loc[1] + top;
 
-        BitmapShader wpShader = ensureScreenWallpaperShader(v);
+        BitmapShader wpShader = ensureBlurredWallpaperShader(v, Kyant0ClockRenderer.getShortcutBlurPx());
         RuntimeShader shader = Kyant0ClockRenderer.isShortcutEnabled() ? getRefractionShader() : null;
 
         if (wpShader != null && shader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

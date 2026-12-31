@@ -729,6 +729,25 @@ public final class Kyant0ClockRenderer {
     public static float getShortcutTintOpacity()      { refreshCacheIfNeeded(); return sSTint; }
     public static float getShortcutVibrance()         { refreshCacheIfNeeded(); return sSVib; }
 
+    public static float getShortcutBlurRatio() {
+        refreshCacheIfNeeded();
+        return clamp(sSBlur / 32f, 0f, 1f);
+    }
+
+    public static float getShortcutHardwareBlurStrength() {
+        refreshCacheIfNeeded();
+        if (sSBlur <= 0.25f) return 0f;
+        float r = clamp(sSBlur / 32f, 0f, 1f);
+        return clamp(r * r * 0.42f, 0f, 0.45f);
+    }
+
+    public static int getShortcutHardwareBlurIterations(int stockIter) {
+        refreshCacheIfNeeded();
+        if (sSBlur <= 2.0f) return 0;
+        if (sSBlur <= 16f) return Math.min(Math.max(stockIter, 1), 1);
+        return Math.min(Math.max(stockIter, 1), 2);
+    }
+
     // Widget blur getters (independent of Clock!)
     public static float getWidgetBlurPx() {
         refreshCacheIfNeeded();

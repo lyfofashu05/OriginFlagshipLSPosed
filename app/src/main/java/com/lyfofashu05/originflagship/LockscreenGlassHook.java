@@ -106,8 +106,22 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         return false;
     }
 
+    private static boolean isKeyguardShortcutView(View v) {
+        if (v == null) return false;
+        Object cur = v;
+        for (int depth = 0; depth < 6 && cur instanceof View; depth++) {
+            String cn = cur.getClass().getName().toLowerCase(Locale.ROOT);
+            if (cn.contains("shortcuticon") || cn.contains("quicktoolview")
+                    || cn.contains("keyguard.tools")) {
+                return true;
+            }
+            cur = ((View) cur).getParent();
+        }
+        return false;
+    }
+
     private static boolean isKeyguardTimeOrWidgetView(View v) {
-        return isKeyguardTimeView(v) || isKeyguardWidgetView(v);
+        return isKeyguardTimeView(v) || isKeyguardWidgetView(v) || isKeyguardShortcutView(v);
     }
 
     private static boolean containsClockDescendant(View v, int depth) {
@@ -907,7 +921,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     }
                 });
 
-                // Cap heavy blur radius on Heads-Up popups; drive native clock/widget pre-blur independently from Studio sliders
+                // Cap heavy blur radius on Heads-Up popups; drive native clock/widget/shortcut pre-blur independently from Studio sliders
                 for (Method m : vivoViewImpl.getDeclaredMethods()) {
                     if (m.isSynthetic() || m.isBridge()) continue;
                     String mName = m.getName();
@@ -922,13 +936,17 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                     try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
                                     if (v instanceof View && param.args != null) {
                                         View view = (View) v;
-                                        boolean isWidget = isKeyguardWidgetView(view);
-                                        boolean isClock = !isWidget && isKeyguardTimeView(view);
-                                        if ((isWidget && Kyant0ClockRenderer.isWidgetEnabled())
+                                        boolean isShortcut = isKeyguardShortcutView(view);
+                                        boolean isWidget = !isShortcut && isKeyguardWidgetView(view);
+                                        boolean isClock = !isShortcut && !isWidget && isKeyguardTimeView(view);
+                                        if ((isShortcut && Kyant0ClockRenderer.isShortcutEnabled())
+                                                || (isWidget && Kyant0ClockRenderer.isWidgetEnabled())
                                                 || (isClock && Kyant0ClockRenderer.isEnabled())) {
-                                            float ratio = isWidget
-                                                    ? Kyant0ClockRenderer.getWidgetBlurRatio()
-                                                    : Kyant0ClockRenderer.getBlurRatio();
+                                            float ratio = isShortcut
+                                                    ? Kyant0ClockRenderer.getShortcutBlurRatio()
+                                                    : (isWidget
+                                                        ? Kyant0ClockRenderer.getWidgetBlurRatio()
+                                                        : Kyant0ClockRenderer.getBlurRatio());
                                             for (int i = 0; i < param.args.length; i++) {
                                                 if (param.args[i] instanceof Integer) {
                                                     param.args[i] = Math.round((Integer) param.args[i] * ratio);
@@ -963,18 +981,23 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
                             if (!(v instanceof View)) return;
                             View view = (View) v;
-                            boolean isWidget = isKeyguardWidgetView(view);
-                            boolean isClock = !isWidget && isKeyguardTimeView(view);
-                            if ((isWidget && Kyant0ClockRenderer.isWidgetEnabled())
+                            boolean isShortcut = isKeyguardShortcutView(view);
+                            boolean isWidget = !isShortcut && isKeyguardWidgetView(view);
+                            boolean isClock = !isShortcut && !isWidget && isKeyguardTimeView(view);
+                            if ((isShortcut && Kyant0ClockRenderer.isShortcutEnabled())
+                                    || (isWidget && Kyant0ClockRenderer.isWidgetEnabled())
                                     || (isClock && Kyant0ClockRenderer.isEnabled())) {
                                 int orig = (Integer) param.args[0];
-                                int targetIter = isWidget
-                                        ? Kyant0ClockRenderer.getWidgetHardwareBlurIterations(orig)
-                                        : Kyant0ClockRenderer.getHardwareBlurIterations(orig);
-                                if (sDebugLogCount < 20) {
+                                int targetIter = isShortcut
+                                        ? Kyant0ClockRenderer.getShortcutHardwareBlurIterations(orig)
+                                        : (isWidget
+                                            ? Kyant0ClockRenderer.getWidgetHardwareBlurIterations(orig)
+                                            : Kyant0ClockRenderer.getHardwareBlurIterations(orig));
+                                if (sDebugLogCount < 24) {
                                     sDebugLogCount++;
                                     Kyant0ClockRenderer.logDiag(view.getContext(),
-                                            "HW_BLUR iter widget=" + isWidget + " " + orig + "->" + targetIter);
+                                            "HW_BLUR iter shortcut=" + isShortcut + " widget=" + isWidget
+                                                    + " " + orig + "->" + targetIter);
                                 }
                                 param.args[0] = targetIter;
                             }
@@ -982,8 +1005,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     });
                 } catch (Throwable ignored) {}
 
-                // Framework-level blur gates: Clock & Widgets have independent Kyant0 controls
-                // Strictly scoped to keyguard clock & widget views — QS/Control Center/Notifications untouched!
+                // Framework-level blur gates: Clock, Widgets & Shortcuts have independent Kyant0 controls
+                // Strictly scoped to keyguard clock/widget/shortcut views — QS/Control Center/Notifications untouched!
                 for (final String blurFn : new String[]{"setMaterialCustomized", "setBlurCustomized", "setWindowBlurCustomized"}) {
                     try {
                         XposedBridge.hookAllMethods(vivoViewImpl, blurFn, new XC_MethodHook() {
@@ -995,29 +1018,34 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                 try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
                                 if (!(v instanceof View)) return;
                                 View view = (View) v;
-                                boolean isWidget = isKeyguardWidgetView(view);
-                                boolean isClock = !isWidget && isKeyguardTimeView(view);
+                                boolean isShortcut = isKeyguardShortcutView(view);
+                                boolean isWidget = !isShortcut && isKeyguardWidgetView(view);
+                                boolean isClock = !isShortcut && !isWidget && isKeyguardTimeView(view);
+                                if (isShortcut && !Kyant0ClockRenderer.isShortcutEnabled()) return;
                                 if (isWidget && !Kyant0ClockRenderer.isWidgetEnabled()) return;
                                 if (isClock && !Kyant0ClockRenderer.isEnabled()) return;
-                                if (!isWidget && !isClock) return;
+                                if (!isShortcut && !isWidget && !isClock) return;
                                 float orig = (Float) param.args[0];
-                                float hwStrength = isWidget
-                                        ? Kyant0ClockRenderer.getWidgetHardwareBlurStrength()
-                                        : Kyant0ClockRenderer.getHardwareBlurStrength();
-                                float target = isWidget ? hwStrength : Math.min(orig, hwStrength);
+                                float hwStrength = isShortcut
+                                        ? Kyant0ClockRenderer.getShortcutHardwareBlurStrength()
+                                        : (isWidget
+                                            ? Kyant0ClockRenderer.getWidgetHardwareBlurStrength()
+                                            : Kyant0ClockRenderer.getHardwareBlurStrength());
+                                float target = (isWidget || isShortcut) ? hwStrength : Math.min(orig, hwStrength);
                                 param.args[0] = target;
-                                if (sDebugLogCount < 32) {
+                                if (sDebugLogCount < 36) {
                                     sDebugLogCount++;
                                     Kyant0ClockRenderer.logDiag(view.getContext(),
                                             "FW_BLUR " + blurFn + " view=" + view.getClass().getSimpleName()
-                                                    + " widget=" + isWidget + " f0=" + orig + "->" + target);
+                                                    + " sc=" + isShortcut + " widget=" + isWidget
+                                                    + " f0=" + orig + "->" + target);
                                 }
                             }
                         });
                     } catch (Throwable ignored) {}
                 }
 
-                // Prevent framework from downsampling widget/clock uBackground when Frost Blur <= 2px
+                // Prevent framework from downsampling widget/clock/shortcut uBackground when Frost Blur <= 2px
                 for (final String scaleFn : new String[]{"setVibrancyScaleFix", "setBlurScale", "setBlurBackgroundScale"}) {
                     try {
                         XposedBridge.hookAllMethods(vivoViewImpl, scaleFn, new XC_MethodHook() {
@@ -1029,9 +1057,13 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                 try { v = XposedHelpers.getObjectField(param.thisObject, "mView"); } catch (Throwable ignored) {}
                                 if (!(v instanceof View)) return;
                                 View view = (View) v;
-                                boolean isWidget = isKeyguardWidgetView(view);
-                                boolean isClock = !isWidget && isKeyguardTimeView(view);
-                                if (isWidget && Kyant0ClockRenderer.isWidgetEnabled()
+                                boolean isShortcut = isKeyguardShortcutView(view);
+                                boolean isWidget = !isShortcut && isKeyguardWidgetView(view);
+                                boolean isClock = !isShortcut && !isWidget && isKeyguardTimeView(view);
+                                if (isShortcut && Kyant0ClockRenderer.isShortcutEnabled()
+                                        && Kyant0ClockRenderer.getShortcutBlurPx() <= 2.0f) {
+                                    param.args[0] = 1.0f;
+                                } else if (isWidget && Kyant0ClockRenderer.isWidgetEnabled()
                                         && Kyant0ClockRenderer.getWidgetBlurPx() <= 2.0f) {
                                     param.args[0] = 1.0f;
                                 } else if (isClock && Kyant0ClockRenderer.isEnabled()
