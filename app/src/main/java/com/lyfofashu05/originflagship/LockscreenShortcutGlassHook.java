@@ -187,10 +187,10 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    return uIcon.eval(clamp(warped, vec2(0.0), maxCoord));\n" +
             "}\n";
 
-    // Kyant0 Rounded-Rect / Capsule Liquid Glass Shader for Lockscreen Notification Cards & Collapsed Pill:
-    // - Reuses the exact same cached HW RenderEffect Gaussian wallpaper (1 tap, zero lines, zero lag!)
-    // - Analytic sdRoundedBox SDF with smooth AA edges, circleMap bevel meniscus, dome depth bend,
-    //   RGB chromatic dispersion, vibrance, tint, 3D inner bottom shadow, and crisp TL/BR Fresnel rim.
+    // Kyant0 Rounded-Rect / Capsule Liquid Glass Shader (v2-prod):
+    // - Smooth continuous finite-difference SDF normal (ZERO diagonal seam, ZERO vertical smear!)
+    // - Optical meniscus refraction concentrated in the curved bevel (crystal-readable center!)
+    // - Exact rounded-corner AA mask matching actual card bounds + subtle crisp Fresnel rim
     private static final String AGSL_KYANT0_ROUNDED_RECT =
             "uniform shader uWallpaper;\n" +
             "uniform float2 uViewPos;\n" +
@@ -223,34 +223,31 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float2 p = fragCoord - center;\n" +
             "    float sd = kyantSdRoundBox(p, halfSize, cr);\n" +
             "    float edgePx = -sd;\n" +
-            "    float aaW = max(1.0, uEdgeSharp * 0.72);\n" +
+            "    float aaW = max(1.2, uEdgeSharp * 0.78);\n" +
             "    float aa = smoothstep(0.0, aaW, edgePx);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "\n" +
-            "    // Analytic SDF outward normal (exact, zero banding, zero staircase!)\n" +
-            "    float2 q = abs(p) - halfSize + float2(cr);\n" +
-            "    float2 rawN = float2(0.0);\n" +
-            "    if (q.x > 0.0 && q.y > 0.0) {\n" +
-            "        rawN = normalize(q);\n" +
-            "    } else if (q.x > q.y) {\n" +
-            "        rawN = float2(1.0, 0.0);\n" +
-            "    } else {\n" +
-            "        rawN = float2(0.0, 1.0);\n" +
-            "    }\n" +
-            "    float2 norm = float2(p.x < 0.0 ? -rawN.x : rawN.x, p.y < 0.0 ? -rawN.y : rawN.y);\n" +
+            "    // Continuous finite-difference SDF outward normal (completely eliminates corner/diagonal seams!)\n" +
+            "    float e = 1.5;\n" +
+            "    float gx = kyantSdRoundBox(p + float2(e, 0.0), halfSize, cr) - kyantSdRoundBox(p - float2(e, 0.0), halfSize, cr);\n" +
+            "    float gy = kyantSdRoundBox(p + float2(0.0, e), halfSize, cr) - kyantSdRoundBox(p - float2(0.0, e), halfSize, cr);\n" +
+            "    float2 g = float2(gx, gy);\n" +
+            "    float gLen = length(g);\n" +
+            "    float2 norm = gLen > 0.0001 ? (g / gLen) : float2(0.0, 1.0);\n" +
             "\n" +
             "    float minHalf = max(min(halfSize.x, halfSize.y), 1.0);\n" +
-            "    float bandSpan = max(minHalf * clamp(uBand, 0.14, 0.90) * 0.75, 10.0);\n" +
+            "    float bandSpan = clamp(minHalf * (0.28 + clamp(uBand, 0.14, 1.0) * 0.42), 14.0, 48.0);\n" +
             "    float bevelT = clamp(edgePx / bandSpan, 0.0, 1.0);\n" +
             "    float rimPull = kyantRR_circleMap(bevelT);\n" +
-            "    float dome = clamp(1.0 - edgePx / max(minHalf, 1.0), 0.0, 1.0);\n" +
-            "    float refrGain = clamp(uRefraction, 0.0, 2.2);\n" +
-            "    float pullPx = (rimPull * 0.44 + pow(dome, 1.8) * 0.18 * clamp(uDepth, 0.0, 1.5)) * minHalf * refrGain;\n" +
+            "    float refrGain = clamp(uRefraction, 0.0, 1.8);\n" +
+            "    // Capped smooth bezel displacement — ZERO vertical stripe folding, crystal readable center!\n" +
+            "    float maxPull = min(bandSpan * 0.36, 22.0);\n" +
+            "    float pullPx = maxPull * refrGain * (rimPull * rimPull);\n" +
             "    float2 baseUv = uViewPos + fragCoord - norm * pullPx;\n" +
             "\n" +
-            "    float caPx = (rimPull * 0.8 + dome * 0.2) * minHalf * uDispersion * 6.5;\n" +
+            "    float caPx = (rimPull * rimPull) * min(uDispersion * 260.0, 6.5);\n" +
             "    half3 glass;\n" +
-            "    if (caPx > 0.2) {\n" +
+            "    if (caPx > 0.25) {\n" +
             "        half rCh = uWallpaper.eval(baseUv + norm * caPx).r;\n" +
             "        half gCh = uWallpaper.eval(baseUv).g;\n" +
             "        half bCh = uWallpaper.eval(baseUv - norm * caPx).b;\n" +
@@ -261,22 +258,22 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "\n" +
             "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
             "    glass = clamp(mix(half3(luma), glass, half(clamp(uVibrance, 0.4, 2.2))), half3(0.0), half3(1.0));\n" +
-            "    half3 bodyTint = uIsDark > 0.5 ? half3(0.07, 0.10, 0.15) : half3(0.97, 0.99, 1.0);\n" +
-            "    glass = mix(glass, bodyTint, half(clamp(uTint, 0.0, 0.45) + 0.06));\n" +
+            "    half3 bodyTint = uIsDark > 0.5 ? half3(0.08, 0.11, 0.16) : half3(0.96, 0.98, 1.0);\n" +
+            "    glass = mix(glass, bodyTint, half(clamp(uTint, 0.0, 0.45)));\n" +
             "\n" +
             "    // Subtle 3D inner bottom depth shadow\n" +
-            "    float shAmt = (1.0 - smoothstep(0.0, minHalf * 0.42, edgePx)) * clamp(norm.y * 0.5 + 0.5, 0.0, 1.0);\n" +
-            "    glass *= half(1.0 - shAmt * 0.11 * clamp(uDepth, 0.0, 1.5));\n" +
+            "    float shAmt = (1.0 - smoothstep(0.0, minHalf * 0.48, edgePx)) * clamp(norm.y * 0.5 + 0.5, 0.0, 1.0);\n" +
+            "    glass *= half(1.0 - shAmt * 0.10 * clamp(uDepth, 0.0, 1.5));\n" +
             "\n" +
-            "    // Crisp diagonal TL specular + BR caustic Fresnel rim\n" +
-            "    float sharpOuter = smoothstep(max(1.2, uEdgeSharp * 0.85), 0.0, edgePx);\n" +
-            "    float softInner  = smoothstep(bandSpan * 0.55, 1.2, edgePx) * (1.0 - smoothstep(1.2, 0.0, edgePx));\n" +
-            "    float tlArc = pow(max(0.0, dot(norm, normalize(float2(-0.7071, -0.7071)))), 2.6);\n" +
-            "    float brArc = pow(max(0.0, dot(norm, normalize(float2( 0.7071,  0.7071)))), 3.2);\n" +
-            "    float rimGain = clamp(uRim, 0.0, 2.5);\n" +
-            "    float arcW = (tlArc * 0.76 + brArc * 0.54 + 0.14) * rimGain;\n" +
-            "    half3 rimCol = half3(1.0, 0.99, 0.98) * half(tlArc + 0.15) + half3(0.86, 0.95, 1.0) * half(brArc);\n" +
-            "    glass += clamp(rimCol, half3(0.0), half3(1.2)) * half((sharpOuter * 0.70 + softInner * 0.22) * arcW);\n" +
+            "    // Ultra-clean hairline Fresnel specular rim (TL highlight + BR caustic bounce)\n" +
+            "    float outerHair = smoothstep(max(1.5, uEdgeSharp * 0.9), 0.0, edgePx);\n" +
+            "    float innerGlow = smoothstep(bandSpan * 0.45, 1.5, edgePx) * (1.0 - smoothstep(1.5, 0.0, edgePx));\n" +
+            "    float tlArc = pow(max(0.0, dot(norm, normalize(float2(-0.7071, -0.7071)))), 2.4);\n" +
+            "    float brArc = pow(max(0.0, dot(norm, normalize(float2( 0.7071,  0.7071)))), 2.8);\n" +
+            "    float rimGain = clamp(uRim, 0.0, 2.4);\n" +
+            "    float arcW = (tlArc * 0.72 + brArc * 0.50 + 0.18) * rimGain;\n" +
+            "    half3 rimCol = half3(1.0, 0.99, 0.98) * half(tlArc + 0.22) + half3(0.86, 0.95, 1.0) * half(brArc);\n" +
+            "    glass += clamp(rimCol, half3(0.0), half3(1.15)) * half((outerHair * 0.58 + innerGlow * 0.16) * arcW);\n" +
             "\n" +
             "    return half4(clamp(glass, 0.0, 1.0) * half(aa), half(aa));\n" +
             "}\n";
@@ -367,21 +364,22 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
     /**
      * Draws true Kyant0 Liquid Glass over a rounded-rect or capsule View (Lockscreen Notification
-     * cards & Collapsed notification pill), reusing the cached HW RenderEffect blurred wallpaper
-     * and driven 100% by the unified Widget master sliders!
+     * cards & Collapsed notification pill), reusing cached HW RenderEffect blurred wallpaper
+     * and driven 100% by the independent Notification sliders!
      */
-    public static boolean drawKyant0RoundedRectGlass(View bgView, Canvas canvas, float cornerRadiusPx) {
+    public static boolean drawKyant0RoundedRectGlass(View bgView, Canvas canvas,
+                                                     float topPx, float drawHeightPx, float cornerRadiusPx) {
         if (bgView == null || canvas == null || !canvas.isHardwareAccelerated()) return false;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false;
-        if (!Kyant0ClockRenderer.isWidgetEnabled()) return false;
+        if (!Kyant0ClockRenderer.isNotifEnabled()) return false;
         int w = bgView.getWidth();
-        int h = bgView.getHeight();
-        if (w <= 8 || h <= 8) return false;
+        float h = drawHeightPx > 8f ? drawHeightPx : (float) bgView.getHeight();
+        if (w <= 8 || h <= 8f) return false;
         try {
             initShadersIfNeeded();
             RuntimeShader shader = sRoundedRectShader;
             if (shader == null) return false;
-            BitmapShader wpShader = ensureBlurredWallpaperShader(bgView, Kyant0ClockRenderer.getWidgetBlurPx());
+            BitmapShader wpShader = ensureBlurredWallpaperShaderForNotif(bgView, Kyant0ClockRenderer.getNotifBlurPx());
             if (wpShader == null) return false;
 
             int[] loc = new int[2];
@@ -391,23 +389,27 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                     : Configuration.UI_MODE_NIGHT_YES;
             boolean isDark = (uiMode == Configuration.UI_MODE_NIGHT_YES);
 
+            float cr = Math.max(2f, Math.min(cornerRadiusPx, Math.min(w, h) * 0.5f));
             shader.setInputShader("uWallpaper", wpShader);
-            shader.setFloatUniform("uViewPos", (float) loc[0], (float) loc[1]);
-            shader.setFloatUniform("uSize", (float) w, (float) h);
-            shader.setFloatUniform("uCornerR", cornerRadiusPx);
-            shader.setFloatUniform("uRefraction", Kyant0ClockRenderer.getWidgetRefractionFactor());
-            shader.setFloatUniform("uBand", Kyant0ClockRenderer.getWidgetBevelBand());
-            shader.setFloatUniform("uDispersion", Kyant0ClockRenderer.getWidgetDispersionUv());
-            shader.setFloatUniform("uRim", Kyant0ClockRenderer.getWidgetRimStrength());
-            shader.setFloatUniform("uDepth", Kyant0ClockRenderer.getWidgetDepthStrength());
-            shader.setFloatUniform("uEdgeSharp", Kyant0ClockRenderer.getWidgetEdgeWidth());
-            shader.setFloatUniform("uTint", Kyant0ClockRenderer.getWidgetTintOpacity());
-            shader.setFloatUniform("uVibrance", Kyant0ClockRenderer.getWidgetVibrance());
+            shader.setFloatUniform("uViewPos", (float) loc[0], (float) loc[1] + topPx);
+            shader.setFloatUniform("uSize", (float) w, h);
+            shader.setFloatUniform("uCornerR", cr);
+            shader.setFloatUniform("uRefraction", Kyant0ClockRenderer.getNotifRefractionFactor());
+            shader.setFloatUniform("uBand", Kyant0ClockRenderer.getNotifBevelBand());
+            shader.setFloatUniform("uDispersion", Kyant0ClockRenderer.getNotifDispersionUv());
+            shader.setFloatUniform("uRim", Kyant0ClockRenderer.getNotifRimStrength());
+            shader.setFloatUniform("uDepth", Kyant0ClockRenderer.getNotifDepthStrength());
+            shader.setFloatUniform("uEdgeSharp", Kyant0ClockRenderer.getNotifEdgeWidth());
+            shader.setFloatUniform("uTint", Kyant0ClockRenderer.getNotifTintOpacity());
+            shader.setFloatUniform("uVibrance", Kyant0ClockRenderer.getNotifVibrance());
             shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
 
+            int save = canvas.save();
+            if (topPx != 0f) canvas.translate(0f, topPx);
             ROUNDED_GLASS_PAINT.setShader(shader);
-            canvas.drawRect(0f, 0f, (float) w, (float) h, ROUNDED_GLASS_PAINT);
+            canvas.drawRect(0f, 0f, (float) w, h, ROUNDED_GLASS_PAINT);
             ROUNDED_GLASS_PAINT.setShader(null);
+            canvas.restoreToCount(save);
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -996,6 +998,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             sBlurredWallpaperBitmap = null;
             sBlurredWallpaperShader = null;
             sBlurredForPx = -1f;
+            sNotifBlurredBitmap = null;
+            sNotifBlurredShader = null;
+            sNotifBlurredForPx = -1f;
             return sWallpaperShader;
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": ensureScreenWallpaperShader err: " + t);
@@ -1003,32 +1008,71 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
     }
 
-    /**
-     * Produces a truly smooth Gaussian-blurred wallpaper BitmapShader matching the exact
-     * Shortcut Frost Blur slider (0..32 px) using Skia's hardware RenderEffect pyramid at
-     * half-res (0 lines, 0 ghosting, 1 tap in AGSL, ultra-low GPU load on Adreno 613).
-     * Regenerates ONLY when the user moves the slider or wallpaper changes.
-     */
+    private static volatile Bitmap sNotifBlurredBitmap = null;
+    private static volatile BitmapShader sNotifBlurredShader = null;
+    private static volatile float sNotifBlurredForPx = -1f;
+
     private static synchronized BitmapShader ensureBlurredWallpaperShader(View anchorView, float blurPx) {
         BitmapShader crisp = ensureScreenWallpaperShader(anchorView);
         if (crisp == null) return null;
         if (blurPx <= 0.25f) return crisp;
-
-        Bitmap base = sScaledWallpaperBitmap;
-        if (base == null || base.isRecycled()) return crisp;
-
         if (sBlurredWallpaperShader != null
                 && sBlurredWallpaperBitmap != null
                 && !sBlurredWallpaperBitmap.isRecycled()
                 && Math.abs(sBlurredForPx - blurPx) < 0.25f) {
             return sBlurredWallpaperShader;
         }
+        Bitmap[] outBmp = new Bitmap[1];
+        BitmapShader bs = buildBlurredWallpaperShader(anchorView, crisp, blurPx, "SC_BLUR", outBmp);
+        if (bs != null && outBmp[0] != null) {
+            Bitmap old = sBlurredWallpaperBitmap;
+            sBlurredWallpaperBitmap = outBmp[0];
+            sBlurredWallpaperShader = bs;
+            sBlurredForPx = blurPx;
+            if (old != null && old != outBmp[0] && !old.isRecycled()) {
+                try { old.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return bs != null ? bs : crisp;
+    }
+
+    private static synchronized BitmapShader ensureBlurredWallpaperShaderForNotif(View anchorView, float blurPx) {
+        BitmapShader crisp = ensureScreenWallpaperShader(anchorView);
+        if (crisp == null) return null;
+        if (blurPx <= 0.25f) return crisp;
+        if (sNotifBlurredShader != null
+                && sNotifBlurredBitmap != null
+                && !sNotifBlurredBitmap.isRecycled()
+                && Math.abs(sNotifBlurredForPx - blurPx) < 0.25f) {
+            return sNotifBlurredShader;
+        }
+        Bitmap[] outBmp = new Bitmap[1];
+        BitmapShader bs = buildBlurredWallpaperShader(anchorView, crisp, blurPx, "NOTIF_BLUR", outBmp);
+        if (bs != null && outBmp[0] != null) {
+            Bitmap old = sNotifBlurredBitmap;
+            sNotifBlurredBitmap = outBmp[0];
+            sNotifBlurredShader = bs;
+            sNotifBlurredForPx = blurPx;
+            if (old != null && old != outBmp[0] && !old.isRecycled()) {
+                try { old.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return bs != null ? bs : crisp;
+    }
+
+    /**
+     * Produces a truly smooth Gaussian-blurred wallpaper BitmapShader matching the exact
+     * slider (0..32 px) using Skia's hardware RenderEffect pyramid at half-res.
+     */
+    private static BitmapShader buildBlurredWallpaperShader(View anchorView, BitmapShader crisp,
+                                                            float blurPx, String tag, Bitmap[] outBmp) {
+        Bitmap base = sScaledWallpaperBitmap;
+        if (base == null || base.isRecycled()) return crisp;
 
         int fullW = base.getWidth();
         int fullH = base.getHeight();
         int halfW = Math.max(64, fullW / 2);
         int halfH = Math.max(64, fullH / 2);
-        // Smooth perceptual sigma mapped directly from 1..32 px slider
         float sigma = Math.max(0.8f, blurPx * 0.58f);
 
         Bitmap blurredHalf = null;
@@ -1043,7 +1087,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 renderer = new HardwareRenderer();
                 renderer.setSurface(reader.getSurface());
 
-                RenderNode node = new RenderNode("ShortcutWpBlur");
+                RenderNode node = new RenderNode("KyantWpBlur");
                 node.setPosition(0, 0, halfW, halfH);
                 node.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
                         sigma, sigma, Shader.TileMode.CLAMP));
@@ -1098,16 +1142,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         Matrix mat = new Matrix();
         mat.setScale((float) fullW / (float) halfW, (float) fullH / (float) halfH);
         bs.setLocalMatrix(mat);
-
-        Bitmap old = sBlurredWallpaperBitmap;
-        sBlurredWallpaperBitmap = blurredHalf;
-        sBlurredWallpaperShader = bs;
-        sBlurredForPx = blurPx;
-        if (old != null && old != blurredHalf && !old.isRecycled()) {
-            try { old.recycle(); } catch (Throwable ignored) {}
-        }
+        outBmp[0] = blurredHalf;
         Kyant0ClockRenderer.logDiag(anchorView != null ? anchorView.getContext() : null,
-                "SC_BLUR mode=" + mode + " px=" + blurPx + " sigma=" + sigma);
+                tag + " mode=" + mode + " px=" + blurPx + " sigma=" + sigma);
         return bs;
     }
 

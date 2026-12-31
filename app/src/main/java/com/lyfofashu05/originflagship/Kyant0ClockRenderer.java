@@ -593,6 +593,18 @@ public final class Kyant0ClockRenderer {
     private static volatile float sSTint = 0.04f;
     private static volatile float sSVib = 1.25f;
 
+    // ---- NOTIFICATION & COLLAPSED PILL (independent sliders) ----
+    private static volatile boolean sNotifEnabled = true;
+    private static volatile float sNRefr = 1.0f;
+    private static volatile float sNBand = 0.57f;
+    private static volatile float sNDisp = 0.01024f;
+    private static volatile float sNBlur = 14.0f;
+    private static volatile float sNRim = 1.00f;
+    private static volatile float sNDepth = 0.45f;
+    private static volatile float sNEdge = 0.076f;
+    private static volatile float sNTint = 0.14f;
+    private static volatile float sNVib = 1.22f;
+
     private Kyant0ClockRenderer() {}
 
     private static void refreshCacheIfNeeded() {
@@ -681,6 +693,29 @@ public final class Kyant0ClockRenderer {
         sSEdge = clamp(0.036f + (sSoftRaw / 6f) * 0.134f, 0.036f, 0.17f);
         sSTint = clamp(sTintRaw, 0f, 0.45f);
         sSVib = clamp(sVibRaw, 0.8f, 2.0f);
+
+        // Notification & Collapsed Pill (independent sliders!)
+        sNotifEnabled = masterLs
+                && FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_NOTIF_ENABLED, FlagshipPrefs.DEF_KYANT_NOTIF_ENABLED);
+        float nAmt = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_NOTIF_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_NOTIF_REFRACTION_AMOUNT);
+        float nH = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_NOTIF_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_NOTIF_REFRACTION_HEIGHT);
+        float nCa = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_NOTIF_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_NOTIF_CHROMATIC_ABERRATION);
+        float nBlurRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_NOTIF_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_NOTIF_BLUR_RADIUS);
+        float nRimRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_NOTIF_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_NOTIF_RIM_INTENSITY);
+        float nDepthRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_NOTIF_DEPTH_STRENGTH, FlagshipPrefs.DEF_KYANT_NOTIF_DEPTH_STRENGTH);
+        float nSoftRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_NOTIF_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_NOTIF_EDGE_SOFTNESS);
+        float nTintRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_NOTIF_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_NOTIF_TINT_OPACITY);
+        float nVibRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_NOTIF_VIBRANCE, FlagshipPrefs.DEF_KYANT_NOTIF_VIBRANCE);
+
+        sNRefr = clamp(nAmt / 28f, 0f, 2.0f);
+        sNBand = clamp(0.14f + (nH / 40f) * 0.86f, 0.14f, 1.0f);
+        sNDisp = clamp(nCa * 0.0032f, 0f, 0.036f);
+        sNBlur = clamp(nBlurRaw, 0f, 32f);
+        sNRim = clamp(nRimRaw, 0f, 2.4f);
+        sNDepth = clamp(nDepthRaw, 0f, 1.0f);
+        sNEdge = clamp(0.036f + (nSoftRaw / 6f) * 0.134f, 0.036f, 0.17f);
+        sNTint = clamp(nTintRaw, 0f, 0.45f);
+        sNVib = clamp(nVibRaw, 0.8f, 2.0f);
     }
 
     // ---- Fast Cached Live Getters ----
@@ -705,6 +740,11 @@ public final class Kyant0ClockRenderer {
         return sShortcutEnabled;
     }
 
+    public static boolean isNotifEnabled() {
+        refreshCacheIfNeeded();
+        return sNotifEnabled;
+    }
+
     // Clock getters
     public static float getRefractionFactor() { refreshCacheIfNeeded(); return sRefr; }
     public static float getBevelBand()        { refreshCacheIfNeeded(); return sBand; }
@@ -718,7 +758,7 @@ public final class Kyant0ClockRenderer {
     public static float getVibrance()         { refreshCacheIfNeeded(); return sVib; }
     public static float getGyroFlag()         { refreshCacheIfNeeded(); return sGyro; }
 
-    // Unified Widget getters (shared by Widgets, Shortcuts, Lockscreen Notifications & Collapsed Pill!)
+    // Widget getters (independent!)
     public static float getWidgetRefractionFactor() { refreshCacheIfNeeded(); return sWRefr; }
     public static float getWidgetBevelBand()        { refreshCacheIfNeeded(); return sWBand; }
     public static float getWidgetDispersionUv()     { refreshCacheIfNeeded(); return sWDisp; }
@@ -728,35 +768,46 @@ public final class Kyant0ClockRenderer {
     public static float getWidgetTintOpacity()      { refreshCacheIfNeeded(); return sWTint; }
     public static float getWidgetVibrance()         { refreshCacheIfNeeded(); return sWVib; }
 
-    // Shortcut getters — synced directly to Widget master sliders!
-    public static float getShortcutRefractionFactor() { refreshCacheIfNeeded(); return sWRefr; }
-    public static float getShortcutBevelBand()        { refreshCacheIfNeeded(); return sWBand; }
-    public static float getShortcutDispersionUv()     { refreshCacheIfNeeded(); return sWDisp; }
-    public static float getShortcutBlurPx()           { refreshCacheIfNeeded(); return sWBlur; }
-    public static float getShortcutRimStrength()      { refreshCacheIfNeeded(); return sWRim; }
-    public static float getShortcutDepthStrength()    { refreshCacheIfNeeded(); return sWDepth; }
-    public static float getShortcutEdgeWidth()        { refreshCacheIfNeeded(); return sWEdge; }
-    public static float getShortcutTintOpacity()      { refreshCacheIfNeeded(); return sWTint; }
-    public static float getShortcutVibrance()         { refreshCacheIfNeeded(); return sWVib; }
+    // Shortcut getters (independent!)
+    public static float getShortcutRefractionFactor() { refreshCacheIfNeeded(); return sSRefr; }
+    public static float getShortcutBevelBand()        { refreshCacheIfNeeded(); return sSBand; }
+    public static float getShortcutDispersionUv()     { refreshCacheIfNeeded(); return sSDisp; }
+    public static float getShortcutBlurPx()           { refreshCacheIfNeeded(); return sSBlur; }
+    public static float getShortcutRimStrength()      { refreshCacheIfNeeded(); return sSRim; }
+    public static float getShortcutDepthStrength()    { refreshCacheIfNeeded(); return sSDepth; }
+    public static float getShortcutEdgeWidth()        { refreshCacheIfNeeded(); return sSEdge; }
+    public static float getShortcutTintOpacity()      { refreshCacheIfNeeded(); return sSTint; }
+    public static float getShortcutVibrance()         { refreshCacheIfNeeded(); return sSVib; }
 
     public static float getShortcutBlurRatio() {
         refreshCacheIfNeeded();
-        return clamp(sWBlur / 32f, 0f, 1f);
+        return clamp(sSBlur / 32f, 0f, 1f);
     }
 
     public static float getShortcutHardwareBlurStrength() {
         refreshCacheIfNeeded();
-        if (sWBlur <= 0.25f) return 0f;
-        float r = clamp(sWBlur / 32f, 0f, 1f);
+        if (sSBlur <= 0.25f) return 0f;
+        float r = clamp(sSBlur / 32f, 0f, 1f);
         return clamp(r * r * 0.42f, 0f, 0.45f);
     }
 
     public static int getShortcutHardwareBlurIterations(int stockIter) {
         refreshCacheIfNeeded();
-        if (sWBlur <= 2.0f) return 0;
-        if (sWBlur <= 16f) return Math.min(Math.max(stockIter, 1), 1);
+        if (sSBlur <= 2.0f) return 0;
+        if (sSBlur <= 16f) return Math.min(Math.max(stockIter, 1), 1);
         return Math.min(Math.max(stockIter, 1), 2);
     }
+
+    // Notification & Collapsed Pill getters (independent!)
+    public static float getNotifRefractionFactor() { refreshCacheIfNeeded(); return sNRefr; }
+    public static float getNotifBevelBand()        { refreshCacheIfNeeded(); return sNBand; }
+    public static float getNotifDispersionUv()     { refreshCacheIfNeeded(); return sNDisp; }
+    public static float getNotifBlurPx()           { refreshCacheIfNeeded(); return sNBlur; }
+    public static float getNotifRimStrength()      { refreshCacheIfNeeded(); return sNRim; }
+    public static float getNotifDepthStrength()    { refreshCacheIfNeeded(); return sNDepth; }
+    public static float getNotifEdgeWidth()        { refreshCacheIfNeeded(); return sNEdge; }
+    public static float getNotifTintOpacity()      { refreshCacheIfNeeded(); return sNTint; }
+    public static float getNotifVibrance()         { refreshCacheIfNeeded(); return sNVib; }
 
     // Widget blur getters (independent of Clock!)
     public static float getWidgetBlurPx() {

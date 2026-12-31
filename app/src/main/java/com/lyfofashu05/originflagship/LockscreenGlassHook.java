@@ -1205,7 +1205,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Integer)) return;
                         if (isInsideHeadsUpRow(param.thisObject)
-                                || (Kyant0ClockRenderer.isWidgetEnabled()
+                                || (Kyant0ClockRenderer.isNotifEnabled()
                                     && (isCollapsedNotifPillBg(param.thisObject)
                                         || isLockscreenNotifCardBg(param.thisObject)))) {
                             param.args[0] = 0;
@@ -1219,23 +1219,40 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     XposedBridge.hookAllMethods(notifBgView, "onDraw", new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!Kyant0ClockRenderer.isWidgetEnabled()) return;
+                            if (!Kyant0ClockRenderer.isNotifEnabled()) return;
                             if (!(param.thisObject instanceof View)) return;
                             if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Canvas)) return;
                             View bgView = (View) param.thisObject;
                             boolean isPill = isCollapsedNotifPillBg(bgView);
                             boolean isLsCard = !isPill && isLockscreenNotifCardBg(bgView);
                             if (!isPill && !isLsCard) return;
+
+                            float topPx = 0f;
+                            float drawH = bgView.getHeight();
+                            try { topPx = XposedHelpers.getIntField(bgView, "mBackgroundTop"); } catch (Throwable ignored) {}
+                            try {
+                                int actualH = XposedHelpers.getIntField(bgView, "mActualHeight");
+                                if (actualH > 8) drawH = actualH - topPx;
+                            } catch (Throwable ignored) {}
+                            try {
+                                android.graphics.Rect clip = new android.graphics.Rect();
+                                if (((Canvas) param.args[0]).getClipBounds(clip) && clip.height() > 8 && clip.height() < drawH) {
+                                    topPx = clip.top;
+                                    drawH = clip.height();
+                                }
+                            } catch (Throwable ignored) {}
+
                             float density = bgView.getResources() != null
                                     ? bgView.getResources().getDisplayMetrics().density : 2.75f;
                             float cornerR = isPill
-                                    ? bgView.getHeight() * 0.5f
-                                    : Math.min(bgView.getHeight() * 0.5f, 26f * density);
-                            if (LockscreenShortcutGlassHook.drawKyant0RoundedRectGlass(bgView, (Canvas) param.args[0], cornerR)) {
+                                    ? drawH * 0.5f
+                                    : Math.min(drawH * 0.5f, 24f * density);
+                            if (LockscreenShortcutGlassHook.drawKyant0RoundedRectGlass(
+                                    bgView, (Canvas) param.args[0], topPx, drawH, cornerR)) {
                                 if (sDebugLogCount < 44) {
                                     sDebugLogCount++;
                                     Kyant0ClockRenderer.logDiag(bgView.getContext(),
-                                            "LS_NOTIF_GLASS pill=" + isPill + " " + bgView.getWidth() + "x" + bgView.getHeight());
+                                            "LS_NOTIF_GLASS pill=" + isPill + " " + bgView.getWidth() + "x" + Math.round(drawH));
                                 }
                                 param.setResult(null);
                             }
@@ -1252,7 +1269,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     XposedBridge.hookAllMethods(lsNotifBlurCtrl, "updateBlurVisible", new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!Kyant0ClockRenderer.isWidgetEnabled()) return;
+                            if (!Kyant0ClockRenderer.isNotifEnabled()) return;
                             if (param.args != null && param.args.length > 0
                                     && (isCollapsedNotifPillBg(param.args[0]) || isLockscreenNotifCardBg(param.args[0]))) {
                                 param.setResult(0);
@@ -1265,7 +1282,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     XposedBridge.hookAllMethods(lsNotifBlurCtrl, "setMaterialRegion", new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!Kyant0ClockRenderer.isWidgetEnabled()) return;
+                            if (!Kyant0ClockRenderer.isNotifEnabled()) return;
                             if (param.args != null && param.args.length > 0
                                     && (isCollapsedNotifPillBg(param.args[0]) || isLockscreenNotifCardBg(param.args[0]))) {
                                 param.setResult(null);

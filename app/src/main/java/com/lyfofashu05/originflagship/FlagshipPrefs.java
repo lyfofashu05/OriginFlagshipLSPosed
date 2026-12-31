@@ -115,6 +115,29 @@ public final class FlagshipPrefs {
     public static final float DEF_KYANT_SHORTCUT_RIM_INTENSITY = 1.10f;
     public static final float DEF_KYANT_SHORTCUT_EDGE_SOFTNESS = 2.0f;
 
+    // Kyant0 Lockscreen Notifications & Collapsed Pill Renderer (independent sliders!)
+    public static final String KYANT_NOTIF_ENABLED = "kyant_notif_enabled";
+    public static final String KYANT_NOTIF_DEPTH_STRENGTH = "kyant_notif_depth_strength";
+    public static final String KYANT_NOTIF_REFRACTION_HEIGHT = "kyant_notif_refraction_height";
+    public static final String KYANT_NOTIF_REFRACTION_AMOUNT = "kyant_notif_refraction_amount";
+    public static final String KYANT_NOTIF_CHROMATIC_ABERRATION = "kyant_notif_chromatic_aberration";
+    public static final String KYANT_NOTIF_BLUR_RADIUS = "kyant_notif_blur_radius";
+    public static final String KYANT_NOTIF_TINT_OPACITY = "kyant_notif_tint_opacity";
+    public static final String KYANT_NOTIF_VIBRANCE = "kyant_notif_vibrance";
+    public static final String KYANT_NOTIF_RIM_INTENSITY = "kyant_notif_rim_intensity";
+    public static final String KYANT_NOTIF_EDGE_SOFTNESS = "kyant_notif_edge_softness";
+
+    public static final boolean DEF_KYANT_NOTIF_ENABLED = true;
+    public static final float DEF_KYANT_NOTIF_DEPTH_STRENGTH = 0.45f;
+    public static final float DEF_KYANT_NOTIF_REFRACTION_HEIGHT = 20f;
+    public static final float DEF_KYANT_NOTIF_REFRACTION_AMOUNT = 28f;
+    public static final float DEF_KYANT_NOTIF_CHROMATIC_ABERRATION = 3.2f;
+    public static final float DEF_KYANT_NOTIF_BLUR_RADIUS = 14f;
+    public static final float DEF_KYANT_NOTIF_TINT_OPACITY = 0.14f;
+    public static final float DEF_KYANT_NOTIF_VIBRANCE = 1.22f;
+    public static final float DEF_KYANT_NOTIF_RIM_INTENSITY = 1.00f;
+    public static final float DEF_KYANT_NOTIF_EDGE_SOFTNESS = 1.8f;
+
     private static final Map<String, String> RAW_CACHE = new ConcurrentHashMap<>();
     private static volatile long sLastSyncMs = 0L;
     private static volatile boolean sSyncing = false;
