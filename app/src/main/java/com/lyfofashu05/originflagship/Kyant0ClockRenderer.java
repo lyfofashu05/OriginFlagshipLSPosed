@@ -502,10 +502,12 @@ public final class Kyant0ClockRenderer {
             "        }\n" +
             "    }\n" +
             "\n" +
-            "    // Very subtle translucent milky glass lift on TOUCH & HOLD (NO greyout!)\n" +
+    // Silky subtle center milky glow strictly INSIDE widget glass body on hold/stretch!
             "    if (uKyantHoldMilky > 0.004) {\n" +
             "        half milkAmt = half(clamp(uKyantHoldMilky, 0.0, 1.0));\n" +
-            "        col = mix(col, half3(0.95, 0.97, 1.0), milkAmt * half(0.18));\n" +
+            "        half innerCenter = half(1.0) - dome;\n" +
+            "        half glowMask = (half(0.28) + half(0.72) * innerCenter) * interior;\n" +
+            "        col = mix(col, half3(0.96, 0.98, 1.0), milkAmt * glowMask * half(0.22));\n" +
             "    }\n" +
             "\n" +
             "    col = clamp(col, half3(0.0), half3(1.0));\n" +
@@ -748,7 +750,29 @@ public final class Kyant0ClockRenderer {
         return Math.min(Math.max(stockIter, 1), 2);
     }
 
-    /** Updates live milky lift (0..1) on all tracked widget shaders during press-and-hold! */
+    private static final Map<Object, Object> WIDGET_VIEW_SHADERS =
+            Collections.synchronizedMap(new WeakHashMap<Object, Object>());
+
+    /** Associates a widget View (and/or its root) with its own exact RuntimeShader instance. */
+    public static void registerWidgetShader(Object widgetView, Object rtShader) {
+        if (widgetView == null || rtShader == null) return;
+        WIDGET_VIEW_SHADERS.put(widgetView, rtShader);
+    }
+
+    /** Updates live inner milky center glow (0..1) on ONLY the single touched widget's shader. */
+    public static void setSingleWidgetHoldMilky(Object widgetView, float amount) {
+        if (widgetView == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        Object sh = WIDGET_VIEW_SHADERS.get(widgetView);
+        if (!(sh instanceof RuntimeShader)) return;
+        float clamped = clamp(amount, 0f, 1f);
+        try {
+            ((RuntimeShader) sh).setFloatUniform("uKyantHoldMilky", clamped);
+            float[] last = TRACKED_SHADERS.get(sh);
+            if (last != null && last.length > 10) last[10] = clamped;
+        } catch (Throwable ignored) {}
+    }
+
+    /** Updates live milky lift (0..1) on all tracked widget shaders (kept for reset/compatibility). */
     public static void setWidgetHoldMilky(float amount) {
         float clamped = clamp(amount, 0f, 1f);
         if (Math.abs(sWidgetHoldMilky - clamped) < 0.002f) return;

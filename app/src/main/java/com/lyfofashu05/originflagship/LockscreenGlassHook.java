@@ -2,7 +2,6 @@ package com.lyfofashu05.originflagship;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
-import android.graphics.drawable.GradientDrawable;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -66,8 +65,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         float currentScaleX = 1f;
         float currentScaleY = 1f;
         float currentMilky = 0f;
-        GradientDrawable milkyOverlay = null;
-        boolean overlayAdded = false;
     }
 
     private static final Pattern DATE_TEXT_PATTERN = Pattern.compile(
@@ -110,7 +107,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
     }
 
     private static boolean containsClockDescendant(View v, int depth) {
-        if (v == null || depth > 3) return false;
+        if (v == null || depth > 6) return false;
         String cn = v.getClass().getName().toLowerCase(Locale.ROOT);
         if (cn.contains("keyguard.time") || cn.contains("timecomponent")
                 || cn.contains("s9time") || cn.contains("keyguardclock")
@@ -119,7 +116,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         }
         if (v instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) v;
-            int n = Math.min(vg.getChildCount(), 12);
+            int n = Math.min(vg.getChildCount(), 16);
             for (int i = 0; i < n; i++) {
                 if (containsClockDescendant(vg.getChildAt(i), depth + 1)) return true;
             }
@@ -131,65 +128,40 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         if (v == null) return null;
         if (isKeyguardTimeView(v)) return null;
         int screenW = 1080;
+        int screenH = 2400;
         try {
             if (v.getResources() != null && v.getResources().getDisplayMetrics() != null) {
                 screenW = Math.max(v.getResources().getDisplayMetrics().widthPixels, 720);
+                screenH = Math.max(v.getResources().getDisplayMetrics().heightPixels, 1280);
             }
         } catch (Throwable ignored) {}
+        if (v.getWidth() > screenW * 0.62f || v.getHeight() > screenH * 0.25f) return null;
+        if (containsClockDescendant(v, 0)) return null;
         View best = v;
         Object cur = v;
-        for (int depth = 0; depth < 4 && cur instanceof View; depth++) {
+        for (int depth = 0; depth < 3 && cur instanceof View; depth++) {
             View cv = (View) cur;
-            // Never pick a full-width row or anything that contains the clock!
-            if (cv.getWidth() > screenW * 0.65f) break;
+            if (cv.getWidth() > screenW * 0.62f || cv.getHeight() > screenH * 0.25f) break;
             if (containsClockDescendant(cv, 0)) break;
             String cn = cv.getClass().getName().toLowerCase(Locale.ROOT);
             if (cn.contains("widgetitem") || cn.contains("widgetpreview")
-                    || cn.contains("appwidgethostview") || cn.contains("widgetcontainer")
-                    || cn.contains("keyguard.appwidget") || cn.contains("keyguardwidget")
-                    || cn.contains("keyguard.widget")) {
+                    || cn.contains("appwidgethostview") || cn.contains("widgetcontainer")) {
                 best = cv;
-                if (cn.contains("widgetitem") || cn.contains("widgetpreview")
-                        || cn.contains("appwidgethostview")) {
-                    break;
-                }
+                break;
             }
             cur = cv.getParent();
         }
         return best;
     }
 
-    private static void updateWidgetMilkyOverlay(View v, WidgetHoldState st, float amount) {
-        if (v == null || st == null) return;
-        try {
-            float a = Math.max(0f, Math.min(1f, amount));
-            if (a <= 0.01f) {
-                if (st.overlayAdded && st.milkyOverlay != null) {
-                    v.getOverlay().remove(st.milkyOverlay);
-                    st.overlayAdded = false;
-                }
-                return;
-            }
-            int w = v.getWidth();
-            int h = v.getHeight();
-            if (w <= 4 || h <= 4) return;
-            if (st.milkyOverlay == null) {
-                GradientDrawable gd = new GradientDrawable();
-                gd.setShape(GradientDrawable.RECTANGLE);
-                st.milkyOverlay = gd;
-            }
-            float corner = Math.min(w, h) * 0.5f;
-            st.milkyOverlay.setCornerRadius(corner);
-            int fillAlpha = Math.round(a * 48f);   // very subtle milky glow (~19% max)
-            int rimAlpha = Math.round(a * 85f);    // crisp soft frosted edge sheen
-            st.milkyOverlay.setColor((fillAlpha << 24) | 0x00F4F8FF);
-            st.milkyOverlay.setStroke(2, (rimAlpha << 24) | 0x00FFFFFF);
-            st.milkyOverlay.setBounds(0, 0, w, h);
-            if (!st.overlayAdded) {
-                v.getOverlay().add(st.milkyOverlay);
-                st.overlayAdded = true;
-            }
-        } catch (Throwable ignored) {}
+    private static boolean isRegisteredWidgetOrChild(View rawV) {
+        if (rawV == null || WIDGET_VIEWS.isEmpty()) return false;
+        Object cur = rawV;
+        for (int depth = 0; depth < 4 && cur instanceof View; depth++) {
+            if (WIDGET_VIEWS.contains(cur)) return true;
+            cur = ((View) cur).getParent();
+        }
+        return false;
     }
 
     private static boolean isWidgetHoldActiveFor(View v) {
@@ -214,7 +186,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
 
     /**
      * Kyant0 DampedDragAnimation elastic liquid-glass curve (in-place ONLY, ZERO translation):
-     * gentle scale + subtle milky glow + silky underdamped spring back on release.
+     * gentle scale + SDF-clipped inner center milky glow + silky spring back on release.
      */
     private static void animateWidgetElastic(final View v, final WidgetHoldState st,
                                              final float targetSX, final float targetSY,
@@ -246,9 +218,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 v.setPivotY(v.getHeight() * 0.5f);
                 v.setScaleX(sx);
                 v.setScaleY(sy);
-                updateWidgetMilkyOverlay(v, st, m);
-                // Keep global shader milky at 0 so sibling widgets & clock are NEVER affected!
-                Kyant0ClockRenderer.setWidgetHoldMilky(0f);
+                // Strictly ONLY this single widget's RuntimeShader gets the inner center milky glow!
+                Kyant0ClockRenderer.setSingleWidgetHoldMilky(v, m);
                 v.invalidate();
             }
         });
@@ -268,16 +239,16 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         if (!(param.thisObject instanceof View) || param.args == null || param.args.length < 1) return;
                         if (!(param.args[0] instanceof MotionEvent)) return;
                         final View rawV = (View) param.thisObject;
-                        // Strictly leave Clock touch/drag 100% stock!
+                        // Strictly leave Clock & date touch/drag 100% stock!
                         if (isKeyguardTimeView(rawV)) return;
                         final MotionEvent ev = (MotionEvent) param.args[0];
                         final int act = ev.getActionMasked();
 
                         if (act == MotionEvent.ACTION_DOWN) {
-                            if (!WIDGET_VIEWS.contains(rawV) && !isKeyguardWidgetView(rawV)) return;
+                            // ONLY match real registered widgets from updateWidgetBlurCustomized!
+                            if (!isRegisteredWidgetOrChild(rawV)) return;
                             final View v = resolveWidgetRoot(rawV);
                             if (v == null || isKeyguardTimeView(v)) return;
-                            // Reset any previous active widget if somehow still marked down
                             if (sActiveHeldWidget != null && sActiveHeldWidget != v) {
                                 View prev = sActiveHeldWidget;
                                 WidgetHoldState prevSt = WIDGET_HOLD_STATES.get(prev);
@@ -306,8 +277,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                             || !Kyant0ClockRenderer.isWidgetElasticHoldEnabled()) return;
                                     st.held = true;
                                     v.setAlpha(1.0f);
-                                    // Pure in-place uniform scale + subtle milky glow (NO translation!)
-                                    animateWidgetElastic(v, st, 1.028f, 1.028f, 0.52f, 360L);
+                                    // Pure in-place uniform scale + inner center milky glow (NO translation, NO box!)
+                                    animateWidgetElastic(v, st, 1.028f, 1.028f, 0.58f, 360L);
                                 }
                             };
                             v.postDelayed(st.holdRunnable, WIDGET_HOLD_DELAY_MS);
@@ -332,7 +303,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             // Volume-preserving subtle directional stretch IN PLACE (capped ±3.5%, ZERO translation!)
                             float sx = 1.028f + Math.max(-0.022f, Math.min(0.035f, (ax - ay) * 0.048f));
                             float sy = 1.028f + Math.max(-0.022f, Math.min(0.035f, (ay - ax) * 0.048f));
-                            float milky = Math.min(0.95f, 0.52f + mag * 0.38f);
+                            float milky = Math.min(1.0f, 0.58f + mag * 0.42f);
                             v.setPivotX(v.getWidth() * 0.5f);
                             v.setPivotY(v.getHeight() * 0.5f);
                             v.setScaleX(sx);
@@ -340,7 +311,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             st.currentScaleX = sx;
                             st.currentScaleY = sy;
                             st.currentMilky = milky;
-                            updateWidgetMilkyOverlay(v, st, milky);
+                            Kyant0ClockRenderer.setSingleWidgetHoldMilky(v, milky);
                             v.invalidate();
                         } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
                             final View v = sActiveHeldWidget;
@@ -1350,6 +1321,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if (root != null) WIDGET_VIEWS.add(root);
                             ensureWidgetHoldHooks();
                             if (param.args[2] != null) {
+                                Kyant0ClockRenderer.registerWidgetShader(v, param.args[2]);
+                                if (root != null) Kyant0ClockRenderer.registerWidgetShader(root, param.args[2]);
                                 Kyant0ClockRenderer.applyUniformsIfTracked(param.args[2], null);
                             }
                         }
