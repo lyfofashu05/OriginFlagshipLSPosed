@@ -918,7 +918,7 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                         color = titleColor
                     )
                     Text(
-                        text = "Tap a section · Clock · Widget · Shortcut",
+                        text = "Clock · Widgets, Shortcuts & Notifs",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = subColor
@@ -1018,9 +1018,9 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                 StudioResetButton("Reset Clock Defaults", isDark, titleColor) { applyClockPreset(CLOCK_PRESETS.first()) }
             }
 
-            // 2) WIDGET ACCORDION
+            // 2) UNIFIED WIDGET / SHORTCUT / LOCKSCREEN NOTIFICATION ACCORDION
             StudioAccordionSection(
-                title = "Lockscreen Widgets",
+                title = "Widgets, Shortcuts & Notifs",
                 subtitle = "${((wRefraction / 28f) * 100f).roundToInt()}% refr · ${wBlur.roundToInt()}px blur${if (wElastic) " · Elastic" else ""}",
                 icon = Icons.Rounded.GridView,
                 accent = Color(0xFF7C3AED),
@@ -1062,59 +1062,13 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                 ExpressivePillSlider("Color Vibrance", "${(wVib * 100f).roundToInt()}%", wVib, 0.8f..2.0f, Color(0xFFF59E0B), isDark, { wVib = it }) {
                     saveBatch(FlagshipPrefs.KYANT_WIDGET_VIBRANCE to wVib)
                 }
-                ExpressiveOptionToggleRow(Icons.Rounded.Bolt, "Elastic Hold & Milky Lift", "Spring wiggle on press & hold, no greyout", wElastic, Color(0xFF7C3AED), isDark) {
+                ExpressiveOptionToggleRow(Icons.Rounded.Bolt, "Elastic Hold & Glow", "One-sided anchor stretch on hold, no greyout", wElastic, Color(0xFF7C3AED), isDark) {
                     wElastic = it; saveBatch(FlagshipPrefs.KYANT_WIDGET_ELASTIC_HOLD to it)
                 }
                 ExpressiveOptionToggleRow(Icons.Rounded.ViewInAr, "3D Depth Shading", "Opposite bevel shadow", wDepthOn, Color(0xFF6366F1), isDark) {
                     wDepthOn = it; saveBatch(FlagshipPrefs.KYANT_WIDGET_DEPTH_EFFECT to it)
                 }
-                StudioResetButton("Reset Widget Defaults (150% refr)", isDark, titleColor) { resetWidgetDefaults() }
-            }
-
-            // 3) SHORTCUT ACCORDION
-            StudioAccordionSection(
-                title = "Lockscreen Shortcuts",
-                subtitle = "${((sRefraction / 28f) * 100f).roundToInt()}% refr · ${sBlur.roundToInt()}px blur · Kyant0",
-                icon = Icons.Rounded.Adjust,
-                accent = Color(0xFF14B8A6),
-                enabled = sEnabled,
-                expanded = openSection == "shortcut",
-                isDark = isDark,
-                onToggleExpand = { openSection = if (openSection == "shortcut") null else "shortcut" },
-                onEnabledChange = {
-                    sEnabled = it
-                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_ENABLED to it)
-                }
-            ) {
-                ExpressivePillSlider("Refraction Lens", "${((sRefraction / 28f) * 100f).roundToInt()}%", sRefraction, 0f..56f, Color(0xFF14B8A6), isDark, { sRefraction = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_REFRACTION_AMOUNT to sRefraction)
-                }
-                ExpressivePillSlider("Frost Blur", "${sBlur.roundToInt()} px", sBlur, 0f..32f, Color(0xFF06B6D4), isDark, { sBlur = it.roundToInt().toFloat() }) {
-                    val exact = sBlur.roundToInt().toFloat(); sBlur = exact
-                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_BLUR_RADIUS to exact)
-                }
-                ExpressivePillSlider("Specular Rim", "${(sRim * 100f).roundToInt()}%", sRim, 0f..2.2f, Color(0xFF0EA5E9), isDark, { sRim = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_RIM_INTENSITY to sRim)
-                }
-                ExpressivePillSlider("Lens Bevel Depth", "${(((sBevel - 2f) / 38f) * 100f).roundToInt().coerceIn(0, 100)}%", sBevel, 2f..40f, Color(0xFF00B4D8), isDark, { sBevel = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_REFRACTION_HEIGHT to sBevel)
-                }
-                ExpressivePillSlider("Chromatic Dispersion", "${((sDisp / 12f) * 100f).roundToInt()}%", sDisp, 0f..12f, Color(0xFFEC4899), isDark, { sDisp = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_CHROMATIC_ABERRATION to sDisp)
-                }
-                ExpressivePillSlider("3D Inner Depth", "${(sDepth * 100f).roundToInt()}%", sDepth, 0f..1f, Color(0xFF6366F1), isDark, { sDepth = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_DEPTH_STRENGTH to sDepth)
-                }
-                ExpressivePillSlider("Edge Softness", String.format(java.util.Locale.US, "%.1f", sEdge), sEdge, 0.5f..6.0f, Color(0xFF10B981), isDark, { sEdge = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_EDGE_SOFTNESS to sEdge)
-                }
-                ExpressivePillSlider("Glass Tint Veil", "${(sTint * 100f).roundToInt()}%", sTint, 0f..0.45f, Color(0xFF64748B), isDark, { sTint = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_TINT_OPACITY to sTint)
-                }
-                ExpressivePillSlider("Color Vibrance", "${(sVib * 100f).roundToInt()}%", sVib, 0.8f..2.0f, Color(0xFFF59E0B), isDark, { sVib = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_SHORTCUT_VIBRANCE to sVib)
-                }
-                StudioResetButton("Reset Shortcut Defaults", isDark, titleColor) { resetShortcutDefaults() }
+                StudioResetButton("Reset Unified Defaults (150% refr)", isDark, titleColor) { resetWidgetDefaults() }
             }
         }
     }

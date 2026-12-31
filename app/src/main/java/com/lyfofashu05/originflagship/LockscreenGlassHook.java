@@ -1,7 +1,9 @@
 package com.lyfofashu05.originflagship;
 
 import android.animation.ValueAnimator;
+import android.app.KeyguardManager;
 import android.content.Context;
+import android.graphics.Canvas;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -114,6 +116,51 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             if (cn.contains("shortcuticon") || cn.contains("quicktoolview")
                     || cn.contains("keyguard.tools")) {
                 return true;
+            }
+            cur = ((View) cur).getParent();
+        }
+        return false;
+    }
+
+    private static volatile long sLastKgCheckMs = 0L;
+    private static volatile boolean sLastKgLocked = false;
+    private static volatile KeyguardManager sKgMgr = null;
+
+    private static boolean isKeyguardLockedCached(View v) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - sLastKgCheckMs < 200L && sLastKgCheckMs != 0L) return sLastKgLocked;
+        sLastKgCheckMs = now;
+        try {
+            if (sKgMgr == null && v != null && v.getContext() != null) {
+                sKgMgr = (KeyguardManager) v.getContext().getSystemService(Context.KEYGUARD_SERVICE);
+            }
+            if (sKgMgr != null) sLastKgLocked = sKgMgr.isKeyguardLocked();
+        } catch (Throwable ignored) {}
+        return sLastKgLocked;
+    }
+
+    private static boolean isCollapsedNotifPillBg(Object viewObj) {
+        if (!(viewObj instanceof View)) return false;
+        Object cur = viewObj;
+        for (int depth = 0; depth < 5 && cur instanceof View; depth++) {
+            String cn = cur.getClass().getName();
+            if (cn.contains("VivoKeyguardNotifiNumberView")) {
+                return true;
+            }
+            cur = ((View) cur).getParent();
+        }
+        return false;
+    }
+
+    private static boolean isLockscreenNotifCardBg(Object viewObj) {
+        if (!(viewObj instanceof View)) return false;
+        View v = (View) viewObj;
+        if (!isKeyguardLockedCached(v)) return false;
+        Object cur = viewObj;
+        for (int depth = 0; depth < 5 && cur instanceof View; depth++) {
+            String cn = cur.getClass().getName();
+            if (cn.contains("ExpandableNotificationRow")) {
+                return !isHeadsUpRowObject(cur);
             }
             cur = ((View) cur).getParent();
         }
@@ -1146,25 +1193,87 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             if (editThemeInfo != null) hooks += hookBooleanMethod(editThemeInfo, "is3DSupport", true);
         }
 
-        // 2. HEADS-UP TINT REMOVAL + SMOOTH BLUR CAP
+        // 2. HEADS-UP TINT REMOVAL + LOCKSCREEN NOTIFICATION & COLLAPSED PILL KYANT0 GLASS
         if (isSystemUi) {
-            // 2a. Heads-Up tint removal on NotificationBackgroundView
+            // 2a. NotificationBackgroundView: strip tint + render Kyant0 Liquid Glass on Lockscreen cards & collapsed pill
             Class<?> notifBgView = XposedHelpers.findClassIfExists(
                     "com.android.systemui.statusbar.notification.row.NotificationBackgroundView", cl
             );
             if (notifBgView != null) {
-                XC_MethodHook stripHeadsUpTint = new XC_MethodHook() {
+                XC_MethodHook stripNotifTint = new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Integer)) return;
                         if (isInsideHeadsUpRow(param.thisObject)
-                                && param.args != null && param.args.length > 0
-                                && param.args[0] instanceof Integer) {
+                                || (Kyant0ClockRenderer.isWidgetEnabled()
+                                    && (isCollapsedNotifPillBg(param.thisObject)
+                                        || isLockscreenNotifCardBg(param.thisObject)))) {
                             param.args[0] = 0;
                         }
                     }
                 };
-                try { XposedBridge.hookAllMethods(notifBgView, "setTint", stripHeadsUpTint); hooks++; } catch (Throwable ignored) {}
-                try { XposedBridge.hookAllMethods(notifBgView, "setTintColor", stripHeadsUpTint); hooks++; } catch (Throwable ignored) {}
+                try { XposedBridge.hookAllMethods(notifBgView, "setTint", stripNotifTint); hooks++; } catch (Throwable ignored) {}
+                try { XposedBridge.hookAllMethods(notifBgView, "setTintColor", stripNotifTint); hooks++; } catch (Throwable ignored) {}
+
+                try {
+                    XposedBridge.hookAllMethods(notifBgView, "onDraw", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!Kyant0ClockRenderer.isWidgetEnabled()) return;
+                            if (!(param.thisObject instanceof View)) return;
+                            if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Canvas)) return;
+                            View bgView = (View) param.thisObject;
+                            boolean isPill = isCollapsedNotifPillBg(bgView);
+                            boolean isLsCard = !isPill && isLockscreenNotifCardBg(bgView);
+                            if (!isPill && !isLsCard) return;
+                            float density = bgView.getResources() != null
+                                    ? bgView.getResources().getDisplayMetrics().density : 2.75f;
+                            float cornerR = isPill
+                                    ? bgView.getHeight() * 0.5f
+                                    : Math.min(bgView.getHeight() * 0.5f, 26f * density);
+                            if (LockscreenShortcutGlassHook.drawKyant0RoundedRectGlass(bgView, (Canvas) param.args[0], cornerR)) {
+                                if (sDebugLogCount < 44) {
+                                    sDebugLogCount++;
+                                    Kyant0ClockRenderer.logDiag(bgView.getContext(),
+                                            "LS_NOTIF_GLASS pill=" + isPill + " " + bgView.getWidth() + "x" + bgView.getHeight());
+                                }
+                                param.setResult(null);
+                            }
+                        }
+                    });
+                    hooks++;
+                } catch (Throwable ignored) {}
+            }
+
+            // 2a-2. Skip VivoNotificationBlurController double stock blur behind Lockscreen cards & collapsed pill
+            Class<?> lsNotifBlurCtrl = XposedHelpers.findClassIfExists("com.vivo.blur.VivoNotificationBlurController", cl);
+            if (lsNotifBlurCtrl != null) {
+                try {
+                    XposedBridge.hookAllMethods(lsNotifBlurCtrl, "updateBlurVisible", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!Kyant0ClockRenderer.isWidgetEnabled()) return;
+                            if (param.args != null && param.args.length > 0
+                                    && (isCollapsedNotifPillBg(param.args[0]) || isLockscreenNotifCardBg(param.args[0]))) {
+                                param.setResult(0);
+                            }
+                        }
+                    });
+                    hooks++;
+                } catch (Throwable ignored) {}
+                try {
+                    XposedBridge.hookAllMethods(lsNotifBlurCtrl, "setMaterialRegion", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!Kyant0ClockRenderer.isWidgetEnabled()) return;
+                            if (param.args != null && param.args.length > 0
+                                    && (isCollapsedNotifPillBg(param.args[0]) || isLockscreenNotifCardBg(param.args[0]))) {
+                                param.setResult(null);
+                            }
+                        }
+                    });
+                    hooks++;
+                } catch (Throwable ignored) {}
             }
 
             // 2b. Heads-Up tint removal on ExpandableNotificationRow / ActivatableNotificationView

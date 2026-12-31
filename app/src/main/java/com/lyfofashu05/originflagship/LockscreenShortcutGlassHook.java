@@ -187,6 +187,100 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    return uIcon.eval(clamp(warped, vec2(0.0), maxCoord));\n" +
             "}\n";
 
+    // Kyant0 Rounded-Rect / Capsule Liquid Glass Shader for Lockscreen Notification Cards & Collapsed Pill:
+    // - Reuses the exact same cached HW RenderEffect Gaussian wallpaper (1 tap, zero lines, zero lag!)
+    // - Analytic sdRoundedBox SDF with smooth AA edges, circleMap bevel meniscus, dome depth bend,
+    //   RGB chromatic dispersion, vibrance, tint, 3D inner bottom shadow, and crisp TL/BR Fresnel rim.
+    private static final String AGSL_KYANT0_ROUNDED_RECT =
+            "uniform shader uWallpaper;\n" +
+            "uniform float2 uViewPos;\n" +
+            "uniform float2 uSize;\n" +
+            "uniform float uCornerR;\n" +
+            "uniform float uRefraction;\n" +
+            "uniform float uBand;\n" +
+            "uniform float uDispersion;\n" +
+            "uniform float uRim;\n" +
+            "uniform float uDepth;\n" +
+            "uniform float uEdgeSharp;\n" +
+            "uniform float uTint;\n" +
+            "uniform float uVibrance;\n" +
+            "uniform float uIsDark;\n" +
+            "\n" +
+            "float kyantRR_circleMap(float x) {\n" +
+            "    float t = 1.0 - clamp(x, 0.0, 1.0);\n" +
+            "    return 1.0 - sqrt(max(0.0, 1.0 - t * t));\n" +
+            "}\n" +
+            "\n" +
+            "float kyantSdRoundBox(float2 p, float2 b, float r) {\n" +
+            "    float2 q = abs(p) - b + float2(r);\n" +
+            "    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;\n" +
+            "}\n" +
+            "\n" +
+            "half4 main(float2 fragCoord) {\n" +
+            "    float2 center = uSize * 0.5;\n" +
+            "    float2 halfSize = max(center, float2(1.0));\n" +
+            "    float cr = clamp(uCornerR, 2.0, min(halfSize.x, halfSize.y));\n" +
+            "    float2 p = fragCoord - center;\n" +
+            "    float sd = kyantSdRoundBox(p, halfSize, cr);\n" +
+            "    float edgePx = -sd;\n" +
+            "    float aaW = max(1.0, uEdgeSharp * 0.72);\n" +
+            "    float aa = smoothstep(0.0, aaW, edgePx);\n" +
+            "    if (aa <= 0.001) return half4(0.0);\n" +
+            "\n" +
+            "    // Analytic SDF outward normal (exact, zero banding, zero staircase!)\n" +
+            "    float2 q = abs(p) - halfSize + float2(cr);\n" +
+            "    float2 rawN = float2(0.0);\n" +
+            "    if (q.x > 0.0 && q.y > 0.0) {\n" +
+            "        rawN = normalize(q);\n" +
+            "    } else if (q.x > q.y) {\n" +
+            "        rawN = float2(1.0, 0.0);\n" +
+            "    } else {\n" +
+            "        rawN = float2(0.0, 1.0);\n" +
+            "    }\n" +
+            "    float2 norm = float2(p.x < 0.0 ? -rawN.x : rawN.x, p.y < 0.0 ? -rawN.y : rawN.y);\n" +
+            "\n" +
+            "    float minHalf = max(min(halfSize.x, halfSize.y), 1.0);\n" +
+            "    float bandSpan = max(minHalf * clamp(uBand, 0.14, 0.90) * 0.75, 10.0);\n" +
+            "    float bevelT = clamp(edgePx / bandSpan, 0.0, 1.0);\n" +
+            "    float rimPull = kyantRR_circleMap(bevelT);\n" +
+            "    float dome = clamp(1.0 - edgePx / max(minHalf, 1.0), 0.0, 1.0);\n" +
+            "    float refrGain = clamp(uRefraction, 0.0, 2.2);\n" +
+            "    float pullPx = (rimPull * 0.44 + pow(dome, 1.8) * 0.18 * clamp(uDepth, 0.0, 1.5)) * minHalf * refrGain;\n" +
+            "    float2 baseUv = uViewPos + fragCoord - norm * pullPx;\n" +
+            "\n" +
+            "    float caPx = (rimPull * 0.8 + dome * 0.2) * minHalf * uDispersion * 6.5;\n" +
+            "    half3 glass;\n" +
+            "    if (caPx > 0.2) {\n" +
+            "        half rCh = uWallpaper.eval(baseUv + norm * caPx).r;\n" +
+            "        half gCh = uWallpaper.eval(baseUv).g;\n" +
+            "        half bCh = uWallpaper.eval(baseUv - norm * caPx).b;\n" +
+            "        glass = half3(rCh, gCh, bCh);\n" +
+            "    } else {\n" +
+            "        glass = uWallpaper.eval(baseUv).rgb;\n" +
+            "    }\n" +
+            "\n" +
+            "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
+            "    glass = clamp(mix(half3(luma), glass, half(clamp(uVibrance, 0.4, 2.2))), half3(0.0), half3(1.0));\n" +
+            "    half3 bodyTint = uIsDark > 0.5 ? half3(0.07, 0.10, 0.15) : half3(0.97, 0.99, 1.0);\n" +
+            "    glass = mix(glass, bodyTint, half(clamp(uTint, 0.0, 0.45) + 0.06));\n" +
+            "\n" +
+            "    // Subtle 3D inner bottom depth shadow\n" +
+            "    float shAmt = (1.0 - smoothstep(0.0, minHalf * 0.42, edgePx)) * clamp(norm.y * 0.5 + 0.5, 0.0, 1.0);\n" +
+            "    glass *= half(1.0 - shAmt * 0.11 * clamp(uDepth, 0.0, 1.5));\n" +
+            "\n" +
+            "    // Crisp diagonal TL specular + BR caustic Fresnel rim\n" +
+            "    float sharpOuter = smoothstep(max(1.2, uEdgeSharp * 0.85), 0.0, edgePx);\n" +
+            "    float softInner  = smoothstep(bandSpan * 0.55, 1.2, edgePx) * (1.0 - smoothstep(1.2, 0.0, edgePx));\n" +
+            "    float tlArc = pow(max(0.0, dot(norm, normalize(float2(-0.7071, -0.7071)))), 2.6);\n" +
+            "    float brArc = pow(max(0.0, dot(norm, normalize(float2( 0.7071,  0.7071)))), 3.2);\n" +
+            "    float rimGain = clamp(uRim, 0.0, 2.5);\n" +
+            "    float arcW = (tlArc * 0.76 + brArc * 0.54 + 0.14) * rimGain;\n" +
+            "    half3 rimCol = half3(1.0, 0.99, 0.98) * half(tlArc + 0.15) + half3(0.86, 0.95, 1.0) * half(brArc);\n" +
+            "    glass += clamp(rimCol, half3(0.0), half3(1.2)) * half((sharpOuter * 0.70 + softInner * 0.22) * arcW);\n" +
+            "\n" +
+            "    return half4(clamp(glass, 0.0, 1.0) * half(aa), half(aa));\n" +
+            "}\n";
+
     private static final class CachedPatch {
         final int x;
         final int y;
@@ -241,6 +335,8 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
     private static volatile boolean sWallpaperFromRootView = false;
     private static volatile RuntimeShader sRefractionShader = null;
     private static volatile RuntimeShader sIconTouchShader = null;
+    private static volatile RuntimeShader sRoundedRectShader = null;
+    private static final Paint ROUNDED_GLASS_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static volatile boolean sShaderInitDone = false;
 
     private static void initShadersIfNeeded() {
@@ -259,7 +355,62 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                     XposedBridge.log(TAG + ": IconTouch RuntimeShader init failed: " + t);
                     sIconTouchShader = null;
                 }
+                try {
+                    sRoundedRectShader = new RuntimeShader(AGSL_KYANT0_ROUNDED_RECT);
+                } catch (Throwable t) {
+                    XposedBridge.log(TAG + ": RoundedRect RuntimeShader init failed: " + t);
+                    sRoundedRectShader = null;
+                }
             }
+        }
+    }
+
+    /**
+     * Draws true Kyant0 Liquid Glass over a rounded-rect or capsule View (Lockscreen Notification
+     * cards & Collapsed notification pill), reusing the cached HW RenderEffect blurred wallpaper
+     * and driven 100% by the unified Widget master sliders!
+     */
+    public static boolean drawKyant0RoundedRectGlass(View bgView, Canvas canvas, float cornerRadiusPx) {
+        if (bgView == null || canvas == null || !canvas.isHardwareAccelerated()) return false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false;
+        if (!Kyant0ClockRenderer.isWidgetEnabled()) return false;
+        int w = bgView.getWidth();
+        int h = bgView.getHeight();
+        if (w <= 8 || h <= 8) return false;
+        try {
+            initShadersIfNeeded();
+            RuntimeShader shader = sRoundedRectShader;
+            if (shader == null) return false;
+            BitmapShader wpShader = ensureBlurredWallpaperShader(bgView, Kyant0ClockRenderer.getWidgetBlurPx());
+            if (wpShader == null) return false;
+
+            int[] loc = new int[2];
+            bgView.getLocationOnScreen(loc);
+            int uiMode = bgView.getResources() != null
+                    ? (bgView.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                    : Configuration.UI_MODE_NIGHT_YES;
+            boolean isDark = (uiMode == Configuration.UI_MODE_NIGHT_YES);
+
+            shader.setInputShader("uWallpaper", wpShader);
+            shader.setFloatUniform("uViewPos", (float) loc[0], (float) loc[1]);
+            shader.setFloatUniform("uSize", (float) w, (float) h);
+            shader.setFloatUniform("uCornerR", cornerRadiusPx);
+            shader.setFloatUniform("uRefraction", Kyant0ClockRenderer.getWidgetRefractionFactor());
+            shader.setFloatUniform("uBand", Kyant0ClockRenderer.getWidgetBevelBand());
+            shader.setFloatUniform("uDispersion", Kyant0ClockRenderer.getWidgetDispersionUv());
+            shader.setFloatUniform("uRim", Kyant0ClockRenderer.getWidgetRimStrength());
+            shader.setFloatUniform("uDepth", Kyant0ClockRenderer.getWidgetDepthStrength());
+            shader.setFloatUniform("uEdgeSharp", Kyant0ClockRenderer.getWidgetEdgeWidth());
+            shader.setFloatUniform("uTint", Kyant0ClockRenderer.getWidgetTintOpacity());
+            shader.setFloatUniform("uVibrance", Kyant0ClockRenderer.getWidgetVibrance());
+            shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
+
+            ROUNDED_GLASS_PAINT.setShader(shader);
+            canvas.drawRect(0f, 0f, (float) w, (float) h, ROUNDED_GLASS_PAINT);
+            ROUNDED_GLASS_PAINT.setShader(null);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

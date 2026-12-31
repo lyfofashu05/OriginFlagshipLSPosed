@@ -718,33 +718,43 @@ public final class Kyant0ClockRenderer {
     public static float getVibrance()         { refreshCacheIfNeeded(); return sVib; }
     public static float getGyroFlag()         { refreshCacheIfNeeded(); return sGyro; }
 
-    // Shortcut getters
-    public static float getShortcutRefractionFactor() { refreshCacheIfNeeded(); return sSRefr; }
-    public static float getShortcutBevelBand()        { refreshCacheIfNeeded(); return sSBand; }
-    public static float getShortcutDispersionUv()     { refreshCacheIfNeeded(); return sSDisp; }
-    public static float getShortcutBlurPx()           { refreshCacheIfNeeded(); return sSBlur; }
-    public static float getShortcutRimStrength()      { refreshCacheIfNeeded(); return sSRim; }
-    public static float getShortcutDepthStrength()    { refreshCacheIfNeeded(); return sSDepth; }
-    public static float getShortcutEdgeWidth()        { refreshCacheIfNeeded(); return sSEdge; }
-    public static float getShortcutTintOpacity()      { refreshCacheIfNeeded(); return sSTint; }
-    public static float getShortcutVibrance()         { refreshCacheIfNeeded(); return sSVib; }
+    // Unified Widget getters (shared by Widgets, Shortcuts, Lockscreen Notifications & Collapsed Pill!)
+    public static float getWidgetRefractionFactor() { refreshCacheIfNeeded(); return sWRefr; }
+    public static float getWidgetBevelBand()        { refreshCacheIfNeeded(); return sWBand; }
+    public static float getWidgetDispersionUv()     { refreshCacheIfNeeded(); return sWDisp; }
+    public static float getWidgetRimStrength()      { refreshCacheIfNeeded(); return sWRim; }
+    public static float getWidgetDepthStrength()    { refreshCacheIfNeeded(); return sWDepth; }
+    public static float getWidgetEdgeWidth()        { refreshCacheIfNeeded(); return sWEdge; }
+    public static float getWidgetTintOpacity()      { refreshCacheIfNeeded(); return sWTint; }
+    public static float getWidgetVibrance()         { refreshCacheIfNeeded(); return sWVib; }
+
+    // Shortcut getters — synced directly to Widget master sliders!
+    public static float getShortcutRefractionFactor() { refreshCacheIfNeeded(); return sWRefr; }
+    public static float getShortcutBevelBand()        { refreshCacheIfNeeded(); return sWBand; }
+    public static float getShortcutDispersionUv()     { refreshCacheIfNeeded(); return sWDisp; }
+    public static float getShortcutBlurPx()           { refreshCacheIfNeeded(); return sWBlur; }
+    public static float getShortcutRimStrength()      { refreshCacheIfNeeded(); return sWRim; }
+    public static float getShortcutDepthStrength()    { refreshCacheIfNeeded(); return sWDepth; }
+    public static float getShortcutEdgeWidth()        { refreshCacheIfNeeded(); return sWEdge; }
+    public static float getShortcutTintOpacity()      { refreshCacheIfNeeded(); return sWTint; }
+    public static float getShortcutVibrance()         { refreshCacheIfNeeded(); return sWVib; }
 
     public static float getShortcutBlurRatio() {
         refreshCacheIfNeeded();
-        return clamp(sSBlur / 32f, 0f, 1f);
+        return clamp(sWBlur / 32f, 0f, 1f);
     }
 
     public static float getShortcutHardwareBlurStrength() {
         refreshCacheIfNeeded();
-        if (sSBlur <= 0.25f) return 0f;
-        float r = clamp(sSBlur / 32f, 0f, 1f);
+        if (sWBlur <= 0.25f) return 0f;
+        float r = clamp(sWBlur / 32f, 0f, 1f);
         return clamp(r * r * 0.42f, 0f, 0.45f);
     }
 
     public static int getShortcutHardwareBlurIterations(int stockIter) {
         refreshCacheIfNeeded();
-        if (sSBlur <= 2.0f) return 0;
-        if (sSBlur <= 16f) return Math.min(Math.max(stockIter, 1), 1);
+        if (sWBlur <= 2.0f) return 0;
+        if (sWBlur <= 16f) return Math.min(Math.max(stockIter, 1), 1);
         return Math.min(Math.max(stockIter, 1), 2);
     }
 
