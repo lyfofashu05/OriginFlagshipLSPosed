@@ -574,6 +574,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
     private static volatile boolean sFrameworkHooked = false;
     private static volatile boolean sIsThemeEditorProcess = false;
     private static volatile int sDebugLogCount = 0;
+    private static volatile int sNotifDebugLogCount = 0;
 
     private static void patchFrameworkLiquidGlass(ClassLoader cl) {
         try {
@@ -1222,10 +1223,46 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if (!Kyant0ClockRenderer.isNotifEnabled()) return;
                             if (!(param.thisObject instanceof View)) return;
                             if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Canvas)) return;
-                            View bgView = (View) param.thisObject;
+                            final View bgView = (View) param.thisObject;
                             boolean isPill = isCollapsedNotifPillBg(bgView);
                             boolean isLsCard = !isPill && isLockscreenNotifCardBg(bgView);
                             if (!isPill && !isLsCard) return;
+
+                            // Attach once: invalidate ONLY when screen position or actual height changes
+                            // (scroll/drag/swipe/expand -> true realtime uViewPos refraction, zero idle GPU cost!)
+                            if (bgView.getTag(0x5F4E5447) == null) {
+                                bgView.setTag(0x5F4E5447, Boolean.TRUE);
+                                bgView.getViewTreeObserver().addOnPreDrawListener(
+                                        new android.view.ViewTreeObserver.OnPreDrawListener() {
+                                            private int lastX = Integer.MIN_VALUE;
+                                            private int lastY = Integer.MIN_VALUE;
+                                            private int lastW = -1;
+                                            private int lastAH = -1;
+                                            private final int[] loc = new int[2];
+
+                                            @Override
+                                            public boolean onPreDraw() {
+                                                if (!bgView.isAttachedToWindow()) return true;
+                                                if (!Kyant0ClockRenderer.isNotifEnabled()) return true;
+                                                if (!isCollapsedNotifPillBg(bgView) && !isLockscreenNotifCardBg(bgView)) return true;
+                                                bgView.getLocationOnScreen(loc);
+                                                int w = bgView.getWidth();
+                                                int ah = bgView.getHeight();
+                                                try {
+                                                    int f = XposedHelpers.getIntField(bgView, "mActualHeight");
+                                                    if (f > 0) ah = f;
+                                                } catch (Throwable ignored) {}
+                                                if (loc[0] != lastX || loc[1] != lastY || w != lastW || ah != lastAH) {
+                                                    lastX = loc[0];
+                                                    lastY = loc[1];
+                                                    lastW = w;
+                                                    lastAH = ah;
+                                                    bgView.invalidate();
+                                                }
+                                                return true;
+                                            }
+                                        });
+                            }
 
                             float topPx = 0f;
                             float drawH = bgView.getHeight();
@@ -1249,10 +1286,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                     : Math.min(drawH * 0.5f, 24f * density);
                             if (LockscreenShortcutGlassHook.drawKyant0RoundedRectGlass(
                                     bgView, (Canvas) param.args[0], topPx, drawH, cornerR)) {
-                                if (sDebugLogCount < 44) {
-                                    sDebugLogCount++;
+                                if (sNotifDebugLogCount < 16) {
+                                    sNotifDebugLogCount++;
                                     Kyant0ClockRenderer.logDiag(bgView.getContext(),
-                                            "LS_NOTIF_GLASS pill=" + isPill + " " + bgView.getWidth() + "x" + Math.round(drawH));
+                                            "LS_NOTIF_GLASS pill=" + isPill + " " + bgView.getWidth() + "x" + Math.round(drawH)
+                                                    + " blurPx=" + Kyant0ClockRenderer.getNotifBlurPx());
                                 }
                                 param.setResult(null);
                             }
