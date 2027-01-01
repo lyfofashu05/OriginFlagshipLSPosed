@@ -443,52 +443,61 @@ public final class Kyant0ClockRenderer {
             "    float interiorF = clamp(float(totalMask), 0.0, 1.0);\n" +
             "    half interior = half(interiorF);\n" +
             "\n" +
-            "    // ---- CLEAN, SILKY BEVEL REFRACTION (capped at 22px, zero broken center smear!) ----\n" +
+            "    // ---- koai-dev / Kyant0 2.0.2 lens(refractionHeight, refractionAmount) + depthEffect ----\n" +
             "    float refrGain = clamp(uKyantRefraction, 0.0, 2.0);\n" +
             "    float depthClamped = clamp(uKyantDepth, 0.0, 1.2);\n" +
-            "    float pullPx = min(rimPull * 18.0 * refrGain, 22.0) * interiorF;\n" +
-            "    float2 refrCoord = fragcoord - norm * pullPx;\n" +
+            "    // Exact Kyant0 circleMap meniscus profile (1 - sqrt(1 - x^2))\n" +
+            "    half kyantLens = kyantCircleMap(half(bevelT));\n" +
+            "    // Optional depthEffect: gently curves normal outward as bevel deepens\n" +
+            "    float2 radialN = gMid;\n" +
+            "    float rLen = length(radialN);\n" +
+            "    float2 effNorm = (rLen > 0.002) ? normalize(mix(norm, -radialN / rLen, 0.35 * depthClamped)) : norm;\n" +
+            "    half2 effNormH = half2(effNorm);\n" +
+            "    float pullPx = min(float(kyantLens) * 20.0 * refrGain, 24.0) * interiorF;\n" +
+            "    float2 refrCoord = fragcoord - effNorm * pullPx;\n" +
             "\n" +
             "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
             "    half edgeSafe = smoothstep(half(0.15), half(0.85), warped.a);\n" +
             "    float2 baseCoord = mix(fragcoord, refrCoord, float(edgeSafe));\n" +
             "    half3 col = mix(baseTex.rgb, warped.rgb, edgeSafe);\n" +
             "\n" +
-            "    // Strictly beveled RGB chromatic split (1 tap across the smooth center!)\n" +
-            "    float caPx = (bevelT > 0.25) ? (uKyantDispersion * 220.0 * rimPull * interiorF) : 0.0;\n" +
+            "    // Physical chromatic dispersion along the lens surface normal (1-tap interior!)\n" +
+            "    float caPx = (bevelT > 0.22) ? (uKyantDispersion * 220.0 * float(kyantLens) * interiorF) : 0.0;\n" +
             "    if (caPx > 0.45) {\n" +
-            "        half rCh = half4(uBackground.eval(baseCoord + norm * caPx)).r;\n" +
-            "        half bCh = half4(uBackground.eval(baseCoord - norm * caPx)).b;\n" +
+            "        half rCh = half4(uBackground.eval(baseCoord + effNorm * caPx)).r;\n" +
+            "        half bCh = half4(uBackground.eval(baseCoord - effNorm * caPx)).b;\n" +
             "        col = half3(rCh, col.g, bCh);\n" +
             "    }\n" +
             "\n" +
-            "    // Crystal vibrance + uniform silky glass glaze (NO glowing center blob/diamond!)\n" +
+            "    // Kyant0 colorControls (vibrance + clean tint ONLY — ZERO flat white convex overlay!)\n" +
             "    half luma = dot(col, half3(0.2126, 0.7152, 0.0722));\n" +
             "    col = clamp(mix(half3(luma), col, half(uKyantVibrance)), half3(0.0), half3(1.0));\n" +
             "    col = mix(col, KYANT_TINT_RGB, half(saturate(uKyantTint)) * interior);\n" +
-            "    col += half3(0.90, 0.96, 1.0) * half(0.045 * (0.45 + 0.55 * depthClamped)) * interior;\n" +
-            "    col *= (half(1.0) - half(bevel2 * (0.06 + 0.06 * depthClamped)) * max(dot(normH, half2(0.7071, 0.7071)), half(0.0)));\n" +
             "\n" +
-            "    // Razor-thin Fresnel hairline rim strictly on outer border (TL warm-white + BR cool-cyan)\n" +
+            "    // Kyant0 InnerShadow (subtle optical depth along lower curved lip)\n" +
+            "    float innerSh = float(kyantLens) * clamp(effNorm.y * 0.5 + 0.5, 0.0, 1.0);\n" +
+            "    col *= half(1.0 - innerSh * 0.12 * depthClamped);\n" +
+            "\n" +
+            "    // Kyant0 Highlight (refined crisp hairline specular on TL warm-white + BR cool-cyan)\n" +
             "    float rimGain = clamp(uKyantRim, 0.0, 2.2);\n" +
             "    if (rimGain > 0.02) {\n" +
-            "        float outerHair = smoothstep(0.45, 0.92, rimEdge);\n" +
-            "        float dTL = max(0.0, dot(norm, float2(-0.7071, -0.7071)));\n" +
-            "        float dBR = max(0.0, dot(norm, float2( 0.7071,  0.7071)));\n" +
+            "        float outerHair = smoothstep(0.48, 0.92, rimEdge);\n" +
+            "        float dTL = max(0.0, dot(effNorm, float2(-0.7071, -0.7071)));\n" +
+            "        float dBR = max(0.0, dot(effNorm, float2( 0.7071,  0.7071)));\n" +
             "        float tl2 = dTL * dTL; float tl4 = tl2 * tl2;\n" +
             "        float br2 = dBR * dBR; float br4 = br2 * br2;\n" +
-            "        float rimMask = (0.20 + tl4 * 0.90 + br4 * 0.72) * rimGain;\n" +
+            "        float rimMask = (0.18 + tl4 * 0.92 + br4 * 0.74) * rimGain;\n" +
             "        half3 rimCol = mix(half3(0.84, 0.95, 1.0), half3(1.0, 0.99, 0.98), half(dTL));\n" +
-            "        col += rimCol * half(outerHair * 0.68 * rimMask);\n" +
+            "        col += rimCol * half(outerHair * 0.64 * rimMask);\n" +
             "    }\n" +
             "\n" +
-            "    // Subtle finger-tracked additive glassy glow strictly INSIDE widget (no milky washout!)\n" +
+            "    // Kyant0 InteractiveHighlight (exact upstream weights: 0.08 flat + 0.15 radial on hold/drag)\n" +
             "    if (uKyantHoldMilky > 0.004) {\n" +
             "        half glowAmt = half(clamp(uKyantHoldMilky, 0.0, 1.0));\n" +
             "        half2 touchDir = half2(uKyantTouchX, uKyantTouchY);\n" +
-            "        half dirAlign = max(dot(normH, touchDir), half(0.0));\n" +
-            "        half glowField = (half(1.0 - bevelT) * half(0.50) + dirAlign * half(bevelT) * half(0.95)) * interior;\n" +
-            "        col += half3(1.0, 0.99, 0.97) * (glowAmt * glowField * half(0.14));\n" +
+            "        half dirAlign = max(dot(effNormH, touchDir), half(0.0));\n" +
+            "        half iGlow = (half(0.08) + half(0.15) * dirAlign * kyantLens) * interior;\n" +
+            "        col += half3(1.0, 0.99, 0.98) * (glowAmt * iGlow);\n" +
             "    }\n" +
             "\n" +
             "    col = clamp(col, half3(0.0), half3(1.0));\n" +
