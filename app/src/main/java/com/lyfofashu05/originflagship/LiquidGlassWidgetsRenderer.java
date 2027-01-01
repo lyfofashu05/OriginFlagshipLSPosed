@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.RuntimeShader;
 import android.os.Build;
 import android.os.SystemClock;
+import android.view.View;
 
 import java.io.File;
 import java.io.FileWriter;
@@ -80,6 +81,7 @@ public final class LiquidGlassWidgetsRenderer {
             "uniform float uLgwTouchGlow;\n" +
             "uniform float uLgwTouchDirX;\n" +
             "uniform float uLgwTouchDirY;\n" +
+            "uniform float2 uLgwWidgetSize;\n" +
             "\n" +
             "const half3 LGW_LUMA = half3(0.2126, 0.7152, 0.0722);\n" +
             "const half3 LGW_GLASS_RGB = half3(0.95, 0.97, 1.0);\n" +
@@ -301,9 +303,15 @@ public final class LiquidGlassWidgetsRenderer {
             "    lightDir = lLen > 0.001 ? (lightDir / lLen) : float2(-0.7071, 0.7071);\n" +
             "\n" +
             "    // ---- PATH A: Edge-zone refraction + edge-concentrated chromatic aberration ----\n" +
-            "    float refractionStrength = clamp(thickness * (ior - 1.0) * 2.4, 0.0, 36.0);\n" +
+            "    float refractionStrength = clamp(thickness * (ior - 1.0) * 4.0, 0.0, 40.0);\n" +
+            "    float2 halfView = max(uLgwWidgetSize * 0.5, float2(1.0));\n" +
+            "    float2 lensPos = (fragcoord - halfView) / halfView;\n" +
+            "    float lensRadius = clamp(length(lensPos), 0.0, 1.0);\n" +
+            "    float2 lensDir = normalize(fragcoord - halfView + float2(0.001));\n" +
+            "    float convexProfile = 4.0 * lensRadius * (1.0 - lensRadius);\n" +
+            "    float2 convexOffset = lensDir * (convexProfile * refractionStrength);\n" +
             "    float2 edgeOffset = surfaceNormal * (edgeInfluence * refractionStrength);\n" +
-            "    float2 refrCoord = fragcoord - edgeOffset;\n" +
+            "    float2 refrCoord = fragcoord - convexOffset - edgeOffset;\n" +
             "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
             "    half edgeSafe = smoothstep(half(0.15), half(0.85), warped.a);\n" +
             "    half3 bgRgb = mix(baseTex.rgb, warped.rgb, edgeSafe);\n" +
@@ -411,6 +419,10 @@ public final class LiquidGlassWidgetsRenderer {
             Collections.synchronizedMap(new WeakHashMap<Object, float[]>());
     private static final Map<Object, Object> WIDGET_VIEW_SHADERS =
             Collections.synchronizedMap(new WeakHashMap<Object, Object>());
+    private static final Map<View, View.OnLayoutChangeListener> WIDGET_SIZE_LISTENERS =
+            Collections.synchronizedMap(new WeakHashMap<View, View.OnLayoutChangeListener>());
+    private static final Map<View, Object> WIDGET_SIZE_SHADERS =
+            Collections.synchronizedMap(new WeakHashMap<View, Object>());
     private static final ThreadLocal<Boolean> IN_UNIFORM_APPLY = new ThreadLocal<Boolean>() {
         @Override protected Boolean initialValue() { return Boolean.FALSE; }
     };
@@ -520,6 +532,40 @@ public final class LiquidGlassWidgetsRenderer {
     public static void registerWidgetShader(Object widgetView, Object rtShader) {
         if (widgetView == null || rtShader == null) return;
         WIDGET_VIEW_SHADERS.put(widgetView, rtShader);
+    }
+
+    public static void registerWidgetShaderBounds(View widgetView, Object rtShader) {
+        if (widgetView == null || !(rtShader instanceof RuntimeShader)
+                || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        final RuntimeShader shader = (RuntimeShader) rtShader;
+        synchronized (WIDGET_SIZE_LISTENERS) {
+            View.OnLayoutChangeListener current = WIDGET_SIZE_LISTENERS.get(widgetView);
+            if (current == null || WIDGET_SIZE_SHADERS.get(widgetView) != shader) {
+                if (current != null) widgetView.removeOnLayoutChangeListener(current);
+                View.OnLayoutChangeListener listener = new View.OnLayoutChangeListener() {
+                    @Override
+                    public void onLayoutChange(View view, int left, int top, int right, int bottom,
+                            int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                        updateWidgetShaderSize(shader, view);
+                    }
+                };
+                WIDGET_SIZE_LISTENERS.put(widgetView, listener);
+                WIDGET_SIZE_SHADERS.put(widgetView, shader);
+                widgetView.addOnLayoutChangeListener(listener);
+            }
+        }
+        updateWidgetShaderSize(shader, widgetView);
+    }
+
+    private static void updateWidgetShaderSize(RuntimeShader shader, View widgetView) {
+        int width = widgetView.getWidth();
+        int height = widgetView.getHeight();
+        if (width <= 0 || height <= 0) return;
+        try {
+            shader.setFloatUniform("uLgwWidgetSize", (float) width, (float) height);
+        } catch (Throwable t) {
+            logDiag(null, "LGW_SIZE_ERR: " + t);
+        }
     }
 
     /** Updates live interactive touch glow on ONLY the touched widget's shader. */

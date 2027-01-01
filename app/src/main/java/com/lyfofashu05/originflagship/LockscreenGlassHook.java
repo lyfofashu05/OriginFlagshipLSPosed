@@ -1599,6 +1599,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             ensureWidgetHoldHooks();
                             if (param.args[2] != null) {
                                 LiquidGlassWidgetsRenderer.registerWidgetShader(v, param.args[2]);
+                                LiquidGlassWidgetsRenderer.registerWidgetShaderBounds(v, param.args[2]);
                                 if (root != null) LiquidGlassWidgetsRenderer.registerWidgetShader(root, param.args[2]);
                                 LiquidGlassWidgetsRenderer.applyUniformsIfTracked(param.args[2], null);
                             }
