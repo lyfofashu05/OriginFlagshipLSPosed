@@ -206,7 +206,7 @@ public final class Kyant0ClockRenderer {
      *      * Crisp, luminous R (text/icon/active ring) & G (secondary arc) channels ON TOP!
      */
     public static final String KYANT0_WIDGET_VIBRANCY_AGSL =
-            "// " + WIDGET_SHADER_MARKER + " v8-studio-fix\n" +
+            "// " + WIDGET_SHADER_MARKER + " v9-apple-liquid-glass\n" +
             "uniform shader uContext;\n" +
             "uniform shader uBackground;\n" +
             "uniform int uType;\n" +
@@ -221,7 +221,7 @@ public final class Kyant0ClockRenderer {
             "uniform colorFilter uLightingFilter;\n" +
             "uniform colorFilter uDimmingFilter;\n" +
             "\n" +
-            "// Independent live-tunable Kyant0 widget uniforms + touch-and-hold milky lift!\n" +
+            "// Live-tunable optics uniforms (kept 1:1 with existing prefs/sliders) + touch glow\n" +
             "uniform float uKyantRefraction;\n" +
             "uniform float uKyantBand;\n" +
             "uniform float uKyantDispersion;\n" +
@@ -238,15 +238,37 @@ public final class Kyant0ClockRenderer {
             "\n" +
             "const half3 KYANT_TINT_RGB = half3(0.95, 0.98, 1.0);\n" +
             "\n" +
-            "// Exact clock helper curves (identical to KYANT0_VIVO_SDF_AGSL v6-prod!)\n" +
-            "half kyantCosCurve(half t) {\n" +
-            "    half t2 = t * t;\n" +
-            "    return t2 * (half(1.26) - half(0.26) * t2);\n" +
+            "// Apple iOS 26/27 Liquid Glass optics (ported from shayann07/liquidglass synthesised-shader.agsl)\n" +
+            "// Squircle superellipse (p = 4) surface slope dh/ds, trig/pow-free & NaN-safe\n" +
+            "float lgBevelSlopeP4(float e) {\n" +
+            "    float u = 1.0 - clamp(e, 0.008, 0.992);\n" +
+            "    float u2 = u * u;\n" +
+            "    float u3 = u2 * u;\n" +
+            "    float u4 = u2 * u2;\n" +
+            "    float t = max(1.0 - u4, 1e-4);\n" +
+            "    float rt = sqrt(t);\n" +
+            "    float denom = max(rt * sqrt(rt), 1e-4);\n" +
+            "    return u3 / denom;\n" +
             "}\n" +
             "\n" +
-            "half kyantCircleMap(half x) {\n" +
-            "    half cx = clamp(x, half(0.0), half(1.0));\n" +
-            "    return half(1.0) - sqrt(max(half(1.0) - cx * cx, half(0.0)));\n" +
+            "// Exact Snell deviation tan(theta_i - theta_t) via tangent difference identity (zero trig!)\n" +
+            "float lgSnellShift(float slope, float ior) {\n" +
+            "    float inv = inversesqrt(1.0 + slope * slope);\n" +
+            "    float si = slope * inv;\n" +
+            "    float ci = inv;\n" +
+            "    float st = si / max(ior, 1.0001);\n" +
+            "    float ct = sqrt(max(1.0 - st * st, 0.0));\n" +
+            "    return (si * ct - ci * st) / max(ci * ct + si * st, 1e-4);\n" +
+            "}\n" +
+            "\n" +
+            "// Per-pixel adaptive tone-mapped tint (darkens on bright ground, lifts on dark ground)\n" +
+            "half3 lgToneMappedTint(half3 tint, half bgLuma) {\n" +
+            "    half g = clamp(bgLuma, half(0.0), half(1.0));\n" +
+            "    half value = mix(half(1.08), half(0.90), g);\n" +
+            "    half sat   = mix(half(0.90), half(1.06), g);\n" +
+            "    half mean  = (tint.r + tint.g + tint.b) * half(0.333333);\n" +
+            "    half3 shifted = half3(mean) + (tint - half3(mean)) * sat;\n" +
+            "    return clamp(shifted * value, half3(0.0), half3(1.0));\n" +
             "}\n" +
             "\n" +
             "half3 saturation(half4 O) {\n" +
@@ -408,7 +430,7 @@ public final class Kyant0ClockRenderer {
             "        return saturate(uDimmingFilter.eval(fgOnly));\n" +
             "    }\n" +
             "\n" +
-            "    // ---- ULTRA-CLEAN v11-clean ISOTROPIC RING FIELD (ZERO diamond/dome blob!) ----\n" +
+            "    // ---- APPLE iOS 26/27 LIQUID GLASS OPTICS (widgets only) ----\n" +
             "    // 1) Tight r=6px cardinal taps strictly for razor-thin outer hairline rim\n" +
             "    half nR = widgetMaskSum(fragcoord + float2( 6.0,  0.0));\n" +
             "    half nL = widgetMaskSum(fragcoord + float2(-6.0,  0.0));\n" +
@@ -417,7 +439,7 @@ public final class Kyant0ClockRenderer {
             "    half nearAvg = (nR + nL + nD + nU) * half(0.25);\n" +
             "    float2 gNear = float2(nR - nL, nD - nU);\n" +
             "\n" +
-            "    // 2) Smooth isotropic r=18px ring (4 cardinals + 4 diagonals) for silky bevel refraction\n" +
+            "    // 2) Smooth isotropic r=18px ring (4 cardinals + 4 diagonals) for continuous bevel normal\n" +
             "    half rR  = widgetMaskSum(fragcoord + float2( 18.0,   0.0));\n" +
             "    half rL  = widgetMaskSum(fragcoord + float2(-18.0,   0.0));\n" +
             "    half rD  = widgetMaskSum(fragcoord + float2(  0.0,  18.0));\n" +
@@ -430,73 +452,97 @@ public final class Kyant0ClockRenderer {
             "    float2 gMid = float2((rR - rL) * 1.4 + (rTR + rBR) - (rTL + rBL),\n" +
             "                         (rD - rU) * 1.4 + (rBL + rBR) - (rTL + rTR));\n" +
             "\n" +
-            "    float2 gMix = gNear * 1.2 + gMid * 0.8;\n" +
+            "    // Outward unit normal + medial-axis confidence fade (prevents seams on narrow pills)\n" +
+            "    float2 gMix = gNear * 1.15 + gMid * 0.85;\n" +
             "    float gLen = length(gMix);\n" +
-            "    float2 norm = gLen > 0.002 ? (-gMix / gLen) : float2(0.0, -1.0);\n" +
-            "    half2 normH = half2(norm);\n" +
+            "    float2 outN = gLen > 0.002 ? (-gMix / gLen) : float2(0.0, -1.0);\n" +
+            "    float axisFade = smoothstep(0.02, 0.25, gLen);\n" +
             "\n" +
-            "    // Separate hairline rim mask (r=6px) from smooth bevel curve (r=18px) -> ZERO inner ring!\n" +
+            "    // Normalized distance inward from edge: e = 0 at rim, e = 1 deep inside bevel\n" +
             "    float rimEdge = clamp((1.0 - float(nearAvg)) * 2.2, 0.0, 1.0);\n" +
-            "    float bevelT = clamp((1.0 - float(midAvg)) * 1.85, 0.0, 1.0);\n" +
-            "    float bevel2 = bevelT * bevelT;\n" +
-            "    float rimPull = bevel2 * (3.0 - 2.0 * bevelT);\n" +
+            "    float bevelT  = clamp((1.0 - float(midAvg)) * 1.85, 0.0, 1.0);\n" +
+            "    float e       = clamp(1.0 - bevelT, 0.0, 1.0);\n" +
             "    float interiorF = clamp(float(totalMask), 0.0, 1.0);\n" +
             "    half interior = half(interiorF);\n" +
             "\n" +
-            "    // ---- koai-dev / Kyant0 2.0.2 lens(refractionHeight, refractionAmount) + depthEffect ----\n" +
+            "    // Superellipse p=4 bevel slope & exact Snell's law deviation (IOR = 1.50 window glass)\n" +
             "    float refrGain = clamp(uKyantRefraction, 0.0, 2.0);\n" +
             "    float depthClamped = clamp(uKyantDepth, 0.0, 1.2);\n" +
-            "    // Exact Kyant0 circleMap meniscus profile (1 - sqrt(1 - x^2))\n" +
-            "    half kyantLens = kyantCircleMap(half(bevelT));\n" +
-            "    // Optional depthEffect: gently curves normal outward as bevel deepens\n" +
-            "    float2 radialN = gMid;\n" +
-            "    float rLen = length(radialN);\n" +
-            "    float2 effNorm = (rLen > 0.002) ? normalize(mix(norm, -radialN / rLen, 0.35 * depthClamped)) : norm;\n" +
-            "    half2 effNormH = half2(effNorm);\n" +
-            "    float pullPx = min(float(kyantLens) * 20.0 * refrGain, 24.0) * interiorF;\n" +
-            "    float2 refrCoord = fragcoord - effNorm * pullPx;\n" +
+            "    float ior = 1.50;\n" +
+            "    float slope = lgBevelSlopeP4(e);\n" +
+            "    float rawShift = lgSnellShift(slope, ior);\n" +
+            "    float peakShift = max(lgSnellShift(lgBevelSlopeP4(0.008), ior), 1e-4);\n" +
+            "    float bend = rawShift / peakShift;\n" +
+            "    // C1 fade over inner quarter of band -> ZERO inner ring/blob!\n" +
+            "    bend = clamp(bend * smoothstep(1.0, 0.72, e) * axisFade, 0.0, 1.0);\n" +
+            "\n" +
+            "    // Pull surroundings INWARD by sampling OUTWARD along outN (real Apple Liquid Glass!)\n" +
+            "    float lensPx = min(22.0 * refrGain, 26.0) * interiorF;\n" +
+            "    float2 push = outN * (bend * lensPx);\n" +
+            "    float2 refrCoord = fragcoord + push;\n" +
             "\n" +
             "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
             "    half edgeSafe = smoothstep(half(0.15), half(0.85), warped.a);\n" +
-            "    float2 baseCoord = mix(fragcoord, refrCoord, float(edgeSafe));\n" +
             "    half3 col = mix(baseTex.rgb, warped.rgb, edgeSafe);\n" +
             "\n" +
-            "    // Physical chromatic dispersion along the lens surface normal (1-tap interior!)\n" +
-            "    float caPx = (bevelT > 0.22) ? (uKyantDispersion * 220.0 * float(kyantLens) * interiorF) : 0.0;\n" +
-            "    if (caPx > 0.45) {\n" +
-            "        half rCh = half4(uBackground.eval(baseCoord + effNorm * caPx)).r;\n" +
-            "        half bCh = half4(uBackground.eval(baseCoord - effNorm * caPx)).b;\n" +
-            "        col = half3(rCh, col.g, bCh);\n" +
+            "    // Chromatic dispersion: blue carries higher index and lands further out\n" +
+            "    float splitAmt = clamp(uKyantDispersion * 16.0, 0.0, 0.45) * bend;\n" +
+            "    if (splitAmt * lensPx > 0.35) {\n" +
+            "        half4 rTap = half4(uBackground.eval(fragcoord + push * (1.0 - splitAmt)));\n" +
+            "        half4 bTap = half4(uBackground.eval(fragcoord + push * (1.0 + splitAmt)));\n" +
+            "        half rSafe = smoothstep(half(0.15), half(0.85), rTap.a);\n" +
+            "        half bSafe = smoothstep(half(0.15), half(0.85), bTap.a);\n" +
+            "        col = half3(mix(col.r, rTap.r, rSafe), col.g, mix(col.b, bTap.b, bSafe));\n" +
             "    }\n" +
             "\n" +
-            "    // Kyant0 colorControls (vibrance + clean tint ONLY — ZERO flat white convex overlay!)\n" +
+            "    // Mirrored edge band: soft upside-down rim echo of content inside the bevel\n" +
+            "    float mirrorMask = bevelT * bevelT * axisFade * smoothstep(0.05, 0.35, bevelT);\n" +
+            "    if (mirrorMask > 0.02 && lensPx > 0.5) {\n" +
+            "        half4 echoTap = half4(uBackground.eval(fragcoord - outN * (mirrorMask * lensPx * 1.35)));\n" +
+            "        half echoSafe = smoothstep(half(0.15), half(0.85), echoTap.a);\n" +
+            "        half echoWeight = half(clamp(mirrorMask * 0.24 * (0.6 + 0.4 * depthClamped), 0.0, 0.35)) * echoSafe;\n" +
+            "        col = mix(col, echoTap.rgb, echoWeight);\n" +
+            "    }\n" +
+            "\n" +
+            "    // Vibrance + adaptive tone-mapped glass tint (darkens on bright ground, lifts on dark)\n" +
             "    half luma = dot(col, half3(0.2126, 0.7152, 0.0722));\n" +
             "    col = clamp(mix(half3(luma), col, half(uKyantVibrance)), half3(0.0), half3(1.0));\n" +
-            "    col = mix(col, KYANT_TINT_RGB, half(saturate(uKyantTint)) * interior);\n" +
+            "    half3 adaptTint = lgToneMappedTint(KYANT_TINT_RGB, luma);\n" +
+            "    col = mix(col, adaptTint, half(saturate(uKyantTint)) * interior);\n" +
             "\n" +
-            "    // Kyant0 InnerShadow (subtle optical depth along lower curved lip)\n" +
-            "    float innerSh = float(kyantLens) * clamp(effNorm.y * 0.5 + 0.5, 0.0, 1.0);\n" +
-            "    col *= half(1.0 - innerSh * 0.12 * depthClamped);\n" +
+            "    // Subtle inner bevel shadow just inside the glass lip\n" +
+            "    float innerBand = max(smoothstep(0.15, 0.78, bevelT) - smoothstep(0.60, 0.96, bevelT), 0.0);\n" +
+            "    float shadowDir = clamp(outN.y * 0.5 + 0.5, 0.0, 1.0);\n" +
+            "    col *= half(1.0 - innerBand * (0.04 + 0.09 * shadowDir) * depthClamped);\n" +
             "\n" +
-            "    // Kyant0 Highlight (refined crisp hairline specular on TL warm-white + BR cool-cyan)\n" +
+            "    // Physical Schlick-Fresnel + dual-lobe specular lighting (key TL lobe + opposite BR counter-lobe)\n" +
             "    float rimGain = clamp(uKyantRim, 0.0, 2.2);\n" +
             "    if (rimGain > 0.02) {\n" +
-            "        float outerHair = smoothstep(0.48, 0.92, rimEdge);\n" +
-            "        float dTL = max(0.0, dot(effNorm, float2(-0.7071, -0.7071)));\n" +
-            "        float dBR = max(0.0, dot(effNorm, float2( 0.7071,  0.7071)));\n" +
-            "        float tl2 = dTL * dTL; float tl4 = tl2 * tl2;\n" +
-            "        float br2 = dBR * dBR; float br4 = br2 * br2;\n" +
-            "        float rimMask = (0.18 + tl4 * 0.92 + br4 * 0.74) * rimGain;\n" +
-            "        half3 rimCol = mix(half3(0.84, 0.95, 1.0), half3(1.0, 0.99, 0.98), half(dTL));\n" +
-            "        col += rimCol * half(outerHair * 0.64 * rimMask);\n" +
+            "        float cosI = inversesqrt(1.0 + slope * slope);\n" +
+            "        float omc = clamp(1.0 - cosI, 0.0, 1.0);\n" +
+            "        float omc2 = omc * omc;\n" +
+            "        float fres = 0.04 + 0.96 * (omc2 * omc2 * omc);\n" +
+            "\n" +
+            "        float2 lightDir = float2(-0.7071, -0.7071);\n" +
+            "        float facing = dot(outN, lightDir);\n" +
+            "        float keyDot = max(facing, 0.0);\n" +
+            "        float cntDot = max(-facing, 0.0);\n" +
+            "        float kd2 = keyDot * keyDot; float kd4 = kd2 * kd2;\n" +
+            "        float cd2 = cntDot * cntDot; float cd4 = cd2 * cd2;\n" +
+            "\n" +
+            "        float bevelBand = smoothstep(0.25, 0.92, bevelT);\n" +
+            "        float edgeLine = smoothstep(0.45, 0.94, rimEdge) * (0.14 + 0.58 * keyDot + 0.34 * cntDot);\n" +
+            "        float specSum = (kd4 * 0.55 + cd4 * 0.24 + fres * 0.22) * bevelBand + edgeLine * 0.68;\n" +
+            "        half3 specCol = mix(half3(0.86, 0.95, 1.0), half3(1.0, 0.99, 0.98), half(keyDot));\n" +
+            "        col += specCol * half(specSum * 0.62 * rimGain);\n" +
             "    }\n" +
             "\n" +
-            "    // Kyant0 InteractiveHighlight (exact upstream weights: 0.08 flat + 0.15 radial on hold/drag)\n" +
+            "    // Interactive touch glow (subtle internal illumination toward fingertip)\n" +
             "    if (uKyantHoldMilky > 0.004) {\n" +
             "        half glowAmt = half(clamp(uKyantHoldMilky, 0.0, 1.0));\n" +
             "        half2 touchDir = half2(uKyantTouchX, uKyantTouchY);\n" +
-            "        half dirAlign = max(dot(effNormH, touchDir), half(0.0));\n" +
-            "        half iGlow = (half(0.08) + half(0.15) * dirAlign * kyantLens) * interior;\n" +
+            "        half dirAlign = max(dot(half2(outN), touchDir), half(0.0));\n" +
+            "        half iGlow = (half(0.07) + half(0.14) * dirAlign * half(bend)) * interior;\n" +
             "        col += half3(1.0, 0.99, 0.98) * (glowAmt * iGlow);\n" +
             "    }\n" +
             "\n" +
@@ -934,7 +980,7 @@ public final class Kyant0ClockRenderer {
         SHADER_IS_WIDGET.put(rtShader, isWidget);
         applyUniformsInternal(rtShader, applied, isWidget, null);
         if (isWidget) {
-            logDiag(null, "RT_OK(" + tag + ") v8-studio wRefr=" + sWRefr
+            logDiag(null, "RT_OK(" + tag + ") v9-apple-lg wRefr=" + sWRefr
                     + " wBlur=" + getWidgetHardwareBlurStrength()
                     + " wRim=" + sWRim + " hold=" + sWElasticHold);
         } else {
