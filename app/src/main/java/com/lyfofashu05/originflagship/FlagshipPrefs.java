@@ -65,32 +65,54 @@ public final class FlagshipPrefs {
     public static final float DEF_KYANT_CLOCK_RIM_INTENSITY = 1.20f;
     public static final float DEF_KYANT_CLOCK_EDGE_SOFTNESS = 2.0f;
 
-    // Kyant0 Lockscreen Widget Renderer (independent sliders, defaults match v7-dome150)
-    public static final String KYANT_WIDGET_ENABLED = "kyant_widget_enabled";
-    public static final String KYANT_WIDGET_DEPTH_EFFECT = "kyant_widget_depth_effect";
-    public static final String KYANT_WIDGET_DEPTH_STRENGTH = "kyant_widget_depth_strength";
-    public static final String KYANT_WIDGET_REFRACTION_HEIGHT = "kyant_widget_refraction_height";
-    public static final String KYANT_WIDGET_REFRACTION_AMOUNT = "kyant_widget_refraction_amount";
-    public static final String KYANT_WIDGET_CHROMATIC_ABERRATION = "kyant_widget_chromatic_aberration";
-    public static final String KYANT_WIDGET_BLUR_RADIUS = "kyant_widget_blur_radius";
-    public static final String KYANT_WIDGET_TINT_OPACITY = "kyant_widget_tint_opacity";
-    public static final String KYANT_WIDGET_VIBRANCE = "kyant_widget_vibrance";
-    public static final String KYANT_WIDGET_RIM_INTENSITY = "kyant_widget_rim_intensity";
-    public static final String KYANT_WIDGET_EDGE_SOFTNESS = "kyant_widget_edge_softness";
-    public static final String KYANT_WIDGET_ELASTIC_HOLD = "kyant_widget_elastic_hold";
+    // liquid_glass_widgets (pub.dev / sdegenaar) Lockscreen Widget Renderer
+    public static final String LGW_ENABLED = "lgw_enabled";
+    public static final String LGW_PRESET = "lgw_preset";
+    public static final String LGW_BODY_MODE = "lgw_body_mode"; // 0 = adaptive (.regular), 1 = clear (.clear)
+    public static final String LGW_THICKNESS = "lgw_thickness";
+    public static final String LGW_REFRACTIVE_INDEX = "lgw_refractive_index";
+    public static final String LGW_CHROMATIC_ABERRATION = "lgw_chromatic_aberration";
+    public static final String LGW_BLUR = "lgw_blur";
+    public static final String LGW_LIGHT_ANGLE = "lgw_light_angle"; // degrees 0..360
+    public static final String LGW_LIGHT_INTENSITY = "lgw_light_intensity";
+    public static final String LGW_AMBIENT_STRENGTH = "lgw_ambient_strength";
+    public static final String LGW_FRESNEL_STRENGTH = "lgw_fresnel_strength";
+    public static final String LGW_EDGE_ABSORPTION = "lgw_edge_absorption";
+    public static final String LGW_SATURATION = "lgw_saturation";
+    public static final String LGW_TINT_OPACITY = "lgw_tint_opacity";
+    public static final String LGW_SPECULAR_SHARPNESS = "lgw_specular_sharpness"; // 0=soft, 1=medium, 2=sharp
+    public static final String LGW_GLOW_INTENSITY = "lgw_glow_intensity";
 
-    public static final boolean DEF_KYANT_WIDGET_ENABLED = true;
-    public static final boolean DEF_KYANT_WIDGET_DEPTH_EFFECT = true;
-    public static final float DEF_KYANT_WIDGET_DEPTH_STRENGTH = 0.65f;
-    public static final float DEF_KYANT_WIDGET_REFRACTION_HEIGHT = 32f;
-    public static final float DEF_KYANT_WIDGET_REFRACTION_AMOUNT = 42f; // 150% of 28f
-    public static final float DEF_KYANT_WIDGET_CHROMATIC_ABERRATION = 4.8f;
-    public static final float DEF_KYANT_WIDGET_BLUR_RADIUS = 0f;
-    public static final float DEF_KYANT_WIDGET_TINT_OPACITY = 0.04f;
-    public static final float DEF_KYANT_WIDGET_VIBRANCE = 1.28f;
-    public static final float DEF_KYANT_WIDGET_RIM_INTENSITY = 0.85f;
-    public static final float DEF_KYANT_WIDGET_EDGE_SOFTNESS = 1.6f;
-    public static final boolean DEF_KYANT_WIDGET_ELASTIC_HOLD = true;
+    // AnchorStretchSettings (LiquidStretch animation physics)
+    public static final String LGW_STRETCH_ENABLED = "lgw_stretch_enabled";
+    public static final String LGW_STRETCH_INTENSITY = "lgw_stretch_intensity";
+    public static final String LGW_SQUASH_FACTOR = "lgw_squash_factor";
+    public static final String LGW_TRANSLATION_DAMPING = "lgw_translation_damping";
+    public static final String LGW_BOUNCINESS = "lgw_bounciness";
+
+    // Defaults (classic_light / balanced iOS 26 widget glass)
+    public static final boolean DEF_LGW_ENABLED = true;
+    public static final String DEF_LGW_PRESET = "classic_light";
+    public static final int DEF_LGW_BODY_MODE = 0;
+    public static final float DEF_LGW_THICKNESS = 18.0f;
+    public static final float DEF_LGW_REFRACTIVE_INDEX = 1.24f;
+    public static final float DEF_LGW_CHROMATIC_ABERRATION = 0.25f;
+    public static final float DEF_LGW_BLUR = 5.0f;
+    public static final float DEF_LGW_LIGHT_ANGLE = 135.0f;
+    public static final float DEF_LGW_LIGHT_INTENSITY = 0.85f;
+    public static final float DEF_LGW_AMBIENT_STRENGTH = 0.12f;
+    public static final float DEF_LGW_FRESNEL_STRENGTH = 1.0f;
+    public static final float DEF_LGW_EDGE_ABSORPTION = 0.06f;
+    public static final float DEF_LGW_SATURATION = 1.30f;
+    public static final float DEF_LGW_TINT_OPACITY = 0.12f;
+    public static final int DEF_LGW_SPECULAR_SHARPNESS = 1;
+    public static final float DEF_LGW_GLOW_INTENSITY = 0.75f;
+
+    public static final boolean DEF_LGW_STRETCH_ENABLED = true;
+    public static final float DEF_LGW_STRETCH_INTENSITY = 0.50f;
+    public static final float DEF_LGW_SQUASH_FACTOR = 0.30f;
+    public static final float DEF_LGW_TRANSLATION_DAMPING = 0.15f;
+    public static final float DEF_LGW_BOUNCINESS = 0.15f;
 
     // Kyant0 Lockscreen Shortcuts Renderer (flashlight / camera / phone discs)
     public static final String KYANT_SHORTCUT_ENABLED = "kyant_shortcut_enabled";
@@ -249,6 +271,17 @@ public final class FlagshipPrefs {
         try {
             float v = Float.parseFloat(raw.trim());
             return Float.isNaN(v) || Float.isInfinite(v) ? defaultValue : v;
+        } catch (Throwable ignored) {
+            return defaultValue;
+        }
+    }
+
+    public static int getInt(String key, int defaultValue) {
+        maybeSync();
+        String raw = RAW_CACHE.get(key);
+        if (raw == null) return defaultValue;
+        try {
+            return Integer.parseInt(raw.trim());
         } catch (Throwable ignored) {
             return defaultValue;
         }

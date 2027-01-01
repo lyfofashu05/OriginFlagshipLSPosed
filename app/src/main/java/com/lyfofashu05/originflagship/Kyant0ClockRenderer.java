@@ -678,30 +678,8 @@ public final class Kyant0ClockRenderer {
         sVib = clamp(rawVib, 0.8f, 2.0f);
         sGyro = gyroOn ? 1.0f : 0.0f;
 
-        // Widget
-        sWidgetEnabled = masterLs
-                && FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_WIDGET_ENABLED, FlagshipPrefs.DEF_KYANT_WIDGET_ENABLED);
-        float wAmt = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_WIDGET_REFRACTION_AMOUNT);
-        float wH = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_WIDGET_REFRACTION_HEIGHT);
-        float wCa = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_WIDGET_CHROMATIC_ABERRATION);
-        float wBlur = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_WIDGET_BLUR_RADIUS);
-        float wRim = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_WIDGET_RIM_INTENSITY);
-        boolean wDepthOn = FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_WIDGET_DEPTH_EFFECT, FlagshipPrefs.DEF_KYANT_WIDGET_DEPTH_EFFECT);
-        float wDepth = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_DEPTH_STRENGTH, FlagshipPrefs.DEF_KYANT_WIDGET_DEPTH_STRENGTH);
-        float wSoft = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_WIDGET_EDGE_SOFTNESS);
-        float wTint = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_WIDGET_TINT_OPACITY);
-        float wVib = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_WIDGET_VIBRANCE, FlagshipPrefs.DEF_KYANT_WIDGET_VIBRANCE);
-        sWElasticHold = FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_WIDGET_ELASTIC_HOLD, FlagshipPrefs.DEF_KYANT_WIDGET_ELASTIC_HOLD);
-
-        sWRefr = clamp(wAmt / 28f, 0f, 2.0f);
-        sWBand = clamp(0.14f + (wH / 40f) * 0.86f, 0.14f, 1.0f);
-        sWDisp = clamp(wCa * 0.0032f, 0f, 0.036f);
-        sWBlur = clamp(wBlur, 0f, 32f);
-        sWRim = clamp(wRim, 0f, 2.4f);
-        sWDepth = wDepthOn ? clamp(wDepth, 0f, 1.0f) : 0f;
-        sWEdge = clamp(0.036f + (wSoft / 6f) * 0.134f, 0.036f, 0.17f);
-        sWTint = clamp(wTint, 0f, 0.45f);
-        sWVib = clamp(wVib, 0.8f, 2.0f);
+        // Widgets are now rendered exclusively by LiquidGlassWidgetsRenderer (pub.dev liquid_glass_widgets port).
+        sWidgetEnabled = false;
 
         // Shortcut
         sShortcutEnabled = FlagshipPrefs.isModuleEnabled(FlagshipPrefs.LS_SHORTCUTS_GLASS, true)

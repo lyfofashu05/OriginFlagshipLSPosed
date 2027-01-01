@@ -83,6 +83,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -765,19 +766,28 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
     var cVib by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_CLOCK_VIBRANCE, FlagshipPrefs.DEF_KYANT_CLOCK_VIBRANCE)) }
     var cGyro by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_CLOCK_GYRO_LIGHT, FlagshipPrefs.DEF_KYANT_CLOCK_GYRO_LIGHT)) }
 
-    // ── WIDGET STATE (defaults to 150% refraction = 42f / 28f) ──
-    var wEnabled by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_WIDGET_ENABLED, FlagshipPrefs.DEF_KYANT_WIDGET_ENABLED)) }
-    var wRefraction by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_WIDGET_REFRACTION_AMOUNT)) }
-    var wBevel by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_WIDGET_REFRACTION_HEIGHT)) }
-    var wDisp by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_WIDGET_CHROMATIC_ABERRATION)) }
-    var wBlur by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_WIDGET_BLUR_RADIUS)) }
-    var wRim by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_WIDGET_RIM_INTENSITY)) }
-    var wDepthOn by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_WIDGET_DEPTH_EFFECT, FlagshipPrefs.DEF_KYANT_WIDGET_DEPTH_EFFECT)) }
-    var wDepth by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_DEPTH_STRENGTH, FlagshipPrefs.DEF_KYANT_WIDGET_DEPTH_STRENGTH)) }
-    var wEdge by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_WIDGET_EDGE_SOFTNESS)) }
-    var wTint by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_WIDGET_TINT_OPACITY)) }
-    var wVib by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_WIDGET_VIBRANCE, FlagshipPrefs.DEF_KYANT_WIDGET_VIBRANCE)) }
-    var wElastic by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_WIDGET_ELASTIC_HOLD, FlagshipPrefs.DEF_KYANT_WIDGET_ELASTIC_HOLD)) }
+    // ── WIDGET STATE (pub.dev liquid_glass_widgets / sdegenaar port) ──
+    var wEnabled by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.LGW_ENABLED, FlagshipPrefs.DEF_LGW_ENABLED)) }
+    var wPreset by remember { mutableStateOf(prefs.getString(FlagshipPrefs.LGW_PRESET, FlagshipPrefs.DEF_LGW_PRESET) ?: FlagshipPrefs.DEF_LGW_PRESET) }
+    var wBodyMode by remember { mutableIntStateOf(prefs.getInt(FlagshipPrefs.LGW_BODY_MODE, FlagshipPrefs.DEF_LGW_BODY_MODE)) }
+    var wThickness by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_THICKNESS, FlagshipPrefs.DEF_LGW_THICKNESS)) }
+    var wIor by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_REFRACTIVE_INDEX, FlagshipPrefs.DEF_LGW_REFRACTIVE_INDEX)) }
+    var wChroma by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_LGW_CHROMATIC_ABERRATION)) }
+    var wBlur by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_BLUR, FlagshipPrefs.DEF_LGW_BLUR)) }
+    var wLightAngle by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_LIGHT_ANGLE, FlagshipPrefs.DEF_LGW_LIGHT_ANGLE)) }
+    var wLightInt by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_LIGHT_INTENSITY, FlagshipPrefs.DEF_LGW_LIGHT_INTENSITY)) }
+    var wAmbient by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_AMBIENT_STRENGTH, FlagshipPrefs.DEF_LGW_AMBIENT_STRENGTH)) }
+    var wFresnel by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_FRESNEL_STRENGTH, FlagshipPrefs.DEF_LGW_FRESNEL_STRENGTH)) }
+    var wEdgeAbsorb by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_EDGE_ABSORPTION, FlagshipPrefs.DEF_LGW_EDGE_ABSORPTION)) }
+    var wSat by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_SATURATION, FlagshipPrefs.DEF_LGW_SATURATION)) }
+    var wTint by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_TINT_OPACITY, FlagshipPrefs.DEF_LGW_TINT_OPACITY)) }
+    var wSpecSharp by remember { mutableIntStateOf(prefs.getInt(FlagshipPrefs.LGW_SPECULAR_SHARPNESS, FlagshipPrefs.DEF_LGW_SPECULAR_SHARPNESS)) }
+    var wGlow by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_GLOW_INTENSITY, FlagshipPrefs.DEF_LGW_GLOW_INTENSITY)) }
+    var wStretchOn by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.LGW_STRETCH_ENABLED, FlagshipPrefs.DEF_LGW_STRETCH_ENABLED)) }
+    var wStretchInt by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_STRETCH_INTENSITY, FlagshipPrefs.DEF_LGW_STRETCH_INTENSITY)) }
+    var wSquash by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_SQUASH_FACTOR, FlagshipPrefs.DEF_LGW_SQUASH_FACTOR)) }
+    var wTxDamp by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_TRANSLATION_DAMPING, FlagshipPrefs.DEF_LGW_TRANSLATION_DAMPING)) }
+    var wBounce by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.LGW_BOUNCINESS, FlagshipPrefs.DEF_LGW_BOUNCINESS)) }
 
     // ── SHORTCUT STATE ──
     var sEnabled by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_SHORTCUT_ENABLED, FlagshipPrefs.DEF_KYANT_SHORTCUT_ENABLED)) }
@@ -832,32 +842,74 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
         )
     }
 
-    fun resetWidgetDefaults() {
-        wEnabled = FlagshipPrefs.DEF_KYANT_WIDGET_ENABLED
-        wRefraction = FlagshipPrefs.DEF_KYANT_WIDGET_REFRACTION_AMOUNT
-        wBevel = FlagshipPrefs.DEF_KYANT_WIDGET_REFRACTION_HEIGHT
-        wDisp = FlagshipPrefs.DEF_KYANT_WIDGET_CHROMATIC_ABERRATION
-        wBlur = FlagshipPrefs.DEF_KYANT_WIDGET_BLUR_RADIUS
-        wRim = FlagshipPrefs.DEF_KYANT_WIDGET_RIM_INTENSITY
-        wDepthOn = FlagshipPrefs.DEF_KYANT_WIDGET_DEPTH_EFFECT
-        wDepth = FlagshipPrefs.DEF_KYANT_WIDGET_DEPTH_STRENGTH
-        wEdge = FlagshipPrefs.DEF_KYANT_WIDGET_EDGE_SOFTNESS
-        wTint = FlagshipPrefs.DEF_KYANT_WIDGET_TINT_OPACITY
-        wVib = FlagshipPrefs.DEF_KYANT_WIDGET_VIBRANCE
-        wElastic = FlagshipPrefs.DEF_KYANT_WIDGET_ELASTIC_HOLD
+    fun applyWidgetPreset(id: String, bodyMode: Int, thickness: Float, ior: Float, chroma: Float, blur: Float,
+                          lightAngle: Float, lightInt: Float, ambient: Float, fresnel: Float, edgeAbsorb: Float,
+                          sat: Float, tint: Float, specSharp: Int, glow: Float) {
+        wPreset = id
+        wBodyMode = bodyMode
+        wThickness = thickness
+        wIor = ior
+        wChroma = chroma
+        wBlur = blur
+        wLightAngle = lightAngle
+        wLightInt = lightInt
+        wAmbient = ambient
+        wFresnel = fresnel
+        wEdgeAbsorb = edgeAbsorb
+        wSat = sat
+        wTint = tint
+        wSpecSharp = specSharp
+        wGlow = glow
         saveBatch(
-            FlagshipPrefs.KYANT_WIDGET_ENABLED to wEnabled,
-            FlagshipPrefs.KYANT_WIDGET_REFRACTION_AMOUNT to wRefraction,
-            FlagshipPrefs.KYANT_WIDGET_REFRACTION_HEIGHT to wBevel,
-            FlagshipPrefs.KYANT_WIDGET_CHROMATIC_ABERRATION to wDisp,
-            FlagshipPrefs.KYANT_WIDGET_BLUR_RADIUS to wBlur,
-            FlagshipPrefs.KYANT_WIDGET_RIM_INTENSITY to wRim,
-            FlagshipPrefs.KYANT_WIDGET_DEPTH_EFFECT to wDepthOn,
-            FlagshipPrefs.KYANT_WIDGET_DEPTH_STRENGTH to wDepth,
-            FlagshipPrefs.KYANT_WIDGET_EDGE_SOFTNESS to wEdge,
-            FlagshipPrefs.KYANT_WIDGET_TINT_OPACITY to wTint,
-            FlagshipPrefs.KYANT_WIDGET_VIBRANCE to wVib,
-            FlagshipPrefs.KYANT_WIDGET_ELASTIC_HOLD to wElastic
+            FlagshipPrefs.LGW_PRESET to id,
+            FlagshipPrefs.LGW_BODY_MODE to bodyMode,
+            FlagshipPrefs.LGW_THICKNESS to thickness,
+            FlagshipPrefs.LGW_REFRACTIVE_INDEX to ior,
+            FlagshipPrefs.LGW_CHROMATIC_ABERRATION to chroma,
+            FlagshipPrefs.LGW_BLUR to blur,
+            FlagshipPrefs.LGW_LIGHT_ANGLE to lightAngle,
+            FlagshipPrefs.LGW_LIGHT_INTENSITY to lightInt,
+            FlagshipPrefs.LGW_AMBIENT_STRENGTH to ambient,
+            FlagshipPrefs.LGW_FRESNEL_STRENGTH to fresnel,
+            FlagshipPrefs.LGW_EDGE_ABSORPTION to edgeAbsorb,
+            FlagshipPrefs.LGW_SATURATION to sat,
+            FlagshipPrefs.LGW_TINT_OPACITY to tint,
+            FlagshipPrefs.LGW_SPECULAR_SHARPNESS to specSharp,
+            FlagshipPrefs.LGW_GLOW_INTENSITY to glow
+        )
+    }
+
+    fun resetWidgetDefaults() {
+        wEnabled = FlagshipPrefs.DEF_LGW_ENABLED
+        wStretchOn = FlagshipPrefs.DEF_LGW_STRETCH_ENABLED
+        wStretchInt = FlagshipPrefs.DEF_LGW_STRETCH_INTENSITY
+        wSquash = FlagshipPrefs.DEF_LGW_SQUASH_FACTOR
+        wTxDamp = FlagshipPrefs.DEF_LGW_TRANSLATION_DAMPING
+        wBounce = FlagshipPrefs.DEF_LGW_BOUNCINESS
+        saveBatch(
+            FlagshipPrefs.LGW_ENABLED to wEnabled,
+            FlagshipPrefs.LGW_STRETCH_ENABLED to wStretchOn,
+            FlagshipPrefs.LGW_STRETCH_INTENSITY to wStretchInt,
+            FlagshipPrefs.LGW_SQUASH_FACTOR to wSquash,
+            FlagshipPrefs.LGW_TRANSLATION_DAMPING to wTxDamp,
+            FlagshipPrefs.LGW_BOUNCINESS to wBounce
+        )
+        applyWidgetPreset(
+            id = FlagshipPrefs.DEF_LGW_PRESET,
+            bodyMode = FlagshipPrefs.DEF_LGW_BODY_MODE,
+            thickness = FlagshipPrefs.DEF_LGW_THICKNESS,
+            ior = FlagshipPrefs.DEF_LGW_REFRACTIVE_INDEX,
+            chroma = FlagshipPrefs.DEF_LGW_CHROMATIC_ABERRATION,
+            blur = FlagshipPrefs.DEF_LGW_BLUR,
+            lightAngle = FlagshipPrefs.DEF_LGW_LIGHT_ANGLE,
+            lightInt = FlagshipPrefs.DEF_LGW_LIGHT_INTENSITY,
+            ambient = FlagshipPrefs.DEF_LGW_AMBIENT_STRENGTH,
+            fresnel = FlagshipPrefs.DEF_LGW_FRESNEL_STRENGTH,
+            edgeAbsorb = FlagshipPrefs.DEF_LGW_EDGE_ABSORPTION,
+            sat = FlagshipPrefs.DEF_LGW_SATURATION,
+            tint = FlagshipPrefs.DEF_LGW_TINT_OPACITY,
+            specSharp = FlagshipPrefs.DEF_LGW_SPECULAR_SHARPNESS,
+            glow = FlagshipPrefs.DEF_LGW_GLOW_INTENSITY
         )
     }
 
@@ -1062,10 +1114,10 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                 StudioResetButton("Reset Clock Defaults", isDark, titleColor) { applyClockPreset(CLOCK_PRESETS.first()) }
             }
 
-            // 2) WIDGET ACCORDION
+            // 2) WIDGET ACCORDION (liquid_glass_widgets / pub.dev port)
             StudioAccordionSection(
-                title = "Lockscreen Widgets",
-                subtitle = "${((wRefraction / 28f) * 100f).roundToInt()}% refr · ${wBlur.roundToInt()}px blur${if (wElastic) " · Elastic" else ""}",
+                title = "Lockscreen Widgets (LGW)",
+                subtitle = "liquid_glass_widgets · th=${wThickness.roundToInt()} · IOR ${String.format(java.util.Locale.US, "%.2f", wIor)} · ${wBlur.roundToInt()}px${if (wStretchOn) " · Stretch" else ""}",
                 icon = Icons.Rounded.GridView,
                 accent = Color(0xFF7C3AED),
                 enabled = wEnabled,
@@ -1074,45 +1126,179 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                 onToggleExpand = { openSection = if (openSection == "widget") null else "widget" },
                 onEnabledChange = {
                     wEnabled = it
-                    saveBatch(FlagshipPrefs.KYANT_WIDGET_ENABLED to it)
+                    saveBatch(FlagshipPrefs.LGW_ENABLED to it)
                 }
             ) {
-                ExpressivePillSlider("Refraction Lens", "${((wRefraction / 28f) * 100f).roundToInt()}%", wRefraction, 0f..56f, Color(0xFF7C3AED), isDark, { wRefraction = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_WIDGET_REFRACTION_AMOUNT to wRefraction)
+                Text(
+                    text = "Presets (sdegenaar/liquid_glass_widgets)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isDark) Color(0xFFB8C0D0) else Color(0xFF475569),
+                    modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val pList = listOf(
+                        "classic_light" to "Classic L",
+                        "classic_dark" to "Classic D",
+                        "ios26_light" to "iOS 26 L"
+                    )
+                    pList.forEach { (id, label) ->
+                        val active = wPreset == id
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) Color(0xFF7C3AED) else (if (isDark) Color(0xFF1F2430) else Color(0xFFE2E8F0)))
+                                .clickable {
+                                    when (id) {
+                                        "classic_light" -> applyWidgetPreset(id, 0, 12f, 1.20f, 0.02f, 5f, 135f, 0.85f, 0.15f, 1.0f, 0.04f, 1.20f, 0.12f, 1, 0.75f)
+                                        "classic_dark" -> applyWidgetPreset(id, 0, 10f, 1.20f, 0.01f, 4f, 135f, 0.70f, 0.00f, 1.0f, 0.05f, 1.20f, 0.08f, 1, 0.75f)
+                                        "ios26_light" -> applyWidgetPreset(id, 0, 32f, 1.24f, 0.00f, 3f, 90f, 0.55f, 0.04f, 0.45f, 0.02f, 2.00f, 0.28f, 0, 0.65f)
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (active) Color.White else titleColor)
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val pList2 = listOf(
+                        "ios26_dark" to "iOS 26 D",
+                        "ios27_light" to "iOS 27 L",
+                        "clear_glass" to "Clear"
+                    )
+                    pList2.forEach { (id, label) ->
+                        val active = wPreset == id
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) Color(0xFF7C3AED) else (if (isDark) Color(0xFF1F2430) else Color(0xFFE2E8F0)))
+                                .clickable {
+                                    when (id) {
+                                        "ios26_dark" -> applyWidgetPreset(id, 0, 32f, 1.24f, 0.00f, 3f, 135f, 0.30f, 0.05f, 0.30f, 0.035f, 1.40f, 0.10f, 1, 0.75f)
+                                        "ios27_light" -> applyWidgetPreset(id, 0, 32f, 1.24f, 0.00f, 8f, 90f, 0.60f, 0.06f, 0.55f, 0.035f, 2.10f, 0.22f, 0, 0.70f)
+                                        "clear_glass" -> applyWidgetPreset(id, 1, 24f, 1.32f, 0.35f, 0f, 135f, 0.95f, 0.02f, 1.15f, 0.02f, 1.30f, 0.04f, 2, 0.85f)
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (active) Color.White else titleColor)
+                        }
+                    }
+                }
+
+                // Body Mode (GlassBodyMode.adaptive / .clear)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0 to "Adaptive (.regular)", 1 to "Clear (.clear)").forEach { (mode, label) ->
+                        val active = wBodyMode == mode
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) Color(0xFF0EA5E9) else (if (isDark) Color(0xFF1F2430) else Color(0xFFE2E8F0)))
+                                .clickable {
+                                    wBodyMode = mode
+                                    saveBatch(FlagshipPrefs.LGW_BODY_MODE to mode)
+                                }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (active) Color.White else titleColor)
+                        }
+                    }
+                }
+
+                // Specular Sharpness (soft / medium / sharp)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0 to "Soft (n=8)", 1 to "Medium (n=16)", 2 to "Sharp (n=32)").forEach { (sp, label) ->
+                        val active = wSpecSharp == sp
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) Color(0xFF06B6D4) else (if (isDark) Color(0xFF1F2430) else Color(0xFFE2E8F0)))
+                                .clickable {
+                                    wSpecSharp = sp
+                                    saveBatch(FlagshipPrefs.LGW_SPECULAR_SHARPNESS to sp)
+                                }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (active) Color.White else titleColor)
+                        }
+                    }
+                }
+
+                ExpressivePillSlider("Thickness", "${wThickness.roundToInt()} px", wThickness, 0f..40f, Color(0xFF7C3AED), isDark, { wThickness = it }) {
+                    saveBatch(FlagshipPrefs.LGW_THICKNESS to wThickness)
+                }
+                ExpressivePillSlider("Refractive Index (IOR)", String.format(java.util.Locale.US, "%.2f", wIor), wIor, 1.0f..2.0f, Color(0xFF0EA5E9), isDark, { wIor = it }) {
+                    saveBatch(FlagshipPrefs.LGW_REFRACTIVE_INDEX to wIor)
+                }
+                ExpressivePillSlider("Chromatic Aberration", String.format(java.util.Locale.US, "%.2f", wChroma), wChroma, 0f..2.0f, Color(0xFFEC4899), isDark, { wChroma = it }) {
+                    saveBatch(FlagshipPrefs.LGW_CHROMATIC_ABERRATION to wChroma)
                 }
                 ExpressivePillSlider("Frost Blur", "${wBlur.roundToInt()} px", wBlur, 0f..32f, Color(0xFF6366F1), isDark, { wBlur = it.roundToInt().toFloat() }) {
                     val exact = wBlur.roundToInt().toFloat(); wBlur = exact
-                    saveBatch(FlagshipPrefs.KYANT_WIDGET_BLUR_RADIUS to exact)
+                    saveBatch(FlagshipPrefs.LGW_BLUR to exact)
                 }
-                ExpressivePillSlider("Specular Rim", "${(wRim * 100f).roundToInt()}%", wRim, 0f..2.2f, Color(0xFF06B6D4), isDark, { wRim = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_WIDGET_RIM_INTENSITY to wRim)
+                ExpressivePillSlider("Light Angle", "${wLightAngle.roundToInt()}°", wLightAngle, 0f..360f, Color(0xFFF59E0B), isDark, { wLightAngle = it }) {
+                    saveBatch(FlagshipPrefs.LGW_LIGHT_ANGLE to wLightAngle)
                 }
-                ExpressivePillSlider("Lens Bevel Depth", "${(((wBevel - 2f) / 38f) * 100f).roundToInt().coerceIn(0, 100)}%", wBevel, 2f..40f, Color(0xFF0EA5E9), isDark, { wBevel = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_WIDGET_REFRACTION_HEIGHT to wBevel)
+                ExpressivePillSlider("Light Intensity", "${(wLightInt * 100f).roundToInt()}%", wLightInt, 0f..1.5f, Color(0xFF06B6D4), isDark, { wLightInt = it }) {
+                    saveBatch(FlagshipPrefs.LGW_LIGHT_INTENSITY to wLightInt)
                 }
-                ExpressivePillSlider("Chromatic Dispersion", "${((wDisp / 12f) * 100f).roundToInt()}%", wDisp, 0f..12f, Color(0xFFEC4899), isDark, { wDisp = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_WIDGET_CHROMATIC_ABERRATION to wDisp)
+                ExpressivePillSlider("Ambient Strength", "${(wAmbient * 100f).roundToInt()}%", wAmbient, 0f..1.0f, Color(0xFF64748B), isDark, { wAmbient = it }) {
+                    saveBatch(FlagshipPrefs.LGW_AMBIENT_STRENGTH to wAmbient)
                 }
-                ExpressivePillSlider("3D Inner Depth", "${(wDepth * 100f).roundToInt()}%", wDepth, 0f..1f, Color(0xFF8B5CF6), isDark, { wDepth = it }) {
-                    wDepthOn = wDepth > 0.02f
-                    saveBatch(FlagshipPrefs.KYANT_WIDGET_DEPTH_STRENGTH to wDepth, FlagshipPrefs.KYANT_WIDGET_DEPTH_EFFECT to wDepthOn)
+                ExpressivePillSlider("Fresnel Strength", "${(wFresnel * 100f).roundToInt()}%", wFresnel, 0f..2.0f, Color(0xFF14B8A6), isDark, { wFresnel = it }) {
+                    saveBatch(FlagshipPrefs.LGW_FRESNEL_STRENGTH to wFresnel)
                 }
-                ExpressivePillSlider("Edge Softness", String.format(java.util.Locale.US, "%.1f", wEdge), wEdge, 0.5f..6.0f, Color(0xFF14B8A6), isDark, { wEdge = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_WIDGET_EDGE_SOFTNESS to wEdge)
+                ExpressivePillSlider("Edge Absorption", "${(wEdgeAbsorb * 100f).roundToInt()}%", wEdgeAbsorb, 0f..0.5f, Color(0xFF8B5CF6), isDark, { wEdgeAbsorb = it }) {
+                    saveBatch(FlagshipPrefs.LGW_EDGE_ABSORPTION to wEdgeAbsorb)
                 }
-                ExpressivePillSlider("Glass Tint Veil", "${(wTint * 100f).roundToInt()}%", wTint, 0f..0.45f, Color(0xFF64748B), isDark, { wTint = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_WIDGET_TINT_OPACITY to wTint)
+                ExpressivePillSlider("Saturation", "${(wSat * 100f).roundToInt()}%", wSat, 0.5f..2.2f, Color(0xFFF97316), isDark, { wSat = it }) {
+                    saveBatch(FlagshipPrefs.LGW_SATURATION to wSat)
                 }
-                ExpressivePillSlider("Color Vibrance", "${(wVib * 100f).roundToInt()}%", wVib, 0.8f..2.0f, Color(0xFFF59E0B), isDark, { wVib = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_WIDGET_VIBRANCE to wVib)
+                ExpressivePillSlider("Glass Tint Veil", "${(wTint * 100f).roundToInt()}%", wTint, 0f..0.60f, Color(0xFF94A3B8), isDark, { wTint = it }) {
+                    saveBatch(FlagshipPrefs.LGW_TINT_OPACITY to wTint)
                 }
-                ExpressiveOptionToggleRow(Icons.Rounded.Bolt, "Elastic Hold & Glow", "One-sided anchor stretch on hold, no greyout", wElastic, Color(0xFF7C3AED), isDark) {
-                    wElastic = it; saveBatch(FlagshipPrefs.KYANT_WIDGET_ELASTIC_HOLD to it)
+                ExpressivePillSlider("Touch Glow Intensity", "${(wGlow * 100f).roundToInt()}%", wGlow, 0f..1.5f, Color(0xFFEAB308), isDark, { wGlow = it }) {
+                    saveBatch(FlagshipPrefs.LGW_GLOW_INTENSITY to wGlow)
                 }
-                ExpressiveOptionToggleRow(Icons.Rounded.ViewInAr, "3D Depth Shading", "Opposite bevel shadow", wDepthOn, Color(0xFF6366F1), isDark) {
-                    wDepthOn = it; saveBatch(FlagshipPrefs.KYANT_WIDGET_DEPTH_EFFECT to it)
+
+                // AnchorStretchSettings (LiquidStretch animation config)
+                ExpressiveOptionToggleRow(Icons.Rounded.Bolt, "LiquidStretch Animation", "Anchor stretch, squash & spring release", wStretchOn, Color(0xFF7C3AED), isDark) {
+                    wStretchOn = it; saveBatch(FlagshipPrefs.LGW_STRETCH_ENABLED to it)
                 }
-                StudioResetButton("Reset Widget Defaults (150% refr)", isDark, titleColor) { resetWidgetDefaults() }
+                ExpressivePillSlider("Stretch Intensity", "${(wStretchInt * 100f).roundToInt()}%", wStretchInt, 0f..1.0f, Color(0xFF7C3AED), isDark, { wStretchInt = it }) {
+                    saveBatch(FlagshipPrefs.LGW_STRETCH_INTENSITY to wStretchInt)
+                }
+                ExpressivePillSlider("Squash Factor", "${(wSquash * 100f).roundToInt()}%", wSquash, 0f..1.0f, Color(0xFFEC4899), isDark, { wSquash = it }) {
+                    saveBatch(FlagshipPrefs.LGW_SQUASH_FACTOR to wSquash)
+                }
+                ExpressivePillSlider("Translation Damping", "${(wTxDamp * 100f).roundToInt()}%", wTxDamp, 0f..0.5f, Color(0xFF0EA5E9), isDark, { wTxDamp = it }) {
+                    saveBatch(FlagshipPrefs.LGW_TRANSLATION_DAMPING to wTxDamp)
+                }
+                ExpressivePillSlider("Release Bounciness", "${(wBounce * 100f).roundToInt()}%", wBounce, 0f..0.5f, Color(0xFF10B981), isDark, { wBounce = it }) {
+                    saveBatch(FlagshipPrefs.LGW_BOUNCINESS to wBounce)
+                }
+                StudioResetButton("Reset liquid_glass_widgets Defaults", isDark, titleColor) { resetWidgetDefaults() }
             }
 
             // 3) SHORTCUT ACCORDION
