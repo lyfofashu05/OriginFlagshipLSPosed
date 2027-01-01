@@ -1243,6 +1243,37 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             boolean isLsCard = !isPill && isLockscreenNotifCardBg(bgView);
                             if (!isPill && !isLsCard) return;
 
+                            // Minimal realtime tracker: invalidate ONLY when card actually moves/resizes >= 3px
+                            // Never touches MotionEvent or GestureDetector -> swipe up/down stays 100% stock!
+                            if (bgView.getTag(0x5F4E5447) == null) {
+                                bgView.setTag(0x5F4E5447, Boolean.TRUE);
+                                bgView.getViewTreeObserver().addOnPreDrawListener(
+                                        new android.view.ViewTreeObserver.OnPreDrawListener() {
+                                            private int lastY = Integer.MIN_VALUE;
+                                            private int lastAH = -1;
+                                            private final int[] loc = new int[2];
+
+                                            @Override
+                                            public boolean onPreDraw() {
+                                                if (!bgView.isAttachedToWindow()) return true;
+                                                if (!Kyant0ClockRenderer.isNotifEnabled()) return true;
+                                                if (!isKeyguardLockedCached(bgView)) return true;
+                                                bgView.getLocationOnScreen(loc);
+                                                int ah = bgView.getHeight();
+                                                try {
+                                                    int f = XposedHelpers.getIntField(bgView, "mActualHeight");
+                                                    if (f > 0) ah = f;
+                                                } catch (Throwable ignored) {}
+                                                if (Math.abs(loc[1] - lastY) >= 3 || Math.abs(ah - lastAH) >= 3) {
+                                                    lastY = loc[1];
+                                                    lastAH = ah;
+                                                    bgView.invalidate();
+                                                }
+                                                return true;
+                                            }
+                                        });
+                            }
+
                             // ALWAYS use full notification card bounds (mBackgroundTop / mActualHeight / view height).
                             // NEVER override drawH from canvas.getClipBounds() — partial dirty-rect repaints draw a
                             // phantom collapsed rim right across the middle of expanded notification cards!

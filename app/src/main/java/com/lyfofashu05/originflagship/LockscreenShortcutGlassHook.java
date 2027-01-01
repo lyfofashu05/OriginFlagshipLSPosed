@@ -276,17 +276,17 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float shAmt = edgeW2 * clamp(boxN.y * 0.5 + 0.5, 0.0, 1.0);\n" +
             "    glass *= half(1.0 - pillowShade - shAmt * 0.10 * depthClamped);\n" +
             "\n" +
-            "    // Crisp hairline Fresnel rim matching Clock/Widgets/Shortcuts: strong 2 opposite corners (TL + BR)\n" +
-            "    float outerHair = smoothstep(max(2.0, uEdgeSharp * 1.05), 0.0, edgePx);\n" +
+            "    // Razor-thin crisp Fresnel hairline rim strictly on outer border (TL warm-white + BR cool-cyan)\n" +
+            "    float outerHair = smoothstep(1.6, 0.0, edgePx);\n" +
             "    float dTL = max(0.0, dot(boxN, float2(-0.7071, -0.7071)));\n" +
             "    float dBR = max(0.0, dot(boxN, float2( 0.7071,  0.7071)));\n" +
             "    float tl2 = dTL * dTL; float tl4 = tl2 * tl2;\n" +
             "    float br2 = dBR * dBR; float br4 = br2 * br2;\n" +
             "    float cornerMask = smoothstep(0.0, 0.45, abs(radialN.x * radialN.y) * 2.0);\n" +
             "    float rimGain = clamp(uRim, 0.0, 2.2);\n" +
-            "    float rimMask = (0.16 + (tl4 * 1.15 + br4 * 0.95) * (0.50 + 0.50 * cornerMask)) * rimGain;\n" +
+            "    float rimMask = (0.14 + (tl4 * 0.92 + br4 * 0.74) * (0.45 + 0.55 * cornerMask)) * rimGain;\n" +
             "    half3 rimCol = mix(half3(0.84, 0.96, 1.0), half3(1.0, 0.99, 0.98), half(dTL));\n" +
-            "    glass += rimCol * half(outerHair * 0.82 * rimMask + bevelLift * 0.18 * (tl2 + br2) * rimGain);\n" +
+            "    glass += rimCol * half(outerHair * 0.68 * rimMask);\n" +
             "\n" +
             "    return half4(clamp(glass, 0.0, 1.0) * half(aa), half(aa));\n" +
             "}\n";
