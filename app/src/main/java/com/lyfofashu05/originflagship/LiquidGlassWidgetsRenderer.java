@@ -197,9 +197,9 @@ public final class LiquidGlassWidgetsRenderer {
             "    ));\n" +
             "}\n" +
             "\n" +
-            "half lgwMaskSum(float2 p) {\n" +
+            "half lgwBodyMask(float2 p) {\n" +
             "    half4 c = uContext.eval(p);\n" +
-            "    return saturate(c.r + c.g + c.b);\n" +
+            "    return saturate(c.b);\n" +
             "}\n" +
             "\n" +
             "// Exact applyGlassColorLW from lightweight_glass.frag (luminosity-preserving adaptive tint)\n" +
@@ -261,22 +261,22 @@ public final class LiquidGlassWidgetsRenderer {
             "        return saturate(uDimmingFilter.eval(fgOnly));\n" +
             "    }\n" +
             "\n" +
-            "    // ---- liquid_glass_widgets: isotropic mask edge & surface normal ----\n" +
-            "    half nR = lgwMaskSum(fragcoord + float2( 5.5,  0.0));\n" +
-            "    half nL = lgwMaskSum(fragcoord + float2(-5.5,  0.0));\n" +
-            "    half nD = lgwMaskSum(fragcoord + float2( 0.0,  5.5));\n" +
-            "    half nU = lgwMaskSum(fragcoord + float2( 0.0, -5.5));\n" +
+            "    // ---- liquid_glass_widgets: glass-body mask edge & surface normal ----\n" +
+            "    half nR = lgwBodyMask(fragcoord + float2( 4.0,  0.0));\n" +
+            "    half nL = lgwBodyMask(fragcoord + float2(-4.0,  0.0));\n" +
+            "    half nD = lgwBodyMask(fragcoord + float2( 0.0,  4.0));\n" +
+            "    half nU = lgwBodyMask(fragcoord + float2( 0.0, -4.0));\n" +
             "    half nearAvg = (nR + nL + nD + nU) * half(0.25);\n" +
             "    float2 gNear = float2(nR - nL, nD - nU);\n" +
             "\n" +
-            "    half rR  = lgwMaskSum(fragcoord + float2( 16.0,   0.0));\n" +
-            "    half rL  = lgwMaskSum(fragcoord + float2(-16.0,   0.0));\n" +
-            "    half rD  = lgwMaskSum(fragcoord + float2(  0.0,  16.0));\n" +
-            "    half rU  = lgwMaskSum(fragcoord + float2(  0.0, -16.0));\n" +
-            "    half rTR = lgwMaskSum(fragcoord + float2( 11.3, -11.3));\n" +
-            "    half rTL = lgwMaskSum(fragcoord + float2(-11.3, -11.3));\n" +
-            "    half rBR = lgwMaskSum(fragcoord + float2( 11.3,  11.3));\n" +
-            "    half rBL = lgwMaskSum(fragcoord + float2(-11.3,  11.3));\n" +
+            "    half rR  = lgwBodyMask(fragcoord + float2( 12.0,   0.0));\n" +
+            "    half rL  = lgwBodyMask(fragcoord + float2(-12.0,   0.0));\n" +
+            "    half rD  = lgwBodyMask(fragcoord + float2(  0.0,  12.0));\n" +
+            "    half rU  = lgwBodyMask(fragcoord + float2(  0.0, -12.0));\n" +
+            "    half rTR = lgwBodyMask(fragcoord + float2(  8.5,  -8.5));\n" +
+            "    half rTL = lgwBodyMask(fragcoord + float2( -8.5,  -8.5));\n" +
+            "    half rBR = lgwBodyMask(fragcoord + float2(  8.5,   8.5));\n" +
+            "    half rBL = lgwBodyMask(fragcoord + float2( -8.5,   8.5));\n" +
             "    half midAvg = (rR + rL + rD + rU + rTR + rTL + rBR + rBL) * half(0.125);\n" +
             "    float2 gMid = float2((rR - rL) * 1.4 + (rTR + rBR) - (rTL + rBL),\n" +
             "                         (rD - rU) * 1.4 + (rBL + rBR) - (rTL + rTR));\n" +
@@ -301,8 +301,9 @@ public final class LiquidGlassWidgetsRenderer {
             "    lightDir = lLen > 0.001 ? (lightDir / lLen) : float2(-0.7071, 0.7071);\n" +
             "\n" +
             "    // ---- PATH A: Edge-zone refraction + edge-concentrated chromatic aberration ----\n" +
-            "    float2 edgeOffset = surfaceNormal * (edgeInfluence * thickness * 0.55);\n" +
-            "    float2 refrCoord = fragcoord + edgeOffset;\n" +
+            "    float refractionStrength = clamp(thickness * (ior - 1.0) * 2.4, 0.0, 36.0);\n" +
+            "    float2 edgeOffset = surfaceNormal * (edgeInfluence * refractionStrength);\n" +
+            "    float2 refrCoord = fragcoord - edgeOffset;\n" +
             "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
             "    half edgeSafe = smoothstep(half(0.15), half(0.85), warped.a);\n" +
             "    half3 bgRgb = mix(baseTex.rgb, warped.rgb, edgeSafe);\n" +
