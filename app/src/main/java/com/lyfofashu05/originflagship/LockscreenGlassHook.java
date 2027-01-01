@@ -141,13 +141,9 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
 
     private static boolean isCollapsedNotifPillBg(Object viewObj) {
         if (!(viewObj instanceof View)) return false;
-        Object cur = viewObj;
-        for (int depth = 0; depth < 5 && cur instanceof View; depth++) {
-            String cn = cur.getClass().getName();
-            if (cn.contains("VivoKeyguardNotifiNumberView")) {
-                return true;
-            }
-            cur = ((View) cur).getParent();
+        Object parent = ((View) viewObj).getParent();
+        if (parent instanceof View) {
+            return parent.getClass().getName().contains("VivoKeyguardNotifiNumberView");
         }
         return false;
     }
@@ -156,13 +152,9 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         if (!(viewObj instanceof View)) return false;
         View v = (View) viewObj;
         if (!isKeyguardLockedCached(v)) return false;
-        Object cur = viewObj;
-        for (int depth = 0; depth < 5 && cur instanceof View; depth++) {
-            String cn = cur.getClass().getName();
-            if (cn.contains("ExpandableNotificationRow")) {
-                return !isHeadsUpRowObject(cur);
-            }
-            cur = ((View) cur).getParent();
+        Object parent = v.getParent();
+        if (parent instanceof View && parent.getClass().getName().contains("ExpandableNotificationRow")) {
+            return !isHeadsUpRowObject(parent);
         }
         return false;
     }
@@ -1275,10 +1267,10 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                                     int f = XposedHelpers.getIntField(bgView, "mActualHeight");
                                                     if (f > 0) ah = f;
                                                 } catch (Throwable ignored) {}
-                                                if (Math.abs(loc[0] - lastX) >= 2
-                                                        || Math.abs(loc[1] - lastY) >= 2
-                                                        || Math.abs(w - lastW) >= 2
-                                                        || Math.abs(ah - lastAH) >= 2) {
+                                                if (Math.abs(loc[0] - lastX) >= 4
+                                                        || Math.abs(loc[1] - lastY) >= 4
+                                                        || Math.abs(w - lastW) >= 4
+                                                        || Math.abs(ah - lastAH) >= 4) {
                                                     lastX = loc[0];
                                                     lastY = loc[1];
                                                     lastW = w;
