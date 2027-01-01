@@ -206,7 +206,7 @@ public final class Kyant0ClockRenderer {
      *      * Crisp, luminous R (text/icon/active ring) & G (secondary arc) channels ON TOP!
      */
     public static final String KYANT0_WIDGET_VIBRANCY_AGSL =
-            "// " + WIDGET_SHADER_MARKER + " v9-apple-liquid-glass\n" +
+            "// " + WIDGET_SHADER_MARKER + " v9.1-apple-liquid-glass\n" +
             "uniform shader uContext;\n" +
             "uniform shader uBackground;\n" +
             "uniform int uType;\n" +
@@ -253,7 +253,7 @@ public final class Kyant0ClockRenderer {
             "\n" +
             "// Exact Snell deviation tan(theta_i - theta_t) via tangent difference identity (zero trig!)\n" +
             "float lgSnellShift(float slope, float ior) {\n" +
-            "    float inv = inversesqrt(1.0 + slope * slope);\n" +
+            "    float inv = 1.0 / sqrt(1.0 + slope * slope);\n" +
             "    float si = slope * inv;\n" +
             "    float ci = inv;\n" +
             "    float st = si / max(ior, 1.0001);\n" +
@@ -474,7 +474,7 @@ public final class Kyant0ClockRenderer {
             "    float peakShift = max(lgSnellShift(lgBevelSlopeP4(0.008), ior), 1e-4);\n" +
             "    float bend = rawShift / peakShift;\n" +
             "    // C1 fade over inner quarter of band -> ZERO inner ring/blob!\n" +
-            "    bend = clamp(bend * smoothstep(1.0, 0.72, e) * axisFade, 0.0, 1.0);\n" +
+            "    bend = clamp(bend * (1.0 - smoothstep(0.72, 1.0, e)) * axisFade, 0.0, 1.0);\n" +
             "\n" +
             "    // Pull surroundings INWARD by sampling OUTWARD along outN (real Apple Liquid Glass!)\n" +
             "    float lensPx = min(22.0 * refrGain, 26.0) * interiorF;\n" +
@@ -518,7 +518,7 @@ public final class Kyant0ClockRenderer {
             "    // Physical Schlick-Fresnel + dual-lobe specular lighting (key TL lobe + opposite BR counter-lobe)\n" +
             "    float rimGain = clamp(uKyantRim, 0.0, 2.2);\n" +
             "    if (rimGain > 0.02) {\n" +
-            "        float cosI = inversesqrt(1.0 + slope * slope);\n" +
+            "        float cosI = 1.0 / sqrt(1.0 + slope * slope);\n" +
             "        float omc = clamp(1.0 - cosI, 0.0, 1.0);\n" +
             "        float omc2 = omc * omc;\n" +
             "        float fres = 0.04 + 0.96 * (omc2 * omc2 * omc);\n" +
@@ -980,7 +980,7 @@ public final class Kyant0ClockRenderer {
         SHADER_IS_WIDGET.put(rtShader, isWidget);
         applyUniformsInternal(rtShader, applied, isWidget, null);
         if (isWidget) {
-            logDiag(null, "RT_OK(" + tag + ") v9-apple-lg wRefr=" + sWRefr
+            logDiag(null, "RT_OK(" + tag + ") v9.1-apple-lg wRefr=" + sWRefr
                     + " wBlur=" + getWidgetHardwareBlurStrength()
                     + " wRim=" + sWRim + " hold=" + sWElasticHold);
         } else {
