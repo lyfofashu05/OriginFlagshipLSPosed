@@ -418,17 +418,17 @@ public final class Kyant0ClockRenderer {
             "    float2 gNear = float2(nR - nL, nD - nU);\n" +
             "\n" +
             "    // 2) Smooth isotropic r=18px ring (4 cardinals + 4 diagonals) for silky bevel refraction\n" +
-            "    half mR  = widgetMaskSum(fragcoord + float2( 18.0,   0.0));\n" +
-            "    half mL  = widgetMaskSum(fragcoord + float2(-18.0,   0.0));\n" +
-            "    half mD  = widgetMaskSum(fragcoord + float2(  0.0,  18.0));\n" +
-            "    half mU  = widgetMaskSum(fragcoord + float2(  0.0, -18.0));\n" +
-            "    half mTR = widgetMaskSum(fragcoord + float2( 12.7, -12.7));\n" +
-            "    half mTL = widgetMaskSum(fragcoord + float2(-12.7, -12.7));\n" +
-            "    half mBR = widgetMaskSum(fragcoord + float2( 12.7,  12.7));\n" +
-            "    half mBL = widgetMaskSum(fragcoord + float2(-12.7,  12.7));\n" +
-            "    half midAvg = (mR + mL + mD + mU + mTR + mTL + mBR + mBL) * half(0.125);\n" +
-            "    float2 gMid = float2((mR - mL) * 1.4 + (mTR + mBR) - (mTL + mBL),\n" +
-            "                         (mD - mU) * 1.4 + (mBL + mBR) - (mTL + mTR));\n" +
+            "    half rR  = widgetMaskSum(fragcoord + float2( 18.0,   0.0));\n" +
+            "    half rL  = widgetMaskSum(fragcoord + float2(-18.0,   0.0));\n" +
+            "    half rD  = widgetMaskSum(fragcoord + float2(  0.0,  18.0));\n" +
+            "    half rU  = widgetMaskSum(fragcoord + float2(  0.0, -18.0));\n" +
+            "    half rTR = widgetMaskSum(fragcoord + float2( 12.7, -12.7));\n" +
+            "    half rTL = widgetMaskSum(fragcoord + float2(-12.7, -12.7));\n" +
+            "    half rBR = widgetMaskSum(fragcoord + float2( 12.7,  12.7));\n" +
+            "    half rBL = widgetMaskSum(fragcoord + float2(-12.7,  12.7));\n" +
+            "    half midAvg = (rR + rL + rD + rU + rTR + rTL + rBR + rBL) * half(0.125);\n" +
+            "    float2 gMid = float2((rR - rL) * 1.4 + (rTR + rBR) - (rTL + rBL),\n" +
+            "                         (rD - rU) * 1.4 + (rBL + rBR) - (rTL + rTR));\n" +
             "\n" +
             "    float2 gMix = gNear * 1.2 + gMid * 0.8;\n" +
             "    float gLen = length(gMix);\n" +
