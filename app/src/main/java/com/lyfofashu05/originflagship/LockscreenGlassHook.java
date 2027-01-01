@@ -1224,12 +1224,35 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             if (!(param.thisObject instanceof View)) return;
                             if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Canvas)) return;
                             final View bgView = (View) param.thisObject;
+                            if (bgView.getAlpha() <= 0.01f) return;
+
+                            // Skip backgroundDimmed / secondary overlay layers so only ONE clean glass sheet draws
+                            Object bgRoleTag = bgView.getTag(0x5F4E4247);
+                            if (bgRoleTag == null) {
+                                boolean isNormal = true;
+                                try {
+                                    int id = bgView.getId();
+                                    if (id != View.NO_ID && bgView.getResources() != null) {
+                                        String entry = bgView.getResources().getResourceEntryName(id);
+                                        if (entry != null && entry.toLowerCase(Locale.ROOT).contains("dimmed")) {
+                                            isNormal = false;
+                                        }
+                                    }
+                                } catch (Throwable ignored) {}
+                                bgRoleTag = isNormal ? Boolean.TRUE : Boolean.FALSE;
+                                bgView.setTag(0x5F4E4247, bgRoleTag);
+                            }
+                            if (Boolean.FALSE.equals(bgRoleTag)) {
+                                param.setResult(null);
+                                return;
+                            }
+
                             boolean isPill = isCollapsedNotifPillBg(bgView);
                             boolean isLsCard = !isPill && isLockscreenNotifCardBg(bgView);
                             if (!isPill && !isLsCard) return;
 
-                            // Attach once: invalidate ONLY when screen position or actual height changes
-                            // (scroll/drag/swipe/expand -> true realtime uViewPos refraction, zero idle GPU cost!)
+                            // Ultra-light position/height tracker: postInvalidateOnAnimation ONLY when moved/resized >= 2px
+                            // (zero synchronous double-pass invalidation, zero idle GPU cost!)
                             if (bgView.getTag(0x5F4E5447) == null) {
                                 bgView.setTag(0x5F4E5447, Boolean.TRUE);
                                 bgView.getViewTreeObserver().addOnPreDrawListener(
@@ -1252,18 +1275,24 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                                     int f = XposedHelpers.getIntField(bgView, "mActualHeight");
                                                     if (f > 0) ah = f;
                                                 } catch (Throwable ignored) {}
-                                                if (loc[0] != lastX || loc[1] != lastY || w != lastW || ah != lastAH) {
+                                                if (Math.abs(loc[0] - lastX) >= 2
+                                                        || Math.abs(loc[1] - lastY) >= 2
+                                                        || Math.abs(w - lastW) >= 2
+                                                        || Math.abs(ah - lastAH) >= 2) {
                                                     lastX = loc[0];
                                                     lastY = loc[1];
                                                     lastW = w;
                                                     lastAH = ah;
-                                                    bgView.invalidate();
+                                                    bgView.postInvalidateOnAnimation();
                                                 }
                                                 return true;
                                             }
                                         });
                             }
 
+                            // ALWAYS use full notification card bounds (mBackgroundTop / mActualHeight / view height).
+                            // NEVER override drawH from canvas.getClipBounds() — partial dirty-rect repaints draw a
+                            // phantom collapsed rim right across the middle of expanded notification cards!
                             float topPx = 0f;
                             float drawH = bgView.getHeight();
                             try { topPx = XposedHelpers.getIntField(bgView, "mBackgroundTop"); } catch (Throwable ignored) {}
@@ -1271,13 +1300,10 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                 int actualH = XposedHelpers.getIntField(bgView, "mActualHeight");
                                 if (actualH > 8) drawH = actualH - topPx;
                             } catch (Throwable ignored) {}
-                            try {
-                                android.graphics.Rect clip = new android.graphics.Rect();
-                                if (((Canvas) param.args[0]).getClipBounds(clip) && clip.height() > 8 && clip.height() < drawH) {
-                                    topPx = clip.top;
-                                    drawH = clip.height();
-                                }
-                            } catch (Throwable ignored) {}
+                            if (drawH <= 12f) {
+                                param.setResult(null);
+                                return;
+                            }
 
                             float density = bgView.getResources() != null
                                     ? bgView.getResources().getDisplayMetrics().density : 2.75f;
