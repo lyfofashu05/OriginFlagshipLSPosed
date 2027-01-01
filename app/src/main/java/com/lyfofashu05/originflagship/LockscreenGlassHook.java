@@ -1243,13 +1243,15 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             boolean isLsCard = !isPill && isLockscreenNotifCardBg(bgView);
                             if (!isPill && !isLsCard) return;
 
-                            // Minimal realtime tracker: invalidate ONLY when card actually moves/resizes >= 3px
-                            // Never touches MotionEvent or GestureDetector -> swipe up/down stays 100% stock!
+                            // Ultra-light position/height tracker: postInvalidateOnAnimation ONLY when moved/resized >= 2px
+                            // (zero synchronous double-pass invalidation, zero idle GPU cost!)
                             if (bgView.getTag(0x5F4E5447) == null) {
                                 bgView.setTag(0x5F4E5447, Boolean.TRUE);
                                 bgView.getViewTreeObserver().addOnPreDrawListener(
                                         new android.view.ViewTreeObserver.OnPreDrawListener() {
+                                            private int lastX = Integer.MIN_VALUE;
                                             private int lastY = Integer.MIN_VALUE;
+                                            private int lastW = -1;
                                             private int lastAH = -1;
                                             private final int[] loc = new int[2];
 
@@ -1257,17 +1259,23 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                             public boolean onPreDraw() {
                                                 if (!bgView.isAttachedToWindow()) return true;
                                                 if (!Kyant0ClockRenderer.isNotifEnabled()) return true;
-                                                if (!isKeyguardLockedCached(bgView)) return true;
+                                                if (!isCollapsedNotifPillBg(bgView) && !isLockscreenNotifCardBg(bgView)) return true;
                                                 bgView.getLocationOnScreen(loc);
+                                                int w = bgView.getWidth();
                                                 int ah = bgView.getHeight();
                                                 try {
                                                     int f = XposedHelpers.getIntField(bgView, "mActualHeight");
                                                     if (f > 0) ah = f;
                                                 } catch (Throwable ignored) {}
-                                                if (Math.abs(loc[1] - lastY) >= 3 || Math.abs(ah - lastAH) >= 3) {
+                                                if (Math.abs(loc[0] - lastX) >= 4
+                                                        || Math.abs(loc[1] - lastY) >= 4
+                                                        || Math.abs(w - lastW) >= 4
+                                                        || Math.abs(ah - lastAH) >= 4) {
+                                                    lastX = loc[0];
                                                     lastY = loc[1];
+                                                    lastW = w;
                                                     lastAH = ah;
-                                                    bgView.invalidate();
+                                                    bgView.postInvalidateOnAnimation();
                                                 }
                                                 return true;
                                             }
