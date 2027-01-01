@@ -912,7 +912,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 public boolean onPreDraw() {
                     if (!v.isAttachedToWindow()) return true;
                     v.getLocationOnScreen(loc);
-                    if (loc[0] != lastX || loc[1] != lastY) {
+                    if (Math.abs(loc[0] - lastX) >= 4 || Math.abs(loc[1] - lastY) >= 4) {
                         lastX = loc[0];
                         lastY = loc[1];
                         v.invalidate();

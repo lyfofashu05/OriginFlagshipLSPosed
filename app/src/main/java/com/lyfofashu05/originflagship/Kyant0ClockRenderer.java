@@ -408,45 +408,30 @@ public final class Kyant0ClockRenderer {
             "        return saturate(uDimmingFilter.eval(fgOnly));\n" +
             "    }\n" +
             "\n" +
-            "    // ---- ULTRA-CLEAN v11-clean ISOTROPIC RING FIELD (ZERO diamond/dome blob!) ----\n" +
-            "    // 1) Tight r=6px cardinal taps strictly for razor-thin outer hairline rim\n" +
-            "    half nR = widgetMaskSum(fragcoord + float2( 6.0,  0.0));\n" +
-            "    half nL = widgetMaskSum(fragcoord + float2(-6.0,  0.0));\n" +
-            "    half nD = widgetMaskSum(fragcoord + float2( 0.0,  6.0));\n" +
-            "    half nU = widgetMaskSum(fragcoord + float2( 0.0, -6.0));\n" +
-            "    half nearAvg = (nR + nL + nD + nU) * half(0.25);\n" +
-            "    float2 gNear = float2(nR - nL, nD - nU);\n" +
-            "\n" +
-            "    // 2) Smooth isotropic r=18px ring (4 cardinals + 4 diagonals) for silky bevel refraction\n" +
-            "    half rR  = widgetMaskSum(fragcoord + float2( 18.0,   0.0));\n" +
-            "    half rL  = widgetMaskSum(fragcoord + float2(-18.0,   0.0));\n" +
-            "    half rD  = widgetMaskSum(fragcoord + float2(  0.0,  18.0));\n" +
-            "    half rU  = widgetMaskSum(fragcoord + float2(  0.0, -18.0));\n" +
-            "    half rTR = widgetMaskSum(fragcoord + float2( 12.7, -12.7));\n" +
-            "    half rTL = widgetMaskSum(fragcoord + float2(-12.7, -12.7));\n" +
-            "    half rBR = widgetMaskSum(fragcoord + float2( 12.7,  12.7));\n" +
-            "    half rBL = widgetMaskSum(fragcoord + float2(-12.7,  12.7));\n" +
-            "    half midAvg = (rR + rL + rD + rU + rTR + rTL + rBR + rBL) * half(0.125);\n" +
-            "    float2 gMid = float2((rR - rL) * 1.4 + (rTR + rBR) - (rTL + rBL),\n" +
-            "                         (rD - rU) * 1.4 + (rBL + rBR) - (rTL + rTR));\n" +
-            "\n" +
-            "    float2 gMix = gNear * 1.2 + gMid * 0.8;\n" +
-            "    float gLen = length(gMix);\n" +
-            "    float2 norm = gLen > 0.002 ? (-gMix / gLen) : float2(0.0, -1.0);\n" +
+            "    // ---- KYANT0 v12-pure: ONE 6-TAP HEXAGONAL RING (2x faster, zero seams/blobs!) ----\n" +
+            "    half hx0 = widgetMaskSum(fragcoord + float2( 14.0,    0.0));\n" +
+            "    half hx1 = widgetMaskSum(fragcoord + float2(-14.0,    0.0));\n" +
+            "    half hx2 = widgetMaskSum(fragcoord + float2(  7.0,  12.12));\n" +
+            "    half hx3 = widgetMaskSum(fragcoord + float2( -7.0,  12.12));\n" +
+            "    half hx4 = widgetMaskSum(fragcoord + float2(  7.0, -12.12));\n" +
+            "    half hx5 = widgetMaskSum(fragcoord + float2( -7.0, -12.12));\n" +
+            "    half hxAvg = (hx0 + hx1 + hx2 + hx3 + hx4 + hx5) * half(0.1666667);\n" +
+            "    float2 hxGrad = float2((hx0 - hx1) + (hx2 + hx4 - hx3 - hx5) * 0.5,\n" +
+            "                           (hx2 + hx3 - hx4 - hx5) * 0.8660254);\n" +
+            "    float gLen = length(hxGrad);\n" +
+            "    float2 norm = gLen > 0.002 ? (-hxGrad / gLen) : float2(0.0, -1.0);\n" +
             "    half2 normH = half2(norm);\n" +
             "\n" +
-            "    // Separate hairline rim mask (r=6px) from smooth bevel curve (r=18px) -> ZERO inner ring!\n" +
-            "    float rimEdge = clamp((1.0 - float(nearAvg)) * 2.2, 0.0, 1.0);\n" +
-            "    float bevelT = clamp((1.0 - float(midAvg)) * 1.85, 0.0, 1.0);\n" +
-            "    float bevel2 = bevelT * bevelT;\n" +
-            "    float rimPull = bevel2 * (3.0 - 2.0 * bevelT);\n" +
+            "    // Single unified smooth curve from outer edge into clear glass body (ZERO separated edges!)\n" +
+            "    float edgeT = clamp((1.0 - float(hxAvg)) * 2.15, 0.0, 1.0);\n" +
+            "    float edgeT2 = edgeT * edgeT;\n" +
+            "    float rimCurve = edgeT2 * (3.0 - 2.0 * edgeT);\n" +
             "    float interiorF = clamp(float(totalMask), 0.0, 1.0);\n" +
             "    half interior = half(interiorF);\n" +
             "\n" +
-            "    // ---- CLEAN, SILKY BEVEL REFRACTION (capped at 22px, zero broken center smear!) ----\n" +
+            "    // Smooth unified meniscus refraction (crystal clear inside, curved bend at bevel)\n" +
             "    float refrGain = clamp(uKyantRefraction, 0.0, 2.0);\n" +
-            "    float depthClamped = clamp(uKyantDepth, 0.0, 1.2);\n" +
-            "    float pullPx = min(rimPull * 18.0 * refrGain, 22.0) * interiorF;\n" +
+            "    float pullPx = min(rimCurve * 16.0 * refrGain, 20.0) * interiorF;\n" +
             "    float2 refrCoord = fragcoord - norm * pullPx;\n" +
             "\n" +
             "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
@@ -454,40 +439,37 @@ public final class Kyant0ClockRenderer {
             "    float2 baseCoord = mix(fragcoord, refrCoord, float(edgeSafe));\n" +
             "    half3 col = mix(baseTex.rgb, warped.rgb, edgeSafe);\n" +
             "\n" +
-            "    // Strictly beveled RGB chromatic split (1 tap across the smooth center!)\n" +
-            "    float caPx = (bevelT > 0.25) ? (uKyantDispersion * 220.0 * rimPull * interiorF) : 0.0;\n" +
-            "    if (caPx > 0.45) {\n" +
+            "    // Conditional RGB chromatic split strictly on outer bevel (1-tap interior!)\n" +
+            "    float caPx = (edgeT > 0.30) ? (uKyantDispersion * 200.0 * rimCurve * interiorF) : 0.0;\n" +
+            "    if (caPx > 0.55) {\n" +
             "        half rCh = half4(uBackground.eval(baseCoord + norm * caPx)).r;\n" +
             "        half bCh = half4(uBackground.eval(baseCoord - norm * caPx)).b;\n" +
             "        col = half3(rCh, col.g, bCh);\n" +
             "    }\n" +
             "\n" +
-            "    // Crystal vibrance + uniform silky glass glaze (NO glowing center blob/diamond!)\n" +
+            "    // Pure Kyant0 crystal vibrance + subtle glass tint (ZERO flat white center overlay!)\n" +
             "    half luma = dot(col, half3(0.2126, 0.7152, 0.0722));\n" +
             "    col = clamp(mix(half3(luma), col, half(uKyantVibrance)), half3(0.0), half3(1.0));\n" +
             "    col = mix(col, KYANT_TINT_RGB, half(saturate(uKyantTint)) * interior);\n" +
-            "    col += half3(0.90, 0.96, 1.0) * half(0.045 * (0.45 + 0.55 * depthClamped)) * interior;\n" +
-            "    col *= (half(1.0) - half(bevel2 * (0.06 + 0.06 * depthClamped)) * max(dot(normH, half2(0.7071, 0.7071)), half(0.0)));\n" +
             "\n" +
-            "    // Razor-thin Fresnel hairline rim strictly on outer border (TL warm-white + BR cool-cyan)\n" +
+            "    // Seamless integrated Fresnel edge highlight (warm-white TL + cool-cyan BR)\n" +
             "    float rimGain = clamp(uKyantRim, 0.0, 2.2);\n" +
             "    if (rimGain > 0.02) {\n" +
-            "        float outerHair = smoothstep(0.45, 0.92, rimEdge);\n" +
             "        float dTL = max(0.0, dot(norm, float2(-0.7071, -0.7071)));\n" +
             "        float dBR = max(0.0, dot(norm, float2( 0.7071,  0.7071)));\n" +
             "        float tl2 = dTL * dTL; float tl4 = tl2 * tl2;\n" +
             "        float br2 = dBR * dBR; float br4 = br2 * br2;\n" +
-            "        float rimMask = (0.20 + tl4 * 0.90 + br4 * 0.72) * rimGain;\n" +
+            "        float sheen = rimCurve * (0.18 + tl4 * 0.85 + br4 * 0.65) * rimGain;\n" +
             "        half3 rimCol = mix(half3(0.84, 0.95, 1.0), half3(1.0, 0.99, 0.98), half(dTL));\n" +
-            "        col += rimCol * half(outerHair * 0.68 * rimMask);\n" +
+            "        col += rimCol * half(sheen * 0.42) * interior;\n" +
             "    }\n" +
             "\n" +
-            "    // Subtle finger-tracked additive glassy glow strictly INSIDE widget (no milky washout!)\n" +
+            "    // Subtle finger-tracked additive glassy glow strictly on touch-and-hold\n" +
             "    if (uKyantHoldMilky > 0.004) {\n" +
             "        half glowAmt = half(clamp(uKyantHoldMilky, 0.0, 1.0));\n" +
             "        half2 touchDir = half2(uKyantTouchX, uKyantTouchY);\n" +
             "        half dirAlign = max(dot(normH, touchDir), half(0.0));\n" +
-            "        half glowField = (half(1.0 - bevelT) * half(0.50) + dirAlign * half(bevelT) * half(0.95)) * interior;\n" +
+            "        half glowField = (half(1.0 - edgeT) * half(0.50) + dirAlign * half(edgeT) * half(0.95)) * interior;\n" +
             "        col += half3(1.0, 0.99, 0.97) * (glowAmt * glowField * half(0.14));\n" +
             "    }\n" +
             "\n" +
