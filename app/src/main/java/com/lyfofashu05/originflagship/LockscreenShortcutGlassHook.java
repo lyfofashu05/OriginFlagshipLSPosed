@@ -376,45 +376,11 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static final class NotifGlassCache {
-        final int locX, locY, w, h;
-        final float cornerR, blurPx, refr, band, disp, rim, depth, edgeW, tint, vib;
-        final boolean isDark;
-        final Bitmap bmp;
-
-        NotifGlassCache(int locX, int locY, int w, int h, float cornerR, float blurPx,
-                        float refr, float band, float disp, float rim, float depth,
-                        float edgeW, float tint, float vib, boolean isDark, Bitmap bmp) {
-            this.locX = locX; this.locY = locY; this.w = w; this.h = h;
-            this.cornerR = cornerR; this.blurPx = blurPx;
-            this.refr = refr; this.band = band; this.disp = disp;
-            this.rim = rim; this.depth = depth; this.edgeW = edgeW;
-            this.tint = tint; this.vib = vib; this.isDark = isDark;
-            this.bmp = bmp;
-        }
-
-        boolean matches(int lx, int ly, int cw, int ch, float cR, float bPx,
-                        float rfr, float bnd, float dsp, float rm, float dpt,
-                        float ew, float tnt, float vb, boolean drk) {
-            return bmp != null && !bmp.isRecycled()
-                    && Math.abs(lx - locX) < 4 && Math.abs(ly - locY) < 4
-                    && Math.abs(cw - w) < 4 && Math.abs(ch - h) < 4
-                    && Math.abs(cR - cornerR) < 1.0f && Math.abs(bPx - blurPx) < 0.25f
-                    && Math.abs(rfr - refr) < 0.02f && Math.abs(bnd - band) < 0.02f
-                    && Math.abs(dsp - disp) < 0.002f && Math.abs(rm - rim) < 0.02f
-                    && Math.abs(dpt - depth) < 0.02f && Math.abs(ew - edgeW) < 0.05f
-                    && Math.abs(tnt - tint) < 0.01f && Math.abs(vb - vib) < 0.02f
-                    && drk == isDark;
-        }
-    }
-
-    private static final Map<View, NotifGlassCache> NOTIF_GLASS_CACHE =
-            Collections.synchronizedMap(new WeakHashMap<>());
-
     /**
      * Draws true Kyant0 Liquid Glass over a rounded-rect or capsule View (Lockscreen Notification
-     * cards & Collapsed notification pill) using a half-res offscreen GPU cache:
-     * 99% of frames are a SINGLE 0.05ms blit on Adreno 613!
+     * cards & Collapsed notification pill), reusing cached HW RenderEffect blurred wallpaper
+     * and driven 100% by the independent Notification sliders!
+     * Uses safe zero-allocation direct draw (no nested HardwareRenderer/ImageReader in onDraw).
      */
     public static boolean drawKyant0RoundedRectGlass(View bgView, Canvas canvas,
                                                      float topPx, float drawHeightPx, float cornerRadiusPx) {
@@ -422,126 +388,41 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false;
         if (!Kyant0ClockRenderer.isNotifEnabled()) return false;
         int w = bgView.getWidth();
-        int h = Math.round(drawHeightPx > 8f ? drawHeightPx : (float) bgView.getHeight());
-        if (w <= 8 || h <= 8) return false;
+        float h = drawHeightPx > 8f ? drawHeightPx : (float) bgView.getHeight();
+        if (w <= 8 || h <= 8f) return false;
         try {
             initShadersIfNeeded();
             RuntimeShader shader = sRoundedRectShader;
             if (shader == null) return false;
-            float blurPx = Kyant0ClockRenderer.getNotifBlurPx();
-            BitmapShader wpShader = ensureBlurredWallpaperShaderForNotif(bgView, blurPx);
+            BitmapShader wpShader = ensureBlurredWallpaperShaderForNotif(bgView, Kyant0ClockRenderer.getNotifBlurPx());
             if (wpShader == null) return false;
 
             int[] loc = new int[2];
             bgView.getLocationOnScreen(loc);
-            int locY = loc[1] + Math.round(topPx);
             int uiMode = bgView.getResources() != null
                     ? (bgView.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                     : Configuration.UI_MODE_NIGHT_YES;
             boolean isDark = (uiMode == Configuration.UI_MODE_NIGHT_YES);
 
             float cr = Math.max(2f, Math.min(cornerRadiusPx, Math.min(w, h) * 0.5f));
-            float refr = Kyant0ClockRenderer.getNotifRefractionFactor();
-            float band = Kyant0ClockRenderer.getNotifBevelBand();
-            float disp = Kyant0ClockRenderer.getNotifDispersionUv();
-            float rim = Kyant0ClockRenderer.getNotifRimStrength();
-            float depth = Kyant0ClockRenderer.getNotifDepthStrength();
-            float edgeW = Kyant0ClockRenderer.getNotifEdgeWidth();
-            float tint = Kyant0ClockRenderer.getNotifTintOpacity();
-            float vib = Kyant0ClockRenderer.getNotifVibrance();
+            shader.setInputShader("uWallpaper", wpShader);
+            shader.setFloatUniform("uViewPos", (float) loc[0], (float) loc[1] + topPx);
+            shader.setFloatUniform("uSize", (float) w, h);
+            shader.setFloatUniform("uCornerR", cr);
+            shader.setFloatUniform("uRefraction", Kyant0ClockRenderer.getNotifRefractionFactor());
+            shader.setFloatUniform("uBand", Kyant0ClockRenderer.getNotifBevelBand());
+            shader.setFloatUniform("uDispersion", Kyant0ClockRenderer.getNotifDispersionUv());
+            shader.setFloatUniform("uRim", Kyant0ClockRenderer.getNotifRimStrength());
+            shader.setFloatUniform("uDepth", Kyant0ClockRenderer.getNotifDepthStrength());
+            shader.setFloatUniform("uEdgeSharp", Kyant0ClockRenderer.getNotifEdgeWidth());
+            shader.setFloatUniform("uTint", Kyant0ClockRenderer.getNotifTintOpacity());
+            shader.setFloatUniform("uVibrance", Kyant0ClockRenderer.getNotifVibrance());
+            shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
 
-            NotifGlassCache cached = NOTIF_GLASS_CACHE.get(bgView);
-            if (cached != null && cached.matches(loc[0], locY, w, h, cr, blurPx,
-                    refr, band, disp, rim, depth, edgeW, tint, vib, isDark)) {
-                int save = canvas.save();
-                if (topPx != 0f) canvas.translate(0f, topPx);
-                canvas.drawBitmap(cached.bmp, null, new Rect(0, 0, w, h), BLUR_PAINT);
-                canvas.restoreToCount(save);
-                return true;
-            }
-
-            // Render exact v5-convex shader into a HALF-RES offscreen GPU bitmap (4x fewer pixels!)
-            int halfW = Math.max(16, w / 2);
-            int halfH = Math.max(16, h / 2);
-            Bitmap offBmp = null;
-            ImageReader reader = null;
-            HardwareRenderer renderer = null;
-            try {
-                shader.setInputShader("uWallpaper", wpShader);
-                shader.setFloatUniform("uViewPos", (float) loc[0], (float) locY);
-                shader.setFloatUniform("uSize", (float) w, (float) h);
-                shader.setFloatUniform("uCornerR", cr);
-                shader.setFloatUniform("uRefraction", refr);
-                shader.setFloatUniform("uBand", band);
-                shader.setFloatUniform("uDispersion", disp);
-                shader.setFloatUniform("uRim", rim);
-                shader.setFloatUniform("uDepth", depth);
-                shader.setFloatUniform("uEdgeSharp", edgeW);
-                shader.setFloatUniform("uTint", tint);
-                shader.setFloatUniform("uVibrance", vib);
-                shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
-
-                reader = ImageReader.newInstance(
-                        halfW, halfH, PixelFormat.RGBA_8888, 1,
-                        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
-                renderer = new HardwareRenderer();
-                renderer.setSurface(reader.getSurface());
-                RenderNode node = new RenderNode("NotifGlassCache");
-                node.setPosition(0, 0, halfW, halfH);
-                android.graphics.RecordingCanvas rc = node.beginRecording(halfW, halfH);
-                rc.scale((float) halfW / (float) w, (float) halfH / (float) h);
-                ROUNDED_GLASS_PAINT.setShader(shader);
-                rc.drawRect(0f, 0f, (float) w, (float) h, ROUNDED_GLASS_PAINT);
-                ROUNDED_GLASS_PAINT.setShader(null);
-                node.endRecording();
-                renderer.setContentRoot(node);
-                renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
-                Image img = reader.acquireLatestImage();
-                if (img != null) {
-                    try {
-                        HardwareBuffer hb = img.getHardwareBuffer();
-                        if (hb != null) {
-                            Bitmap hw = Bitmap.wrapHardwareBuffer(hb, null);
-                            if (hw != null) {
-                                offBmp = hw.copy(Bitmap.Config.ARGB_8888, false);
-                                hw.recycle();
-                            }
-                            hb.close();
-                        }
-                    } finally {
-                        img.close();
-                    }
-                }
-            } catch (Throwable ignored) {
-                offBmp = null;
-            } finally {
-                if (renderer != null) {
-                    try { renderer.destroy(); } catch (Throwable ignored) {}
-                }
-                if (reader != null) {
-                    try { reader.close(); } catch (Throwable ignored) {}
-                }
-            }
-
-            if (offBmp != null) {
-                NotifGlassCache old = NOTIF_GLASS_CACHE.put(bgView, new NotifGlassCache(
-                        loc[0], locY, w, h, cr, blurPx,
-                        refr, band, disp, rim, depth, edgeW, tint, vib, isDark, offBmp));
-                if (old != null && old.bmp != null && old.bmp != offBmp && !old.bmp.isRecycled()) {
-                    try { old.bmp.recycle(); } catch (Throwable ignored) {}
-                }
-                int save = canvas.save();
-                if (topPx != 0f) canvas.translate(0f, topPx);
-                canvas.drawBitmap(offBmp, null, new Rect(0, 0, w, h), BLUR_PAINT);
-                canvas.restoreToCount(save);
-                return true;
-            }
-
-            // Direct shader fallback if offscreen cache failed
             int save = canvas.save();
             if (topPx != 0f) canvas.translate(0f, topPx);
             ROUNDED_GLASS_PAINT.setShader(shader);
-            canvas.drawRect(0f, 0f, (float) w, (float) h, ROUNDED_GLASS_PAINT);
+            canvas.drawRect(0f, 0f, (float) w, h, ROUNDED_GLASS_PAINT);
             ROUNDED_GLASS_PAINT.setShader(null);
             canvas.restoreToCount(save);
             return true;
@@ -618,7 +499,6 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         sScaledH = 0;
         sWallpaperFromRootView = false;
         PATCH_CACHE.clear();
-        NOTIF_GLASS_CACHE.clear();
         synchronized (TRACKED_SHORTCUTS) {
             for (final View v : TRACKED_SHORTCUTS) {
                 if (v != null) {
