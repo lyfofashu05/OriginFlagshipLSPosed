@@ -408,117 +408,87 @@ public final class Kyant0ClockRenderer {
             "        return saturate(uDimmingFilter.eval(fgOnly));\n" +
             "    }\n" +
             "\n" +
-            "    // ---- EXACT 0.05px EUCLIDEAN SDF — EXTENDED 64px DEPTH-BEND DOME (widgets ONLY!) ----\n" +
-            "    float2 g = sampleSobelGrad(fragcoord, 12.0);\n" +
-            "    float gLen = length(g);\n" +
-            "    if (gLen < 0.005) {\n" +
-            "        g = sampleSobelGrad(fragcoord, 56.0);\n" +
-            "        gLen = length(g);\n" +
-            "    }\n" +
-            "    float2 norm = float2(0.0, -1.0);\n" +
-            "    float distPx = 64.0;\n" +
-            "    if (gLen >= 0.005) {\n" +
-            "        norm = -g / gLen;\n" +
-            "        // Unrolled 6-step binary search + sub-pixel linear finish (0..64px, error < 0.05 px!)\n" +
-            "        float lo = 0.0;\n" +
-            "        float hi = 64.0;\n" +
-            "        float mid = 32.0;\n" +
-            "        if (widgetMaskSum(fragcoord + norm * mid) > half(0.5)) { lo = mid; } else { hi = mid; }\n" +
-            "        mid = (lo + hi) * 0.5;\n" +
-            "        if (widgetMaskSum(fragcoord + norm * mid) > half(0.5)) { lo = mid; } else { hi = mid; }\n" +
-            "        mid = (lo + hi) * 0.5;\n" +
-            "        if (widgetMaskSum(fragcoord + norm * mid) > half(0.5)) { lo = mid; } else { hi = mid; }\n" +
-            "        mid = (lo + hi) * 0.5;\n" +
-            "        if (widgetMaskSum(fragcoord + norm * mid) > half(0.5)) { lo = mid; } else { hi = mid; }\n" +
-            "        mid = (lo + hi) * 0.5;\n" +
-            "        if (widgetMaskSum(fragcoord + norm * mid) > half(0.5)) { lo = mid; } else { hi = mid; }\n" +
-            "        mid = (lo + hi) * 0.5;\n" +
-            "        if (widgetMaskSum(fragcoord + norm * mid) > half(0.5)) { lo = mid; } else { hi = mid; }\n" +
-            "        float sub = float(widgetMaskSum(fragcoord + norm * ((lo + hi) * 0.5)));\n" +
-            "        distPx = lo + (hi - lo) * clamp(sub, 0.0, 1.0);\n" +
-            "    }\n" +
-            "    float d = -clamp(distPx / 64.0, 0.0, 1.0);\n" +
-            "    half2 normH = half2(norm);\n" +
-            "    float epsF = 0.015;\n" +
-            "    half eps = half(epsF);\n" +
-            "    half interior = half(1.0) - smoothstep(-eps * half(0.5), eps * half(1.6), half(d));\n" +
+            "    // ---- ULTRA-FAST v10-butter SMOOTH RING FIELD (8 L1-cached taps vs 23-tap binary search!) ----\n" +
+            "    // Eliminates the weird 64px inner shape/halo completely and matches silky notification glass!\n" +
+            "    half nR = widgetMaskSum(fragcoord + float2( 8.0,  0.0));\n" +
+            "    half nL = widgetMaskSum(fragcoord + float2(-8.0,  0.0));\n" +
+            "    half nD = widgetMaskSum(fragcoord + float2( 0.0,  8.0));\n" +
+            "    half nU = widgetMaskSum(fragcoord + float2( 0.0, -8.0));\n" +
+            "    half nearAvg = (nR + nL + nD + nU) * half(0.25);\n" +
+            "    float2 gNear = float2(nR - nL, nD - nU);\n" +
             "\n" +
-            "    // ---- TRUE iOS 27 FULL CONVEX DOME LENS + SMOOTH OUTWARD BEVEL (widgets ONLY!) ----\n" +
-            "    float band = max(clamp(uKyantBand, 0.14, 1.0), 0.78);\n" +
-            "    half bVal = half(saturate((d + band) / max(band + epsF, 1e-4)));\n" +
-            "    bVal = mix(bVal, half(0.0), smoothstep(half(0.0), eps * half(1.4), half(d)));\n" +
-            "    half cosB = kyantCosCurve(bVal);\n" +
-            "    half lens = kyantCircleMap(cosB);\n" +
-            "    // d == -1 at deep center, 0 at edge -> convexCenter == 1 in CENTER, 0 at edge!\n" +
-            "    half dome = smoothstep(half(0.0), half(1.0), clamp(half(1.0) + half(d), half(0.0), half(1.0)));\n" +
-            "    half convexCenter = half(1.0) - dome;\n" +
-            "    half convexPillow = convexCenter * convexCenter;\n" +
-            "    half bendCurve = half(0.32) * cosB + half(0.68) * lens + half(0.42) * dome * (half(1.0) - dome * half(0.35)) + half(0.28) * convexPillow;\n" +
-            "    // Driven by independent Widget Refraction slider (default 42f = 150%!)\n" +
-            "    float magPx = max(uKyantRefraction, 0.0) * 32.0;\n" +
-            "    float2 refrCoord = fragcoord - norm * (magPx * float(interior) * float(bendCurve));\n" +
+            "    half wR = widgetMaskSum(fragcoord + float2( 28.0,   0.0));\n" +
+            "    half wL = widgetMaskSum(fragcoord + float2(-28.0,   0.0));\n" +
+            "    half wD = widgetMaskSum(fragcoord + float2(  0.0,  28.0));\n" +
+            "    half wU = widgetMaskSum(fragcoord + float2(  0.0, -28.0));\n" +
+            "    half wideAvg = (wR + wL + wD + wU) * half(0.25);\n" +
+            "    float2 gWide = float2(wR - wL, wD - wU);\n" +
+            "\n" +
+            "    float2 gMix = gNear * 1.35 + gWide * 1.0;\n" +
+            "    float gLen = length(gMix);\n" +
+            "    float2 norm = gLen > 0.002 ? (-gMix / gLen) : float2(0.0, -1.0);\n" +
+            "    half2 normH = half2(norm);\n" +
+            "\n" +
+            "    // Continuous smooth edge-to-center field (1.0 at outer rim -> 0.0 seamlessly in center, ZERO seams!)\n" +
+            "    float edgeW = clamp((1.0 - float(nearAvg)) * 2.35 + (1.0 - float(wideAvg)) * 0.90, 0.0, 1.0);\n" +
+            "    float edgeW2 = edgeW * edgeW;\n" +
+            "    float rimPull = edgeW2 * (3.0 - 2.0 * edgeW);\n" +
+            "    float centerDome = 1.0 - edgeW;\n" +
+            "    float interiorF = clamp(float(totalMask), 0.0, 1.0);\n" +
+            "    half interior = half(interiorF);\n" +
+            "\n" +
+            "    // ---- NOTIFICATION-GRADE iOS 27 CONVEX MENISCUS + SMOOTH BEVEL REFRACTION ----\n" +
+            "    float refrGain = clamp(uKyantRefraction, 0.0, 2.0);\n" +
+            "    float depthClamped = clamp(uKyantDepth, 0.0, 1.2);\n" +
+            "    float bandGain = 0.65 + 0.55 * clamp(uKyantBand, 0.14, 1.0);\n" +
+            "    float pullPx = (rimPull * 24.0 * bandGain + (gLen * 8.0) * centerDome) * refrGain * interiorF;\n" +
+            "    float2 refrCoord = fragcoord - norm * min(pullPx, 36.0);\n" +
             "\n" +
             "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
             "    half edgeSafe = smoothstep(half(0.15), half(0.85), warped.a);\n" +
             "    float2 baseCoord = mix(fragcoord, refrCoord, float(edgeSafe));\n" +
             "    half3 col = mix(baseTex.rgb, warped.rgb, edgeSafe);\n" +
             "\n" +
-            "    // 2. Exact clock RGB chromatic dispersion along bevel + subtle dome falloff\n" +
-            "    float caPx = uKyantDispersion * 380.0 * float(interior) * float(half(0.28) * dome + half(1.35) * cosB);\n" +
-            "    if (caPx > 0.25) {\n" +
+            "    // Strictly beveled RGB chromatic split (1 tap across the smooth center!)\n" +
+            "    float caPx = (edgeW > 0.18) ? (uKyantDispersion * 280.0 * rimPull * interiorF) : 0.0;\n" +
+            "    if (caPx > 0.40) {\n" +
             "        half rCh = half4(uBackground.eval(baseCoord + norm * caPx)).r;\n" +
             "        half bCh = half4(uBackground.eval(baseCoord - norm * caPx)).b;\n" +
             "        col = half3(rCh, col.g, bCh);\n" +
             "    }\n" +
             "\n" +
-            "    // 3. Exact clock crystal vibrance\n" +
+            "    // Crystal vibrance + luminous optical glass glaze (identical polish to notifications!)\n" +
             "    half luma = dot(col, half3(0.2126, 0.7152, 0.0722));\n" +
             "    col = clamp(mix(half3(luma), col, half(uKyantVibrance)), half3(0.0), half3(1.0));\n" +
-            "\n" +
-            "    // 4. Exact clock independent translucent glass tint + iOS 27 convex pillow specular cushion\n" +
             "    col = mix(col, KYANT_TINT_RGB, half(saturate(uKyantTint)) * interior);\n" +
-            "    half wDepth = half(clamp(uKyantDepth, 0.0, 1.0));\n" +
-            "    half topLift = max(dot(-normH, half2(0.45, 0.89)), half(0.0));\n" +
-            "    half domeCushion = (half(0.045) + half(0.115) * convexPillow * (half(0.45) + half(0.55) * topLift)) * (half(0.45) + half(0.55) * wDepth);\n" +
-            "    col += half3(0.92, 0.97, 1.0) * domeCushion * interior;\n" +
-            "    // Subtle pillow thickness falloff near outer curve so center reads vividly convex\n" +
-            "    col *= (half(1.0) - dome * dome * half(0.11) * wDepth);\n" +
             "\n" +
-            "    // 5. SUBTLE, THIN meniscus rim + smooth outward bevel depth shadow (never clips R/G elements!)\n" +
-            "    half rimStrength = half(max(uKyantRim, 0.0));\n" +
-            "    half depthAmt = half(clamp(uKyantDepth, 0.0, 1.0));\n" +
-            "    if (rimStrength > half(0.02) || depthAmt > half(0.02)) {\n" +
-            "        half edgeBand = half(saturate((d + 0.16) / 0.16));\n" +
-            "        half ec = kyantCosCurve(edgeBand);\n" +
-            "        half outerRim = ec * sqrt(max(ec, half(0.0)));\n" +
+            "    // Smooth diagonal dome cushion + subtle outer thickness falloff (ZERO hard inner shapes!)\n" +
+            "    half wDepth = half(depthClamped);\n" +
+            "    half topLift = max(dot(normH, half2(-0.7071, -0.7071)), half(0.0));\n" +
+            "    half softCushion = half(centerDome * centerDome) * (half(0.035) + half(0.075) * topLift) * (half(0.45) + half(0.55) * wDepth);\n" +
+            "    col += half3(0.92, 0.97, 1.0) * softCushion * interior;\n" +
+            "    col *= (half(1.0) - half(edgeW2 * (0.08 + 0.08 * depthClamped)) * max(dot(normH, half2(0.7071, 0.7071)), half(0.0)));\n" +
             "\n" +
-            "        half aa = clamp(eps * half(2.0), half(0.010), half(0.024));\n" +
-            "        half edgeW = half(clamp(uKyantEdgeSharp * 0.45, 0.018, 0.055));\n" +
-            "        half hairline = smoothstep(-edgeW, -aa * half(0.35), half(d))\n" +
-            "                      * (half(1.0) - smoothstep(-aa * half(0.8), aa * half(0.7), half(d)));\n" +
-            "\n" +
-            "        // Smooth clock-style outward bevel depth shadow\n" +
-            "        half shadowDot = max(dot(normH, half2(0.7071, 0.7071)), half(0.0));\n" +
-            "        col *= (half(1.0) - outerRim * shadowDot * half(0.26) * depthAmt);\n" +
-            "\n" +
-            "        if (rimStrength > half(0.02)) {\n" +
-            "            half gyro = half(0.35);\n" +
-            "            half tlDot = max(dot(normH, half2(-0.7071, -0.7071)), half(0.0));\n" +
-            "            half brDot = max(dot(normH, half2( 0.7071,  0.7071)), half(0.0));\n" +
-            "            half caustic = tlDot * tlDot * half(1.15) + brDot * brDot * brDot * half(0.82);\n" +
-            "            half specGain = clamp((gyro * half(0.32) + caustic * half(0.75)) * rimStrength * half(0.72), half(0.0), half(1.0));\n" +
-            "            half3 specCol = half3(1.0) - (half3(1.0) - col) * (half3(1.0) - half3(0.96, 0.98, 1.0) * (half(0.36) + half(0.34) * hairline));\n" +
-            "            col = mix(col, specCol, clamp((outerRim * half(0.42) + hairline * half(0.68)) * specGain, half(0.0), half(1.0)));\n" +
-            "        }\n" +
+            "    // Ultra-crisp Fresnel specular hairline rim focused on 2 opposite corners (TL warm-white + BR cool-cyan)\n" +
+            "    float rimGain = clamp(uKyantRim, 0.0, 2.2);\n" +
+            "    if (rimGain > 0.02) {\n" +
+            "        float outerHair = smoothstep(0.62, 0.96, edgeW) * (1.0 - smoothstep(0.96, 1.0, edgeW * 0.99));\n" +
+            "        float bevelGlow = edgeW2 * (1.0 - outerHair);\n" +
+            "        float dTL = max(0.0, dot(norm, float2(-0.7071, -0.7071)));\n" +
+            "        float dBR = max(0.0, dot(norm, float2( 0.7071,  0.7071)));\n" +
+            "        float tl2 = dTL * dTL; float tl4 = tl2 * tl2;\n" +
+            "        float br2 = dBR * dBR; float br4 = br2 * br2;\n" +
+            "        float rimMask = (0.22 + tl4 * 0.92 + br4 * 0.74) * rimGain;\n" +
+            "        half3 rimCol = mix(half3(0.84, 0.95, 1.0), half3(1.0, 0.99, 0.98), half(dTL));\n" +
+            "        col += rimCol * half(outerHair * 0.65 * rimMask + bevelGlow * 0.14 * (tl2 + br2) * rimGain);\n" +
             "    }\n" +
             "\n" +
-    // Subtle finger-tracked additive glassy glow strictly INSIDE widget SDF (no milky washout!)
+            "    // Subtle finger-tracked additive glassy glow strictly INSIDE widget (no milky washout!)\n" +
             "    if (uKyantHoldMilky > 0.004) {\n" +
             "        half glowAmt = half(clamp(uKyantHoldMilky, 0.0, 1.0));\n" +
             "        half2 touchDir = half2(uKyantTouchX, uKyantTouchY);\n" +
             "        half dirAlign = max(dot(normH, touchDir), half(0.0));\n" +
-            "        half centerFocus = half(1.0) - dome;\n" +
-            "        half glowField = (centerFocus * half(0.55) + dirAlign * dome * half(0.95)) * interior;\n" +
+            "        half glowField = (half(centerDome) * half(0.55) + dirAlign * half(edgeW) * half(0.95)) * interior;\n" +
             "        col += half3(1.0, 0.99, 0.97) * (glowAmt * glowField * half(0.14));\n" +
             "    }\n" +
             "\n" +
