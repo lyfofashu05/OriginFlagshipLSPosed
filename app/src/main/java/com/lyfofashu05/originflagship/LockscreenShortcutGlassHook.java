@@ -242,14 +242,14 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float r2 = clamp(dot(pNorm, pNorm), 0.0, 1.6);\n" +
             "    float domeHeight = clamp(1.0 - r2 * 0.56, 0.0, 1.0);\n" +
             "    float domeBulge = domeHeight * domeHeight;\n" +
-            "    float lensScale = 1.0 - (0.115 + 0.065 * depthClamped) * refrGain * domeBulge;\n" +
-            "    float edgePullPx = min(bandSpan * 0.48, 32.0) * refrGain * rimPull;\n" +
+            "    float lensScale = 1.0 - (0.060 + 0.035 * depthClamped) * refrGain * domeBulge;\n" +
+            "    float edgePullPx = min(bandSpan * 0.24, 16.0) * refrGain * rimPull;\n" +
             "    float2 baseUv = uViewPos + center + p * lensScale - norm * edgePullPx;\n" +
             "\n" +
             "    // Strictly beveled RGB chromatic split (1 tap across ~75% interior of the card!)\n" +
-            "    float caPx = (edgeW > 0.20) ? (rimPull * min(uDispersion * 260.0, 6.0)) : 0.0;\n" +
+            "    float caPx = (edgeW > 0.25) ? (rimPull * min(uDispersion * 220.0, 5.0)) : 0.0;\n" +
             "    half3 glass;\n" +
-            "    if (caPx > 0.45) {\n" +
+            "    if (caPx > 0.65) {\n" +
             "        half rCh = uWallpaper.eval(baseUv + norm * caPx).r;\n" +
             "        half gCh = uWallpaper.eval(baseUv).g;\n" +
             "        half bCh = uWallpaper.eval(baseUv - norm * caPx).b;\n" +
@@ -258,36 +258,35 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "        glass = uWallpaper.eval(baseUv).rgb;\n" +
             "    }\n" +
             "\n" +
-            "    // Vibrance + luminous optical glass glaze\n" +
+            "    // Vibrance + crystal optical glass glaze\n" +
             "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
             "    glass = clamp(mix(half3(luma), glass, half(clamp(uVibrance, 0.4, 2.2))), half3(0.0), half3(1.0));\n" +
             "    half3 bodyTint = uIsDark > 0.5 ? half3(0.14, 0.19, 0.26) : half3(0.95, 0.98, 1.0);\n" +
             "    glass = mix(glass, bodyTint, half(clamp(uTint, 0.0, 0.45)));\n" +
             "\n" +
-            "    // 3D CONVEX PILLOW CUSHION: diagonal ellipsoidal dome specular + subtle outer thickness falloff\n" +
+            "    // Subtle convex dome specular cushion + delicate pillow falloff\n" +
             "    float2 specOff = pNorm - float2(-0.22, -0.34);\n" +
             "    float specDist2 = specOff.x * specOff.x * 1.15 + specOff.y * specOff.y * 2.15;\n" +
             "    float domeCushion = clamp(1.0 - specDist2, 0.0, 1.0);\n" +
             "    domeCushion *= domeCushion;\n" +
             "    float bevelLift = edgeW2 * (1.0 - smoothstep(1.2, 0.0, edgePx));\n" +
-            "    glass += half3(0.92, 0.97, 1.0) * half((0.035 + 0.125 * domeCushion) * (0.45 + 0.55 * depthClamped) + bevelLift * 0.11);\n" +
+            "    glass += half3(0.92, 0.97, 1.0) * half((0.028 + 0.095 * domeCushion) * (0.45 + 0.55 * depthClamped) + bevelLift * 0.08);\n" +
             "\n" +
-            "    // Pillow edge thickness falloff (makes center visually bulge outward above the wallpaper!)\n" +
-            "    float pillowShade = clamp(r2 * 0.45, 0.0, 0.85) * (0.10 + 0.08 * depthClamped);\n" +
+            "    float pillowShade = clamp(r2 * 0.40, 0.0, 0.80) * (0.08 + 0.06 * depthClamped);\n" +
             "    float shAmt = edgeW2 * clamp(boxN.y * 0.5 + 0.5, 0.0, 1.0);\n" +
-            "    glass *= half(1.0 - pillowShade - shAmt * 0.13 * depthClamped);\n" +
+            "    glass *= half(1.0 - pillowShade - shAmt * 0.10 * depthClamped);\n" +
             "\n" +
-            "    // Ultra-crisp Fresnel specular rim: subtle continuous glass hairline + bright 2 opposite corners (TL + BR)\n" +
-            "    float outerHair = smoothstep(max(1.5, uEdgeSharp * 0.85), 0.0, edgePx);\n" +
+            "    // Crisp hairline Fresnel rim matching Clock/Widgets/Shortcuts: strong 2 opposite corners (TL + BR)\n" +
+            "    float outerHair = smoothstep(max(2.0, uEdgeSharp * 1.05), 0.0, edgePx);\n" +
             "    float dTL = max(0.0, dot(boxN, float2(-0.7071, -0.7071)));\n" +
             "    float dBR = max(0.0, dot(boxN, float2( 0.7071,  0.7071)));\n" +
             "    float tl2 = dTL * dTL; float tl4 = tl2 * tl2;\n" +
             "    float br2 = dBR * dBR; float br4 = br2 * br2;\n" +
-            "    float cornerMask = smoothstep(0.0, 0.50, abs(radialN.x * radialN.y) * 2.0);\n" +
+            "    float cornerMask = smoothstep(0.0, 0.45, abs(radialN.x * radialN.y) * 2.0);\n" +
             "    float rimGain = clamp(uRim, 0.0, 2.2);\n" +
-            "    float rimMask = (0.20 + (tl4 * 0.92 + br4 * 0.74) * (0.40 + 0.60 * cornerMask)) * rimGain;\n" +
-            "    half3 rimCol = mix(half3(0.84, 0.95, 1.0), half3(1.0, 0.99, 0.98), half(dTL));\n" +
-            "    glass += rimCol * half(outerHair * 0.64 * rimMask + bevelLift * 0.14 * (tl2 + br2) * rimGain);\n" +
+            "    float rimMask = (0.16 + (tl4 * 1.15 + br4 * 0.95) * (0.50 + 0.50 * cornerMask)) * rimGain;\n" +
+            "    half3 rimCol = mix(half3(0.84, 0.96, 1.0), half3(1.0, 0.99, 0.98), half(dTL));\n" +
+            "    glass += rimCol * half(outerHair * 0.82 * rimMask + bevelLift * 0.18 * (tl2 + br2) * rimGain);\n" +
             "\n" +
             "    return half4(clamp(glass, 0.0, 1.0) * half(aa), half(aa));\n" +
             "}\n";
@@ -1086,11 +1085,25 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
         int fullW = base.getWidth();
         int fullH = base.getHeight();
-        // Quarter-res for creamy high blur on Adreno 613 (4x fewer GPU pixels!), half-res for crisp low blur
-        int div = ("NOTIF_BLUR".equals(tag) && blurPx >= 6f) ? 4 : 2;
+        int div;
+        float sigma;
+        if ("NOTIF_BLUR".equals(tag)) {
+            if (blurPx < 3.5f) {
+                div = 1;
+                sigma = Math.max(0.35f, blurPx * 0.55f);
+            } else if (blurPx < 10f) {
+                div = 2;
+                sigma = Math.max(0.6f, blurPx * 0.35f);
+            } else {
+                div = 4;
+                sigma = Math.max(1.0f, blurPx * 0.22f);
+            }
+        } else {
+            div = 2;
+            sigma = Math.max(0.8f, blurPx * 0.58f);
+        }
         int halfW = Math.max(64, fullW / div);
         int halfH = Math.max(64, fullH / div);
-        float sigma = Math.max(0.8f, blurPx * (div == 4 ? 0.29f : 0.58f));
 
         Bitmap blurredHalf = null;
         String mode = "HW";
