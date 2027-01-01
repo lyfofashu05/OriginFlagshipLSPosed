@@ -123,6 +123,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1001)
+            }
+        }
         setContent {
             OriginFlagshipExpressiveTheme {
                 OriginFlagshipScreen()
@@ -1197,9 +1204,89 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                 ExpressivePillSlider("Color Vibrance", "${(nVib * 100f).roundToInt()}%", nVib, 0.8f..2.0f, Color(0xFFF59E0B), isDark, { nVib = it }) {
                     saveBatch(FlagshipPrefs.KYANT_NOTIF_VIBRANCE to nVib)
                 }
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF0EA5E9).copy(alpha = if (isDark) 0.22f else 0.14f))
+                        .border(1.dp, Color(0xFF0EA5E9).copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .clickable { sendExpandableTestNotification(context) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = Color(0xFF0EA5E9),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Send Expandable Test Notification",
+                            color = if (isDark) Color(0xFFE0F2FE) else Color(0xFF0369A1),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
                 StudioResetButton("Reset Notification Defaults", isDark, titleColor) { resetNotifDefaults() }
             }
         }
+    }
+}
+
+private fun sendExpandableTestNotification(context: android.content.Context) {
+    try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+            != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            Toast.makeText(context, "Please allow Notification permission first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val nm = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            ?: return
+        val channelId = "kyant_glass_test"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = android.app.NotificationChannel(
+                channelId,
+                "Liquid Glass Test Notifications",
+                android.app.NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Expandable lockscreen notification preview for Kyant0 Liquid Glass"
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            }
+            nm.createNotificationChannel(ch)
+        }
+        val bigText = "Convex iOS 27 Liquid Glass preview — lock your phone to check BOTH collapsed and expanded cards!\n\n" +
+            "• Center dome refraction bends the wallpaper visibly\n" +
+            "• Smooth curved bevel meniscus & opposite-corner Fresnel rim\n" +
+            "• Zero mid-card collapsed seam when expanded\n" +
+            "• Ultra-light 1-tap interior shader on Adreno 613"
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            android.app.Notification.Builder(context, channelId)
+        } else {
+            @Suppress("DEPRECATION")
+            android.app.Notification.Builder(context)
+        }
+        val notif = builder
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("Kyant0 Liquid Glass · Test Card")
+            .setContentText("Lock screen & expand me to inspect full convex lens glass")
+            .setStyle(
+                android.app.Notification.BigTextStyle()
+                    .setBigContentTitle("Kyant0 Liquid Glass · Expanded Preview")
+                    .bigText(bigText)
+                    .setSummaryText("iOS 27 Convex Lens")
+            )
+            .setVisibility(android.app.Notification.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(7027, notif)
+        Toast.makeText(context, "Expandable test notification sent! Lock screen to preview.", Toast.LENGTH_SHORT).show()
+    } catch (t: Throwable) {
+        Toast.makeText(context, "Notification failed: ${t.message}", Toast.LENGTH_SHORT).show()
     }
 }
 

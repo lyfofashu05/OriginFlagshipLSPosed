@@ -443,17 +443,19 @@ public final class Kyant0ClockRenderer {
             "    half eps = half(epsF);\n" +
             "    half interior = half(1.0) - smoothstep(-eps * half(0.5), eps * half(1.6), half(d));\n" +
             "\n" +
-            "    // ---- SMOOTH OUTWARD BEVEL + CENTER DEPTH-BEND LENS (FIXED 150% REFRACTION!) ----\n" +
+            "    // ---- TRUE iOS 27 FULL CONVEX DOME LENS + SMOOTH OUTWARD BEVEL (widgets ONLY!) ----\n" +
             "    float band = max(clamp(uKyantBand, 0.14, 1.0), 0.78);\n" +
             "    half bVal = half(saturate((d + band) / max(band + epsF, 1e-4)));\n" +
             "    bVal = mix(bVal, half(0.0), smoothstep(half(0.0), eps * half(1.4), half(d)));\n" +
             "    half cosB = kyantCosCurve(bVal);\n" +
             "    half lens = kyantCircleMap(cosB);\n" +
-            "    // Smooth wide dome carries the same lens bend gently into the widget center\n" +
+            "    // d == -1 at deep center, 0 at edge -> convexCenter == 1 in CENTER, 0 at edge!\n" +
             "    half dome = smoothstep(half(0.0), half(1.0), clamp(half(1.0) + half(d), half(0.0), half(1.0)));\n" +
-            "    half bendCurve = half(0.35) * cosB + half(0.65) * lens + half(0.18) * kyantCircleMap(dome);\n" +
+            "    half convexCenter = half(1.0) - dome;\n" +
+            "    half convexPillow = convexCenter * convexCenter;\n" +
+            "    half bendCurve = half(0.32) * cosB + half(0.68) * lens + half(0.42) * dome * (half(1.0) - dome * half(0.35)) + half(0.28) * convexPillow;\n" +
             "    // Driven by independent Widget Refraction slider (default 42f = 150%!)\n" +
-            "    float magPx = max(uKyantRefraction, 0.0) * 28.0;\n" +
+            "    float magPx = max(uKyantRefraction, 0.0) * 32.0;\n" +
             "    float2 refrCoord = fragcoord - norm * (magPx * float(interior) * float(bendCurve));\n" +
             "\n" +
             "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
@@ -473,8 +475,14 @@ public final class Kyant0ClockRenderer {
             "    half luma = dot(col, half3(0.2126, 0.7152, 0.0722));\n" +
             "    col = clamp(mix(half3(luma), col, half(uKyantVibrance)), half3(0.0), half3(1.0));\n" +
             "\n" +
-            "    // 4. Exact clock independent translucent glass tint\n" +
+            "    // 4. Exact clock independent translucent glass tint + iOS 27 convex pillow specular cushion\n" +
             "    col = mix(col, KYANT_TINT_RGB, half(saturate(uKyantTint)) * interior);\n" +
+            "    half wDepth = half(clamp(uKyantDepth, 0.0, 1.0));\n" +
+            "    half topLift = max(dot(-normH, half2(0.45, 0.89)), half(0.0));\n" +
+            "    half domeCushion = (half(0.045) + half(0.115) * convexPillow * (half(0.45) + half(0.55) * topLift)) * (half(0.45) + half(0.55) * wDepth);\n" +
+            "    col += half3(0.92, 0.97, 1.0) * domeCushion * interior;\n" +
+            "    // Subtle pillow thickness falloff near outer curve so center reads vividly convex\n" +
+            "    col *= (half(1.0) - dome * dome * half(0.11) * wDepth);\n" +
             "\n" +
             "    // 5. SUBTLE, THIN meniscus rim + smooth outward bevel depth shadow (never clips R/G elements!)\n" +
             "    half rimStrength = half(max(uKyantRim, 0.0));\n" +

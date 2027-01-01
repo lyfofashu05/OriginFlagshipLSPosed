@@ -187,10 +187,10 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    return uIcon.eval(clamp(warped, vec2(0.0), maxCoord));\n" +
             "}\n";
 
-    // Kyant0 Rounded-Rect / Capsule Liquid Glass Shader (v4-ultra):
+    // Kyant0 Rounded-Rect / Capsule Liquid Glass Shader (v5-convex / iOS 27 style):
     // - MAX LIGHT on Adreno 613: zero pow(), zero sqrt() bevel curve, zero FD SDF, 1-tap interior (~75% pixels)!
-    // - True iOS 26 / Kyant0 Liquid Glass optics: luminous curved bevel tube, full-card dome refraction,
-    //   crisp continuous hairline silhouette with bright opposite-corner (TL + BR) Fresnel specular!
+    // - TRUE FULL CONVEX LENS: spheroid barrel-dome magnification across the ENTIRE card + curved bevel meniscus
+    // - Ellipsoidal convex dome specular cushion + pillow thickness falloff + crisp 2-corner (TL + BR) Fresnel rim!
     private static final String AGSL_KYANT0_ROUNDED_RECT =
             "uniform shader uWallpaper;\n" +
             "uniform float2 uViewPos;\n" +
@@ -229,19 +229,21 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    boxN *= sp;\n" +
             "    float2 radialN = p / max(length(p), 1.0);\n" +
             "    float minHalf = max(min(halfSize.x, halfSize.y), 1.0);\n" +
-            "    float bandSpan = clamp(minHalf * (0.26 + clamp(uBand, 0.14, 1.0) * 0.42), 16.0, 56.0);\n" +
+            "    float bandSpan = clamp(minHalf * (0.28 + clamp(uBand, 0.14, 1.0) * 0.44), 18.0, 60.0);\n" +
             "    float edgeW = 1.0 - clamp(edgePx / bandSpan, 0.0, 1.0);\n" +
             "    float edgeW2 = edgeW * edgeW;\n" +
             "    float2 norm = normalize(mix(radialN, boxN, edgeW2 * 0.85 + 0.15));\n" +
             "\n" +
-            "    // Fast polynomial meniscus curve (no sqrt!): smooth convex dome center + crisp curved edge bevel\n" +
+            "    // TRUE iOS 27 spheroid convex barrel-dome warp (14-18% bulge across ENTIRE card + curved bevel!)\n" +
             "    float refrGain = clamp(uRefraction, 0.0, 1.8);\n" +
             "    float depthClamped = clamp(uDepth, 0.0, 1.5);\n" +
             "    float rimPull = edgeW2 * (3.0 - 2.0 * edgeW);\n" +
             "    float2 pNorm = p / halfSize;\n" +
-            "    float centerWeight = clamp(1.0 - dot(pNorm, pNorm) * 0.45, 0.0, 1.0);\n" +
-            "    float lensScale = 1.0 - (0.048 + 0.028 * depthClamped) * refrGain * centerWeight;\n" +
-            "    float edgePullPx = min(bandSpan * 0.44, 28.0) * refrGain * rimPull;\n" +
+            "    float r2 = clamp(dot(pNorm, pNorm), 0.0, 1.6);\n" +
+            "    float domeHeight = clamp(1.0 - r2 * 0.56, 0.0, 1.0);\n" +
+            "    float domeBulge = domeHeight * domeHeight;\n" +
+            "    float lensScale = 1.0 - (0.115 + 0.065 * depthClamped) * refrGain * domeBulge;\n" +
+            "    float edgePullPx = min(bandSpan * 0.48, 32.0) * refrGain * rimPull;\n" +
             "    float2 baseUv = uViewPos + center + p * lensScale - norm * edgePullPx;\n" +
             "\n" +
             "    // Strictly beveled RGB chromatic split (1 tap across ~75% interior of the card!)\n" +
@@ -256,23 +258,26 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "        glass = uWallpaper.eval(baseUv).rgb;\n" +
             "    }\n" +
             "\n" +
-            "    // Vibrance + luminous optical glass glaze (crisp liquid-glass body, never muddy!)\n" +
+            "    // Vibrance + luminous optical glass glaze\n" +
             "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
             "    glass = clamp(mix(half3(luma), glass, half(clamp(uVibrance, 0.4, 2.2))), half3(0.0), half3(1.0));\n" +
-            "    float topSheen = clamp(0.5 - pNorm.y * 0.5, 0.0, 1.0);\n" +
             "    half3 bodyTint = uIsDark > 0.5 ? half3(0.14, 0.19, 0.26) : half3(0.95, 0.98, 1.0);\n" +
-            "    float tintAmt = clamp(uTint, 0.0, 0.45);\n" +
-            "    glass = mix(glass, bodyTint, half(tintAmt));\n" +
-            "    // Delicate cool-white optical top sheen + curved inner bevel lift (gives real glass thickness!)\n" +
-            "    float bevelLift = edgeW2 * (1.0 - smoothstep(1.2, 0.0, edgePx));\n" +
-            "    glass += half3(0.86, 0.94, 1.0) * half((0.055 + 0.065 * topSheen) * (0.4 + 0.6 * depthClamped) + bevelLift * 0.10);\n" +
+            "    glass = mix(glass, bodyTint, half(clamp(uTint, 0.0, 0.45)));\n" +
             "\n" +
-            "    // Subtle 3D inner refraction depth shadow along lower lip\n" +
+            "    // 3D CONVEX PILLOW CUSHION: diagonal ellipsoidal dome specular + subtle outer thickness falloff\n" +
+            "    float2 specOff = pNorm - float2(-0.22, -0.34);\n" +
+            "    float specDist2 = specOff.x * specOff.x * 1.15 + specOff.y * specOff.y * 2.15;\n" +
+            "    float domeCushion = clamp(1.0 - specDist2, 0.0, 1.0);\n" +
+            "    domeCushion *= domeCushion;\n" +
+            "    float bevelLift = edgeW2 * (1.0 - smoothstep(1.2, 0.0, edgePx));\n" +
+            "    glass += half3(0.92, 0.97, 1.0) * half((0.035 + 0.125 * domeCushion) * (0.45 + 0.55 * depthClamped) + bevelLift * 0.11);\n" +
+            "\n" +
+            "    // Pillow edge thickness falloff (makes center visually bulge outward above the wallpaper!)\n" +
+            "    float pillowShade = clamp(r2 * 0.45, 0.0, 0.85) * (0.10 + 0.08 * depthClamped);\n" +
             "    float shAmt = edgeW2 * clamp(boxN.y * 0.5 + 0.5, 0.0, 1.0);\n" +
-            "    glass *= half(1.0 - shAmt * 0.14 * depthClamped);\n" +
+            "    glass *= half(1.0 - pillowShade - shAmt * 0.13 * depthClamped);\n" +
             "\n" +
             "    // Ultra-crisp Fresnel specular rim: subtle continuous glass hairline + bright 2 opposite corners (TL + BR)\n" +
-            "    // Uses fast squaring instead of pow() for Adreno 613 speed!\n" +
             "    float outerHair = smoothstep(max(1.5, uEdgeSharp * 0.85), 0.0, edgePx);\n" +
             "    float dTL = max(0.0, dot(boxN, float2(-0.7071, -0.7071)));\n" +
             "    float dBR = max(0.0, dot(boxN, float2( 0.7071,  0.7071)));\n" +
@@ -280,9 +285,9 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    float br2 = dBR * dBR; float br4 = br2 * br2;\n" +
             "    float cornerMask = smoothstep(0.0, 0.50, abs(radialN.x * radialN.y) * 2.0);\n" +
             "    float rimGain = clamp(uRim, 0.0, 2.2);\n" +
-            "    float rimMask = (0.20 + (tl4 * 0.90 + br4 * 0.72) * (0.40 + 0.60 * cornerMask)) * rimGain;\n" +
+            "    float rimMask = (0.20 + (tl4 * 0.92 + br4 * 0.74) * (0.40 + 0.60 * cornerMask)) * rimGain;\n" +
             "    half3 rimCol = mix(half3(0.84, 0.95, 1.0), half3(1.0, 0.99, 0.98), half(dTL));\n" +
-            "    glass += rimCol * half(outerHair * 0.62 * rimMask + bevelLift * 0.14 * (tl2 + br2) * rimGain);\n" +
+            "    glass += rimCol * half(outerHair * 0.64 * rimMask + bevelLift * 0.14 * (tl2 + br2) * rimGain);\n" +
             "\n" +
             "    return half4(clamp(glass, 0.0, 1.0) * half(aa), half(aa));\n" +
             "}\n";
