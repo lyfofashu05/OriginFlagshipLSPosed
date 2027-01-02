@@ -3,6 +3,8 @@ package com.lyfofashu05.originflagship;
 import android.app.AndroidAppHelper;
 import android.content.Context;
 import android.content.res.AssetManager;
+import android.graphics.Typeface;
+import android.graphics.fonts.FontVariationAxis;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -14,11 +16,14 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -57,6 +62,12 @@ public final class Os7CustomClockFontsHook {
     private static volatile File sFontDir = null;
     private static volatile boolean sFontsExtracted = false;
     private static volatile Object sCachedSquareStyle = null;
+    private static volatile int sCurrentWeight = 550;
+    private static volatile String sCurrentFontId = "6";
+    private static final Map<Typeface, String> OS7_BASE_TYPEFACES =
+            Collections.synchronizedMap(new WeakHashMap<>());
+    private static final ConcurrentHashMap<String, Typeface> DUAL_AXIS_CACHE =
+            new ConcurrentHashMap<>();
     private static final Set<ClassLoader> PATCHED_CLS =
             Collections.newSetFromMap(new WeakHashMap<>());
     private static final Set<String> LOGGED_KEYS =
@@ -276,7 +287,7 @@ public final class Os7CustomClockFontsHook {
             } catch (Throwable ignored) {}
         }
 
-        // 6. Lightweight diagnostic on PluginTypefaceManager.getTypeface for OS7 paths only
+        // 6. Track OS7 base Typefaces from PluginTypefaceManager.getTypeface
         final Class<?> ptmCls = XposedHelpers.findClassIfExists(
                 "com.vivo.systemuiplugin.keyguard.util.PluginTypefaceManager", cl);
         if (ptmCls != null) {
@@ -286,16 +297,154 @@ public final class Os7CustomClockFontsHook {
                     protected void afterHookedMethod(MethodHookParam param) {
                         if (param.args == null || param.args.length == 0 || param.args[0] == null) return;
                         String p = String.valueOf(param.args[0]);
-                        if (!p.contains("os7_fonts") && !p.contains("HASquare") && !p.contains("OS7")) return;
+                        String id = resolveOs7FontIdFromPath(p);
+                        if (id == null) return;
+                        Object tfObj = param.getResult();
+                        if (tfObj instanceof Typeface) {
+                            OS7_BASE_TYPEFACES.put((Typeface) tfObj, id);
+                        }
                         Context ctx = safeCurrentContext();
                         if (ctx == null) return;
-                        Object tf = param.getResult();
-                        String key = "ptm_" + p + "_" + (tf != null);
-                        logOnce(ctx, key, "OS7_FONT_INJECT PluginTypefaceManager.getTypeface path=" + p + " ok=" + (tf != null));
+                        String key = "ptm_" + id + "_" + (tfObj != null);
+                        logOnce(ctx, key, "OS7_FONT_INJECT PluginTypefaceManager.getTypeface id=" + id + " ok=" + (tfObj != null));
                     }
                 });
             } catch (Throwable ignored) {}
         }
+
+        // 7. Track active weight (wght) from TimeEditableRepo & S7/S8/S9TimeComponent.updateFont
+        final Class<?> repoCls = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.keyguard.settings.preview.time.TimeEditableRepo", cl);
+        if (repoCls != null) {
+            try {
+                XposedBridge.hookAllMethods(repoCls, "updateTimeFontWeight", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Integer)) return;
+                        int w = clampWeight((Integer) param.args[0]);
+                        sCurrentWeight = w;
+                        Context ctx = safeCurrentContext();
+                        if (ctx != null) {
+                            logOnce(ctx, "wght_repo_" + (w / 100), "OS7_FONT_INJECT updateTimeFontWeight w=" + w);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+            try {
+                XposedBridge.hookAllMethods(repoCls, "updateTimeFont", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args == null || param.args.length == 0 || param.args[0] == null) return;
+                        String id = getFontId(param.args[0]);
+                        if ("6".equals(id) || "7".equals(id) || "8".equals(id)) {
+                            sCurrentFontId = id;
+                            int wDef = getIntField(param.args[0], "weightDefault", "6".equals(id) ? 550 : 400);
+                            sCurrentWeight = clampWeight(wDef);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        final String[] haComponents = {
+                "com.vivo.systemuiplugin.keyguard.time.style.s7.S7TimeComponent",
+                "com.vivo.systemuiplugin.keyguard.time.style.s8.S8TimeComponent",
+                "com.vivo.systemuiplugin.keyguard.time.style.s9.S9TimeComponent"
+        };
+        for (final String compName : haComponents) {
+            final Class<?> compCls = XposedHelpers.findClassIfExists(compName, cl);
+            if (compCls == null) continue;
+            try {
+                XposedBridge.hookAllMethods(compCls, "updateFont", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args == null || param.args.length == 0 || param.args[0] == null) return;
+                        Object font = param.args[0];
+                        String id = getFontId(font);
+                        if ("6".equals(id) || "7".equals(id) || "8".equals(id)) {
+                            sCurrentFontId = id;
+                            int w = getIntField(font, "fontWeight", -1);
+                            if (w >= 100) {
+                                sCurrentWeight = clampWeight(w);
+                            }
+                            Context ctx = safeCurrentContext();
+                            if (ctx != null) {
+                                logOnce(ctx, "comp_" + compCls.getSimpleName() + "_" + id + "_" + (sCurrentWeight / 100),
+                                        "OS7_FONT_INJECT " + compCls.getSimpleName() + ".updateFont id=" + id + " w=" + sCurrentWeight);
+                            }
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // 8. CRITICAL: Combine BOTH 'wght' AND 'ytde' axes in YtdeTypefaceManager!
+        //    OS6 S7/S8/S9 styles only call getTypefaceByYTDE() and drop 'wght' completely.
+        final Class<?> ytdeCls = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.keyguard.time.typeface.YtdeTypefaceManager", cl);
+        if (ytdeCls != null) {
+            XC_MethodHook dualAxisHook = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args == null || param.args.length < 2) return;
+                    if (!(param.args[0] instanceof Typeface) || !(param.args[1] instanceof Float)) return;
+                    Typeface base = (Typeface) param.args[0];
+                    String os7Id = OS7_BASE_TYPEFACES.get(base);
+                    if (os7Id == null) return;
+                    float ytde = (Float) param.args[1];
+                    int roundedYtde = Math.max(1, Math.min(100, Math.round(ytde)));
+                    int wght = clampWeight(sCurrentWeight);
+                    Typeface combined = getOrCreateDualAxisTypeface(base, os7Id, wght, roundedYtde);
+                    if (combined != null) {
+                        param.setResult(combined);
+                        Context ctx = safeCurrentContext();
+                        if (ctx != null) {
+                            logOnce(ctx, "dual_" + os7Id + "_" + (wght / 100),
+                                    "OS7_FONT_INJECT dualAxis id=" + os7Id + " wght=" + wght + " ytde=" + roundedYtde);
+                        }
+                    }
+                }
+            };
+            try { XposedBridge.hookAllMethods(ytdeCls, "getTypeface", dualAxisHook); } catch (Throwable ignored) {}
+            try { XposedBridge.hookAllMethods(ytdeCls, "createTypeface", dualAxisHook); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static int clampWeight(int w) {
+        if (w < 100) return 100;
+        if (w > 850) return 850;
+        return w;
+    }
+
+    private static Typeface getOrCreateDualAxisTypeface(Typeface base, String id, int wght, int ytde) {
+        // Snap weight to nearest 5 so slider drags stay buttery smooth with minimal allocations
+        int snappedW = Math.round(wght / 5f) * 5;
+        String key = System.identityHashCode(base) + ":" + id + ":" + snappedW + ":" + ytde;
+        Typeface cached = DUAL_AXIS_CACHE.get(key);
+        if (cached != null) return cached;
+        try {
+            FontVariationAxis[] axes = FontVariationAxis.fromFontVariationSettings(
+                    "'wght' " + snappedW + ", 'ytde' " + ytde);
+            if (axes == null || axes.length == 0) return null;
+            Typeface tf = Typeface.createFromTypefaceWithVariation(base, Arrays.asList(axes));
+            if (tf != null) {
+                if (DUAL_AXIS_CACHE.size() > 256) {
+                    DUAL_AXIS_CACHE.clear();
+                }
+                DUAL_AXIS_CACHE.put(key, tf);
+            }
+            return tf;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String resolveOs7FontIdFromPath(String path) {
+        if (path == null) return null;
+        if (path.endsWith(FONT_HA_NAME)) return "6";
+        if (path.endsWith(FONT_HA_SERIF_NAME)) return "7";
+        if (path.endsWith(FONT_HA_SQUARE_NAME)) return "8";
+        return null;
     }
 
     private static String resolveOs7FontName(String fontId, String path) {
