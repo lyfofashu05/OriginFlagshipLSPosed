@@ -1285,7 +1285,10 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                                     int f = XposedHelpers.getIntField(bgView, "mActualHeight");
                                                     if (f > 0) ah = f;
                                                 } catch (Throwable ignored) {}
-                                                if (loc[0] != lastX || loc[1] != lastY || w != lastW || ah != lastAH) {
+                                                if (Math.abs(loc[0] - lastX) >= 2
+                                                        || Math.abs(loc[1] - lastY) >= 2
+                                                        || Math.abs(w - lastW) >= 2
+                                                        || Math.abs(ah - lastAH) >= 2) {
                                                     lastX = loc[0];
                                                     lastY = loc[1];
                                                     lastW = w;

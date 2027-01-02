@@ -389,6 +389,18 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
      * and driven 100% by the independent Notification sliders!
      * Uses safe zero-allocation direct draw (no nested HardwareRenderer/ImageReader in onDraw).
      */
+    private static final int[] sNotifLocBuf = new int[2];
+    private static volatile BitmapShader sLastNotifWpShader = null;
+    private static volatile float sLastNotifRefr = Float.NaN;
+    private static volatile float sLastNotifBand = Float.NaN;
+    private static volatile float sLastNotifDisp = Float.NaN;
+    private static volatile float sLastNotifRim = Float.NaN;
+    private static volatile float sLastNotifDepth = Float.NaN;
+    private static volatile float sLastNotifEdge = Float.NaN;
+    private static volatile float sLastNotifTint = Float.NaN;
+    private static volatile float sLastNotifVib = Float.NaN;
+    private static volatile float sLastNotifDark = Float.NaN;
+
     public static boolean drawKyant0RoundedRectGlass(View bgView, Canvas canvas,
                                                      float topPx, float drawHeightPx, float cornerRadiusPx) {
         if (bgView == null || canvas == null || !canvas.isHardwareAccelerated()) return false;
@@ -404,27 +416,39 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             BitmapShader wpShader = ensureBlurredWallpaperShaderForNotif(bgView, Kyant0ClockRenderer.getNotifBlurPx());
             if (wpShader == null) return false;
 
-            int[] loc = new int[2];
-            bgView.getLocationOnScreen(loc);
+            bgView.getLocationOnScreen(sNotifLocBuf);
+            float cr = Math.max(2f, Math.min(cornerRadiusPx, Math.min(w, h) * 0.5f));
+            shader.setFloatUniform("uViewPos", (float) sNotifLocBuf[0], (float) sNotifLocBuf[1] + topPx);
+            shader.setFloatUniform("uSize", (float) w, h);
+            shader.setFloatUniform("uCornerR", cr);
+
+            // Push input shader & style uniforms ONLY when they actually changed (huge lag win on Adreno 613!)
+            if (wpShader != sLastNotifWpShader) {
+                shader.setInputShader("uWallpaper", wpShader);
+                sLastNotifWpShader = wpShader;
+            }
+            float refr = Kyant0ClockRenderer.getNotifRefractionFactor();
+            float band = Kyant0ClockRenderer.getNotifBevelBand();
+            float disp = Kyant0ClockRenderer.getNotifDispersionUv();
+            float rim = Kyant0ClockRenderer.getNotifRimStrength();
+            float depth = Kyant0ClockRenderer.getNotifDepthStrength();
+            float edge = Kyant0ClockRenderer.getNotifEdgeWidth();
+            float tint = Kyant0ClockRenderer.getNotifTintOpacity();
+            float vib = Kyant0ClockRenderer.getNotifVibrance();
             int uiMode = bgView.getResources() != null
                     ? (bgView.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                     : Configuration.UI_MODE_NIGHT_YES;
-            boolean isDark = (uiMode == Configuration.UI_MODE_NIGHT_YES);
+            float isDarkF = (uiMode == Configuration.UI_MODE_NIGHT_YES) ? 1.0f : 0.0f;
 
-            float cr = Math.max(2f, Math.min(cornerRadiusPx, Math.min(w, h) * 0.5f));
-            shader.setInputShader("uWallpaper", wpShader);
-            shader.setFloatUniform("uViewPos", (float) loc[0], (float) loc[1] + topPx);
-            shader.setFloatUniform("uSize", (float) w, h);
-            shader.setFloatUniform("uCornerR", cr);
-            shader.setFloatUniform("uRefraction", Kyant0ClockRenderer.getNotifRefractionFactor());
-            shader.setFloatUniform("uBand", Kyant0ClockRenderer.getNotifBevelBand());
-            shader.setFloatUniform("uDispersion", Kyant0ClockRenderer.getNotifDispersionUv());
-            shader.setFloatUniform("uRim", Kyant0ClockRenderer.getNotifRimStrength());
-            shader.setFloatUniform("uDepth", Kyant0ClockRenderer.getNotifDepthStrength());
-            shader.setFloatUniform("uEdgeSharp", Kyant0ClockRenderer.getNotifEdgeWidth());
-            shader.setFloatUniform("uTint", Kyant0ClockRenderer.getNotifTintOpacity());
-            shader.setFloatUniform("uVibrance", Kyant0ClockRenderer.getNotifVibrance());
-            shader.setFloatUniform("uIsDark", isDark ? 1.0f : 0.0f);
+            if (refr != sLastNotifRefr) { shader.setFloatUniform("uRefraction", refr); sLastNotifRefr = refr; }
+            if (band != sLastNotifBand) { shader.setFloatUniform("uBand", band); sLastNotifBand = band; }
+            if (disp != sLastNotifDisp) { shader.setFloatUniform("uDispersion", disp); sLastNotifDisp = disp; }
+            if (rim != sLastNotifRim) { shader.setFloatUniform("uRim", rim); sLastNotifRim = rim; }
+            if (depth != sLastNotifDepth) { shader.setFloatUniform("uDepth", depth); sLastNotifDepth = depth; }
+            if (edge != sLastNotifEdge) { shader.setFloatUniform("uEdgeSharp", edge); sLastNotifEdge = edge; }
+            if (tint != sLastNotifTint) { shader.setFloatUniform("uTint", tint); sLastNotifTint = tint; }
+            if (vib != sLastNotifVib) { shader.setFloatUniform("uVibrance", vib); sLastNotifVib = vib; }
+            if (isDarkF != sLastNotifDark) { shader.setFloatUniform("uIsDark", isDarkF); sLastNotifDark = isDarkF; }
 
             int save = canvas.save();
             if (topPx != 0f) canvas.translate(0f, topPx);
@@ -1093,11 +1117,16 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
 
         int fullW = base.getWidth();
         int fullH = base.getHeight();
-        // Quarter-res for creamy high blur on Adreno 613 (4x fewer GPU pixels!), half-res for crisp low blur
-        int div = ("NOTIF_BLUR".equals(tag) && blurPx >= 6f) ? 4 : 2;
+        // Smooth resolution ramp to eliminate grainy/blocky 1-10px notification blur:
+        //   * <= 4px:  full-res (div=1) -> razor-smooth ultra-low blur, zero upscaling grain
+        //   * <= 12px: half-res (div=2) -> silky bilinear blur, 4x fewer GPU pixels
+        //   *  > 12px: quarter-res (div=4) -> creamy frosted blur, ultra-lightweight
+        int div = "NOTIF_BLUR".equals(tag)
+                ? (blurPx <= 4.0f ? 1 : (blurPx <= 12.0f ? 2 : 4))
+                : 2;
         int halfW = Math.max(64, fullW / div);
         int halfH = Math.max(64, fullH / div);
-        float sigma = Math.max(0.8f, blurPx * (div == 4 ? 0.29f : 0.58f));
+        float sigma = Math.max(0.35f, blurPx * (div == 1 ? 0.85f : (div == 2 ? 0.45f : 0.25f)));
 
         Bitmap blurredHalf = null;
         String mode = "HW";
@@ -1163,6 +1192,11 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
 
         BitmapShader bs = new BitmapShader(blurredHalf, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                bs.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
+            } catch (Throwable ignored) {}
+        }
         Matrix mat = new Matrix();
         mat.setScale((float) fullW / (float) halfW, (float) fullH / (float) halfH);
         bs.setLocalMatrix(mat);
