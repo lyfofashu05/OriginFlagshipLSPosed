@@ -281,17 +281,19 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    glass *= (half(1.0) + max(ndl, half(0.0)) * bevH * half(0.09) * dAmt\n" +
             "                        - max(-ndl, half(0.0)) * bevH * half(0.19) * dAmt);\n" +
             "\n" +
-            "    // SINGLE razor-clean 1.35px Kyant0 Highlight.Default hairline (screen-blended, TL + BR corners)\n" +
+            "    // Beautiful razor-clean 1.5px Kyant0 optical rim (seamless continuous edge + luminous TL & BR corners)\n" +
             "    half rimGain = half(clamp(uRim, 0.0, 2.2));\n" +
             "    if (rimGain > half(0.02)) {\n" +
-            "        half hair = half(1.0 - smoothstep(0.0, 1.55, abs(sd + 0.9)));\n" +
+            "        half hair = half(1.0 - smoothstep(0.0, 1.75, abs(sd + 0.85)));\n" +
+            "        half innerGlow = half(1.0 - smoothstep(0.0, 4.5, max(edgePx - 0.5, 0.0))) * half(0.28);\n" +
             "        half dTL = max(half(0.0), dot(half2(boxN), lightDir));\n" +
             "        half dBR = max(half(0.0), dot(half2(boxN), -lightDir));\n" +
-            "        half cornerW = half(smoothstep(0.0, 0.52, abs(radialN.x * radialN.y) * 2.0));\n" +
-            "        half eSpec = (half(0.18) + (dTL * dTL * dTL * half(1.05) + dBR * dBR * dBR * half(0.78)) * (half(0.45) + half(0.55) * cornerW)) * rimGain;\n" +
-            "        half3 rimCol = mix(half3(0.86, 0.95, 1.0), half3(1.0, 0.99, 0.98), dTL);\n" +
-            "        half3 screenCol = half3(1.0) - (half3(1.0) - glass) * (half3(1.0) - rimCol * half(0.80));\n" +
-            "        glass = mix(glass, screenCol, clamp(hair * eSpec, half(0.0), half(0.95)));\n" +
+            "        half cornerW = half(smoothstep(0.0, 0.45, abs(radialN.x * radialN.y) * 2.0));\n" +
+            "        half diagBoost = (dTL * dTL * half(1.05) + dBR * dBR * dBR * half(0.82)) * (half(0.50) + half(0.50) * cornerW);\n" +
+            "        half eSpec = (half(0.26) + diagBoost) * rimGain;\n" +
+            "        half3 rimCol = mix(half3(0.85, 0.94, 1.0), half3(1.0, 0.99, 0.98), dTL);\n" +
+            "        half3 screenCol = half3(1.0) - (half3(1.0) - glass) * (half3(1.0) - rimCol * half(0.86));\n" +
+            "        glass = mix(glass, screenCol, clamp((hair + innerGlow * diagBoost) * eSpec, half(0.0), half(0.96)));\n" +
             "    }\n" +
             "\n" +
             "    return half4(clamp(glass, 0.0, 1.0) * half(aa), half(aa));\n" +
