@@ -1410,6 +1410,9 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
 
+            // 2a-3. OriginOS 7 Variable Clock Font Injector (opt-in, zero-overhead cached Typeface)
+            hooks += Os7ClockFontInjector.installHooks(cl);
+
             // 2b. Heads-Up tint removal on ExpandableNotificationRow / ActivatableNotificationView
             for (String rowClsName : new String[]{
                     "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow",
