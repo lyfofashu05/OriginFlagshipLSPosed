@@ -138,6 +138,31 @@ public final class FlagshipPrefs {
     public static final float DEF_KYANT_NOTIF_RIM_INTENSITY = 1.00f;
     public static final float DEF_KYANT_NOTIF_EDGE_SOFTNESS = 1.8f;
 
+    // Kyant0 Lockscreen Keypad & PIN Input Field Renderer (independent sliders + stretch!)
+    public static final String KYANT_KEYPAD_ENABLED = "kyant_keypad_enabled";
+    public static final String KYANT_KEYPAD_ELASTIC = "kyant_keypad_elastic";
+    public static final String KYANT_KEYPAD_DEPTH_STRENGTH = "kyant_keypad_depth_strength";
+    public static final String KYANT_KEYPAD_REFRACTION_HEIGHT = "kyant_keypad_refraction_height";
+    public static final String KYANT_KEYPAD_REFRACTION_AMOUNT = "kyant_keypad_refraction_amount";
+    public static final String KYANT_KEYPAD_CHROMATIC_ABERRATION = "kyant_keypad_chromatic_aberration";
+    public static final String KYANT_KEYPAD_BLUR_RADIUS = "kyant_keypad_blur_radius";
+    public static final String KYANT_KEYPAD_TINT_OPACITY = "kyant_keypad_tint_opacity";
+    public static final String KYANT_KEYPAD_VIBRANCE = "kyant_keypad_vibrance";
+    public static final String KYANT_KEYPAD_RIM_INTENSITY = "kyant_keypad_rim_intensity";
+    public static final String KYANT_KEYPAD_EDGE_SOFTNESS = "kyant_keypad_edge_softness";
+
+    public static final boolean DEF_KYANT_KEYPAD_ENABLED = true;
+    public static final boolean DEF_KYANT_KEYPAD_ELASTIC = true;
+    public static final float DEF_KYANT_KEYPAD_DEPTH_STRENGTH = 0.60f;
+    public static final float DEF_KYANT_KEYPAD_REFRACTION_HEIGHT = 26f;
+    public static final float DEF_KYANT_KEYPAD_REFRACTION_AMOUNT = 34f;
+    public static final float DEF_KYANT_KEYPAD_CHROMATIC_ABERRATION = 4.0f;
+    public static final float DEF_KYANT_KEYPAD_BLUR_RADIUS = 6f;
+    public static final float DEF_KYANT_KEYPAD_TINT_OPACITY = 0.08f;
+    public static final float DEF_KYANT_KEYPAD_VIBRANCE = 1.25f;
+    public static final float DEF_KYANT_KEYPAD_RIM_INTENSITY = 1.15f;
+    public static final float DEF_KYANT_KEYPAD_EDGE_SOFTNESS = 1.8f;
+
     private static final Map<String, String> RAW_CACHE = new ConcurrentHashMap<>();
     private static volatile long sLastSyncMs = 0L;
     private static volatile boolean sSyncing = false;

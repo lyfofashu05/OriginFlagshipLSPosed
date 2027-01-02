@@ -462,6 +462,67 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * Draws true Kyant0 Liquid Glass over Lockscreen PIN Keypad discs (VivoNumKeyBg)
+     * and the PIN input capsule (vivo_pin_edittext), using the independent KYANT_KEYPAD_* sliders
+     * and preserving VivoNumKeyBoardLightView tap glow & PIN dots completely intact!
+     */
+    public static boolean drawKyant0KeypadGlass(View bgView, Canvas canvas, boolean isCircle) {
+        if (bgView == null || canvas == null || !canvas.isHardwareAccelerated()) return false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false;
+        if (!Kyant0ClockRenderer.isKeypadEnabled()) return false;
+        int w = bgView.getWidth();
+        int h = bgView.getHeight();
+        if (w <= 8 || h <= 8) return false;
+        try {
+            initShadersIfNeeded();
+            RuntimeShader shader = sRoundedRectShader;
+            if (shader == null) return false;
+            BitmapShader wpShader = ensureBlurredWallpaperShaderForKeypad(bgView, Kyant0ClockRenderer.getKeypadBlurPx());
+            if (wpShader == null) return false;
+
+            bgView.getLocationOnScreen(sNotifLocBuf);
+            float cr = isCircle ? (Math.min(w, h) * 0.5f) : (h * 0.5f);
+            shader.setFloatUniform("uViewPos", (float) sNotifLocBuf[0], (float) sNotifLocBuf[1]);
+            shader.setFloatUniform("uSize", (float) w, (float) h);
+            shader.setFloatUniform("uCornerR", Math.max(2f, cr));
+
+            if (wpShader != sLastNotifWpShader) {
+                shader.setInputShader("uWallpaper", wpShader);
+                sLastNotifWpShader = wpShader;
+            }
+            float refr = Kyant0ClockRenderer.getKeypadRefractionFactor();
+            float band = Kyant0ClockRenderer.getKeypadBevelBand();
+            float disp = Kyant0ClockRenderer.getKeypadDispersionUv();
+            float rim = Kyant0ClockRenderer.getKeypadRimStrength();
+            float depth = Kyant0ClockRenderer.getKeypadDepthStrength();
+            float edge = Kyant0ClockRenderer.getKeypadEdgeWidth();
+            float tint = Kyant0ClockRenderer.getKeypadTintOpacity();
+            float vib = Kyant0ClockRenderer.getKeypadVibrance();
+            int uiMode = bgView.getResources() != null
+                    ? (bgView.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                    : Configuration.UI_MODE_NIGHT_YES;
+            float isDarkF = (uiMode == Configuration.UI_MODE_NIGHT_YES) ? 1.0f : 0.0f;
+
+            if (refr != sLastNotifRefr) { shader.setFloatUniform("uRefraction", refr); sLastNotifRefr = refr; }
+            if (band != sLastNotifBand) { shader.setFloatUniform("uBand", band); sLastNotifBand = band; }
+            if (disp != sLastNotifDisp) { shader.setFloatUniform("uDispersion", disp); sLastNotifDisp = disp; }
+            if (rim != sLastNotifRim) { shader.setFloatUniform("uRim", rim); sLastNotifRim = rim; }
+            if (depth != sLastNotifDepth) { shader.setFloatUniform("uDepth", depth); sLastNotifDepth = depth; }
+            if (edge != sLastNotifEdge) { shader.setFloatUniform("uEdgeSharp", edge); sLastNotifEdge = edge; }
+            if (tint != sLastNotifTint) { shader.setFloatUniform("uTint", tint); sLastNotifTint = tint; }
+            if (vib != sLastNotifVib) { shader.setFloatUniform("uVibrance", vib); sLastNotifVib = vib; }
+            if (isDarkF != sLastNotifDark) { shader.setFloatUniform("uIsDark", isDarkF); sLastNotifDark = isDarkF; }
+
+            ROUNDED_GLASS_PAINT.setShader(shader);
+            canvas.drawRect(0f, 0f, (float) w, (float) h, ROUNDED_GLASS_PAINT);
+            ROUNDED_GLASS_PAINT.setShader(null);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static RuntimeShader getRefractionShader() {
         initShadersIfNeeded();
         return sRefractionShader;
@@ -1099,6 +1160,34 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             sNotifBlurredBitmap = outBmp[0];
             sNotifBlurredShader = bs;
             sNotifBlurredForPx = blurPx;
+            if (old != null && old != outBmp[0] && !old.isRecycled()) {
+                try { old.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return bs != null ? bs : crisp;
+    }
+
+    private static volatile Bitmap sKeypadBlurredBitmap = null;
+    private static volatile BitmapShader sKeypadBlurredShader = null;
+    private static volatile float sKeypadBlurredForPx = -1f;
+
+    private static synchronized BitmapShader ensureBlurredWallpaperShaderForKeypad(View anchorView, float blurPx) {
+        BitmapShader crisp = ensureScreenWallpaperShader(anchorView);
+        if (crisp == null) return null;
+        if (blurPx <= 0.25f) return crisp;
+        if (sKeypadBlurredShader != null
+                && sKeypadBlurredBitmap != null
+                && !sKeypadBlurredBitmap.isRecycled()
+                && Math.abs(sKeypadBlurredForPx - blurPx) < 0.25f) {
+            return sKeypadBlurredShader;
+        }
+        Bitmap[] outBmp = new Bitmap[1];
+        BitmapShader bs = buildBlurredWallpaperShader(anchorView, crisp, blurPx, "NOTIF_BLUR", outBmp);
+        if (bs != null && outBmp[0] != null) {
+            Bitmap old = sKeypadBlurredBitmap;
+            sKeypadBlurredBitmap = outBmp[0];
+            sKeypadBlurredShader = bs;
+            sKeypadBlurredForPx = blurPx;
             if (old != null && old != outBmp[0] && !old.isRecycled()) {
                 try { old.recycle(); } catch (Throwable ignored) {}
             }

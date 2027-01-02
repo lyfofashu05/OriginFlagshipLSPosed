@@ -1375,6 +1375,119 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
 
+            // 2a-3. Lockscreen PIN Keypad & Input Field Kyant0 Liquid Glass + Elastic Stretch
+            // Exact classes discovered from device dump:
+            //   * VivoNumKeyBg         (#id/vivo_num_key_bg)         -> circular Kyant0 glass (no stock blur)
+            //   * VivoNumKeyAmbientBg  (#id/vivo_num_key_ambient_bg) -> hide muddy stock ambient plate
+            //   * VivoNumKeyBoardLightView (#id/vivo_num_key_board_light) -> UNTOUCHED (stock tap glow!)
+            //   * VivoNumPadKey        (#id/VivoPinkey0..9)          -> subtle in-place elastic stretch
+            //   * TextView             (#id/vivo_pin_edittext)       -> capsule Kyant0 glass (dots ON TOP)
+            Class<?> numKeyBgCls = XposedHelpers.findClassIfExists(
+                    "com.android.keyguard.vivo.bouncer.VivoNumKeyBg", cl);
+            if (numKeyBgCls != null) {
+                try {
+                    XposedBridge.hookAllMethods(numKeyBgCls, "onDraw", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!Kyant0ClockRenderer.isKeypadEnabled()) return;
+                            if (!(param.thisObject instanceof View)) return;
+                            if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Canvas)) return;
+                            View bg = (View) param.thisObject;
+                            if (bg.getBackground() != null) {
+                                try { bg.setBackground(null); } catch (Throwable ignored) {}
+                            }
+                            if (LockscreenShortcutGlassHook.drawKyant0KeypadGlass(bg, (Canvas) param.args[0], true)) {
+                                param.setResult(null);
+                            }
+                        }
+                    });
+                    hooks++;
+                } catch (Throwable ignored) {}
+            }
+
+            Class<?> numKeyAmbientCls = XposedHelpers.findClassIfExists(
+                    "com.android.keyguard.vivo.bouncer.VivoNumKeyAmbientBg", cl);
+            if (numKeyAmbientCls != null) {
+                try {
+                    XposedBridge.hookAllMethods(numKeyAmbientCls, "onDraw", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!Kyant0ClockRenderer.isKeypadEnabled()) return;
+                            param.setResult(null);
+                        }
+                    });
+                    hooks++;
+                } catch (Throwable ignored) {}
+            }
+
+            Class<?> numPadKeyCls = XposedHelpers.findClassIfExists(
+                    "com.android.keyguard.vivo.bouncer.VivoNumPadKey", cl);
+            if (numPadKeyCls != null) {
+                try {
+                    XposedBridge.hookAllMethods(numPadKeyCls, "onTouchEvent", new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (!Kyant0ClockRenderer.isKeypadElasticEnabled()) return;
+                            if (!(param.thisObject instanceof View)) return;
+                            if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof MotionEvent)) return;
+                            final View key = (View) param.thisObject;
+                            int action = ((MotionEvent) param.args[0]).getActionMasked();
+                            if (action == MotionEvent.ACTION_DOWN) {
+                                key.animate().cancel();
+                                key.setPivotX(key.getWidth() * 0.5f);
+                                key.setPivotY(key.getHeight() * 0.5f);
+                                key.animate()
+                                        .scaleX(1.10f).scaleY(1.10f)
+                                        .setDuration(90L)
+                                        .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                                        .start();
+                            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                                key.animate().cancel();
+                                key.animate()
+                                        .scaleX(1.0f).scaleY(1.0f)
+                                        .setDuration(260L)
+                                        .setInterpolator(new android.view.animation.OvershootInterpolator(2.0f))
+                                        .start();
+                            }
+                        }
+                    });
+                    hooks++;
+                } catch (Throwable ignored) {}
+            }
+
+            // PIN input field capsule (#id/vivo_pin_edittext): draw glass BEFORE text/dots, keep text intact!
+            try {
+                XposedBridge.hookAllMethods(android.widget.TextView.class, "onDraw", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!Kyant0ClockRenderer.isKeypadEnabled()) return;
+                        if (!(param.thisObject instanceof View)) return;
+                        if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Canvas)) return;
+                        View tv = (View) param.thisObject;
+                        Object tag = tv.getTag(0x5F4B5049); // "_KPI"
+                        if (tag == null) {
+                            boolean isPinEdit = false;
+                            try {
+                                int id = tv.getId();
+                                if (id != View.NO_ID && tv.getResources() != null) {
+                                    String name = tv.getResources().getResourceEntryName(id);
+                                    if ("vivo_pin_edittext".equals(name)) isPinEdit = true;
+                                }
+                            } catch (Throwable ignored) {}
+                            tag = isPinEdit ? Boolean.TRUE : Boolean.FALSE;
+                            tv.setTag(0x5F4B5049, tag);
+                        }
+                        if (Boolean.TRUE.equals(tag)) {
+                            if (tv.getBackground() != null) {
+                                try { tv.setBackground(null); } catch (Throwable ignored) {}
+                            }
+                            LockscreenShortcutGlassHook.drawKyant0KeypadGlass(tv, (Canvas) param.args[0], false);
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+
             // 2b. Heads-Up tint removal on ExpandableNotificationRow / ActivatableNotificationView
             for (String rowClsName : new String[]{
                     "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow",
