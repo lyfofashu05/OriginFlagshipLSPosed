@@ -187,10 +187,10 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "    return uIcon.eval(clamp(warped, vec2(0.0), maxCoord));\n" +
             "}\n";
 
-    // Kyant0 Rounded-Rect / Capsule Liquid Glass Shader (v5-convex / iOS 27 style):
-    // - MAX LIGHT on Adreno 613: zero pow(), zero sqrt() bevel curve, zero FD SDF, 1-tap interior (~75% pixels)!
-    // - TRUE FULL CONVEX LENS: spheroid barrel-dome magnification across the ENTIRE card + curved bevel meniscus
-    // - Ellipsoidal convex dome specular cushion + pillow thickness falloff + crisp 2-corner (TL + BR) Fresnel rim!
+    // Kyant0 Rounded-Rect / Capsule Liquid Glass Shader (v6-kyant-refined):
+    // - EXACT same Kyant0 circleMap(x) = 1 - sqrt(1 - x^2) optics as Clock & Widgets!
+    // - Single continuous analytic SDF layer: zero stepping, zero white dome blob, zero hard CA cliff
+    // - Pure shading-only 3D convex depth + razor-clean single screen-blend diagonal hairline rim (TL + BR)
     private static final String AGSL_KYANT0_ROUNDED_RECT =
             "uniform shader uWallpaper;\n" +
             "uniform float2 uViewPos;\n" +
@@ -206,48 +206,57 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "uniform float uVibrance;\n" +
             "uniform float uIsDark;\n" +
             "\n" +
+            "half kyantCircleMapN(half x) {\n" +
+            "    half cx = clamp(x, half(0.0), half(1.0));\n" +
+            "    return half(1.0) - sqrt(max(half(1.0) - cx * cx, half(0.0)));\n" +
+            "}\n" +
+            "\n" +
             "half4 main(float2 fragCoord) {\n" +
             "    float2 center = uSize * 0.5;\n" +
             "    float2 halfSize = max(center, float2(1.0));\n" +
             "    float cr = clamp(uCornerR, 2.0, min(halfSize.x, halfSize.y));\n" +
             "    float2 p = fragCoord - center;\n" +
-            "    float2 ap = abs(p);\n" +
-            "    float2 q = ap - halfSize + float2(cr);\n" +
+            "    float2 q = abs(p) - halfSize + float2(cr);\n" +
             "    float2 qPos = max(q, float2(0.0));\n" +
             "    float qLen = length(qPos);\n" +
             "    float sd = qLen + min(max(q.x, q.y), 0.0) - cr;\n" +
             "    float edgePx = -sd;\n" +
-            "    float aaW = max(1.1, uEdgeSharp * 0.65);\n" +
+            "    float aaW = max(1.05, min(uEdgeSharp * 0.45, 2.0));\n" +
             "    float aa = smoothstep(0.0, aaW, edgePx);\n" +
             "    if (aa <= 0.001) return half4(0.0);\n" +
             "\n" +
-            "    // Fast 1-pass analytic rounded-box + radial blended normal (ZERO seams, ZERO sqrt overhead!)\n" +
+            "    // Infinite-precision analytic rounded-rect outward normal (ZERO seams, ZERO lines!)\n" +
             "    float2 sp = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);\n" +
             "    float2 boxN = (q.x > 0.0 && q.y > 0.0)\n" +
             "        ? (qPos / max(qLen, 0.0001))\n" +
             "        : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));\n" +
             "    boxN *= sp;\n" +
-            "    float2 radialN = p / max(length(p), 1.0);\n" +
+            "    float pLen = length(p);\n" +
+            "    float2 radialN = pLen > 0.001 ? (p / pLen) : boxN;\n" +
+            "\n" +
+            "    // Exact Kyant0 circleMap lens band (smooth full-card curve -> ALL 4 sides equal!)\n" +
             "    float minHalf = max(min(halfSize.x, halfSize.y), 1.0);\n" +
-            "    float bandSpan = clamp(minHalf * (0.28 + clamp(uBand, 0.14, 1.0) * 0.44), 18.0, 60.0);\n" +
-            "    float edgeW = 1.0 - clamp(edgePx / bandSpan, 0.0, 1.0);\n" +
-            "    float edgeW2 = edgeW * edgeW;\n" +
-            "    float2 norm = normalize(mix(radialN, boxN, edgeW2 * 0.85 + 0.15));\n" +
+            "    float bandScale = clamp(uBand, 0.20, 1.0);\n" +
+            "    float bandSpan = clamp(minHalf * (0.40 + 0.55 * bandScale), 20.0, minHalf);\n" +
+            "    float edgeW = clamp(1.0 - edgePx / max(bandSpan, 1.0), 0.0, 1.0);\n" +
+            "    float bevSmooth = edgeW * edgeW * (3.0 - 2.0 * edgeW);\n" +
+            "    half lens = kyantCircleMapN(half(edgeW));\n" +
             "\n" +
-            "    // TRUE iOS 27 spheroid convex barrel-dome warp (14-18% bulge across ENTIRE card + curved bevel!)\n" +
-            "    float refrGain = clamp(uRefraction, 0.0, 1.8);\n" +
-            "    float depthClamped = clamp(uDepth, 0.0, 1.5);\n" +
-            "    float rimPull = edgeW2 * (3.0 - 2.0 * edgeW);\n" +
+            "    float refrGain = clamp(uRefraction, 0.0, 2.0);\n" +
+            "    float depthClamped = clamp(uDepth, 0.0, 1.4);\n" +
+            "    float2 mixN = mix(boxN, radialN, depthClamped * 0.35 * (1.0 - bevSmooth * 0.5));\n" +
+            "    float2 norm = mixN / max(length(mixN), 0.0001);\n" +
+            "\n" +
+            "    // Smooth Kyant0 circleMap refraction + gentle center convex magnification\n" +
             "    float2 pNorm = p / halfSize;\n" +
-            "    float r2 = clamp(dot(pNorm, pNorm), 0.0, 1.6);\n" +
-            "    float domeHeight = clamp(1.0 - r2 * 0.56, 0.0, 1.0);\n" +
-            "    float domeBulge = domeHeight * domeHeight;\n" +
-            "    float lensScale = 1.0 - (0.115 + 0.065 * depthClamped) * refrGain * domeBulge;\n" +
-            "    float edgePullPx = min(bandSpan * 0.48, 32.0) * refrGain * rimPull;\n" +
-            "    float2 baseUv = uViewPos + center + p * lensScale - norm * edgePullPx;\n" +
+            "    float r2 = clamp(dot(pNorm, pNorm), 0.0, 1.4);\n" +
+            "    float domeH = clamp(1.0 - r2 * 0.55, 0.0, 1.0);\n" +
+            "    float lensScale = 1.0 - (0.045 + 0.035 * depthClamped) * refrGain * domeH * domeH;\n" +
+            "    float pullPx = float(lens) * min(bandSpan * 0.56, 36.0) * refrGain;\n" +
+            "    float2 baseUv = uViewPos + center + p * lensScale - norm * pullPx;\n" +
             "\n" +
-            "    // Strictly beveled RGB chromatic split (1 tap across ~75% interior of the card!)\n" +
-            "    float caPx = (edgeW > 0.20) ? (rimPull * min(uDispersion * 260.0, 6.0)) : 0.0;\n" +
+            "    // Smooth continuous RGB chromatic dispersion (zero hard cliff!)\n" +
+            "    float caPx = min(uDispersion * 220.0 * float(lens), 5.5);\n" +
             "    half3 glass;\n" +
             "    if (caPx > 0.45) {\n" +
             "        half rCh = uWallpaper.eval(baseUv + norm * caPx).r;\n" +
@@ -258,36 +267,32 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             "        glass = uWallpaper.eval(baseUv).rgb;\n" +
             "    }\n" +
             "\n" +
-            "    // Vibrance + luminous optical glass glaze\n" +
+            "    // Kyant0 crystal vibrance + adaptive subtle glass tint\n" +
             "    half luma = dot(glass, half3(0.2126, 0.7152, 0.0722));\n" +
             "    glass = clamp(mix(half3(luma), glass, half(clamp(uVibrance, 0.4, 2.2))), half3(0.0), half3(1.0));\n" +
             "    half3 bodyTint = uIsDark > 0.5 ? half3(0.14, 0.19, 0.26) : half3(0.95, 0.98, 1.0);\n" +
             "    glass = mix(glass, bodyTint, half(clamp(uTint, 0.0, 0.45)));\n" +
             "\n" +
-            "    // 3D CONVEX PILLOW CUSHION: diagonal ellipsoidal dome specular + subtle outer thickness falloff\n" +
-            "    float2 specOff = pNorm - float2(-0.22, -0.34);\n" +
-            "    float specDist2 = specOff.x * specOff.x * 1.15 + specOff.y * specOff.y * 2.15;\n" +
-            "    float domeCushion = clamp(1.0 - specDist2, 0.0, 1.0);\n" +
-            "    domeCushion *= domeCushion;\n" +
-            "    float bevelLift = edgeW2 * (1.0 - smoothstep(1.2, 0.0, edgePx));\n" +
-            "    glass += half3(0.92, 0.97, 1.0) * half((0.035 + 0.125 * domeCushion) * (0.45 + 0.55 * depthClamped) + bevelLift * 0.11);\n" +
+            "    // Pure shading-only 3D convex depth (ZERO milky white dome blob!)\n" +
+            "    half2 lightDir = half2(-0.7071, -0.7071);\n" +
+            "    half ndl = dot(half2(norm), lightDir);\n" +
+            "    half bevH = half(bevSmooth);\n" +
+            "    half dAmt = half(depthClamped);\n" +
+            "    glass *= (half(1.0) + max(ndl, half(0.0)) * bevH * half(0.09) * dAmt\n" +
+            "                        - max(-ndl, half(0.0)) * bevH * half(0.19) * dAmt);\n" +
             "\n" +
-            "    // Pillow edge thickness falloff (makes center visually bulge outward above the wallpaper!)\n" +
-            "    float pillowShade = clamp(r2 * 0.45, 0.0, 0.85) * (0.10 + 0.08 * depthClamped);\n" +
-            "    float shAmt = edgeW2 * clamp(boxN.y * 0.5 + 0.5, 0.0, 1.0);\n" +
-            "    glass *= half(1.0 - pillowShade - shAmt * 0.13 * depthClamped);\n" +
-            "\n" +
-            "    // Ultra-crisp Fresnel specular rim: subtle continuous glass hairline + bright 2 opposite corners (TL + BR)\n" +
-            "    float outerHair = smoothstep(max(1.5, uEdgeSharp * 0.85), 0.0, edgePx);\n" +
-            "    float dTL = max(0.0, dot(boxN, float2(-0.7071, -0.7071)));\n" +
-            "    float dBR = max(0.0, dot(boxN, float2( 0.7071,  0.7071)));\n" +
-            "    float tl2 = dTL * dTL; float tl4 = tl2 * tl2;\n" +
-            "    float br2 = dBR * dBR; float br4 = br2 * br2;\n" +
-            "    float cornerMask = smoothstep(0.0, 0.50, abs(radialN.x * radialN.y) * 2.0);\n" +
-            "    float rimGain = clamp(uRim, 0.0, 2.2);\n" +
-            "    float rimMask = (0.20 + (tl4 * 0.92 + br4 * 0.74) * (0.40 + 0.60 * cornerMask)) * rimGain;\n" +
-            "    half3 rimCol = mix(half3(0.84, 0.95, 1.0), half3(1.0, 0.99, 0.98), half(dTL));\n" +
-            "    glass += rimCol * half(outerHair * 0.64 * rimMask + bevelLift * 0.14 * (tl2 + br2) * rimGain);\n" +
+            "    // SINGLE razor-clean 1.35px Kyant0 Highlight.Default hairline (screen-blended, TL + BR corners)\n" +
+            "    half rimGain = half(clamp(uRim, 0.0, 2.2));\n" +
+            "    if (rimGain > half(0.02)) {\n" +
+            "        half hair = half(1.0 - smoothstep(0.0, 1.55, abs(sd + 0.9)));\n" +
+            "        half dTL = max(half(0.0), dot(half2(boxN), lightDir));\n" +
+            "        half dBR = max(half(0.0), dot(half2(boxN), -lightDir));\n" +
+            "        half cornerW = half(smoothstep(0.0, 0.52, abs(radialN.x * radialN.y) * 2.0));\n" +
+            "        half eSpec = (half(0.18) + (dTL * dTL * dTL * half(1.05) + dBR * dBR * dBR * half(0.78)) * (half(0.45) + half(0.55) * cornerW)) * rimGain;\n" +
+            "        half3 rimCol = mix(half3(0.86, 0.95, 1.0), half3(1.0, 0.99, 0.98), dTL);\n" +
+            "        half3 screenCol = half3(1.0) - (half3(1.0) - glass) * (half3(1.0) - rimCol * half(0.80));\n" +
+            "        glass = mix(glass, screenCol, clamp(hair * eSpec, half(0.0), half(0.95)));\n" +
+            "    }\n" +
             "\n" +
             "    return half4(clamp(glass, 0.0, 1.0) * half(aa), half(aa));\n" +
             "}\n";
