@@ -1116,6 +1116,9 @@ public final class Kyant0ClockRenderer {
         }
     }
 
+    private static final java.util.List<String> sPendingLogs =
+            java.util.Collections.synchronizedList(new java.util.ArrayList<String>());
+
     public static void logDiag(Context ctx, String msg) {
         XposedBridge.log(TAG + ": " + msg);
         if (ctx != null) {
@@ -1124,12 +1127,29 @@ public final class Kyant0ClockRenderer {
                 if (cd != null) sLastCacheDir = cd;
             } catch (Throwable ignored) {}
         }
-        if (sFileLogCount.getAndIncrement() >= 40) return;
+        File dir = (ctx != null) ? null : sLastCacheDir;
+        if (ctx != null) {
+            try { dir = ctx.getCacheDir(); } catch (Throwable ignored) {}
+        }
+        if (dir == null) {
+            if (sPendingLogs.size() < 24) sPendingLogs.add(msg);
+            return;
+        }
+        if (sFileLogCount.get() >= 48) return;
         try {
-            File dir = (ctx != null) ? ctx.getCacheDir() : sLastCacheDir;
-            if (dir != null) {
-                File f = new File(dir, "kyant_clock.log");
-                try (FileWriter fw = new FileWriter(f, true)) {
+            File f = new File(dir, "kyant_clock.log");
+            try (FileWriter fw = new FileWriter(f, true)) {
+                if (!sPendingLogs.isEmpty()) {
+                    synchronized (sPendingLogs) {
+                        for (String p : sPendingLogs) {
+                            if (sFileLogCount.getAndIncrement() >= 48) break;
+                            fw.write(p);
+                            fw.write('\n');
+                        }
+                        sPendingLogs.clear();
+                    }
+                }
+                if (sFileLogCount.getAndIncrement() < 48) {
                     fw.write(msg);
                     fw.write('\n');
                 }

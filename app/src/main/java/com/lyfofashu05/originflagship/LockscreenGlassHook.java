@@ -1423,12 +1423,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                 @Override
                                 protected void beforeHookedMethod(MethodHookParam param) {
                                     if (!Kyant0ClockRenderer.isBouncerBlurEnabled()) return;
-                                    float px = Kyant0ClockRenderer.getBouncerBlurPx();
-                                    if (px <= 0.5f) {
-                                        if (bouncerLogCount.getAndIncrement() < 16) {
-                                            Kyant0ClockRenderer.logDiag(null,
-                                                    "BOUNCER_SKIP " + shortName + "." + drawMethod + " px=" + px);
-                                        }
+                                    if (Kyant0ClockRenderer.getBouncerBlurPx() <= 0.5f) {
                                         param.setResult(null);
                                     }
                                 }
@@ -1481,7 +1476,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                         }
                                     }
                                 }
-                                if (bouncerLogCount.getAndIncrement() < 24) {
+                                if (bouncerLogCount.getAndIncrement() < 8) {
                                     Kyant0ClockRenderer.logDiag(null,
                                             "BOUNCER_CALL " + shortName + "." + mn
                                                     + " norm=" + norm + " changed=" + changed);
