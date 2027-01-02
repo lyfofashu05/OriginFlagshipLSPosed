@@ -1435,8 +1435,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 String cn = v.getClass().getName();
                 if ("com.android.keyguard.vivo.bouncer.VivoNumKeyBg".equals(cn)) return 1;
                 if ("com.android.keyguard.vivo.bouncer.VivoNumKeyAmbientBg".equals(cn)) return 3;
-                Object tag = v.getTag(0x5F4B5049);
-                if (tag instanceof Integer) return (Integer) tag;
+                Object kpTag = v.getTag(0x5F4B5049);
+                if (kpTag instanceof Integer) return (Integer) kpTag;
                 int role = 0;
                 try {
                     int id = v.getId();
