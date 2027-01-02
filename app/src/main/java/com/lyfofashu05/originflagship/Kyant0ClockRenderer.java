@@ -619,19 +619,6 @@ public final class Kyant0ClockRenderer {
     private static volatile float sNTint = 0.14f;
     private static volatile float sNVib = 1.22f;
 
-    // ---- KEYPAD & PIN INPUT FIELD (independent sliders + elastic stretch) ----
-    private static volatile boolean sKeypadEnabled = true;
-    private static volatile boolean sKeypadElastic = true;
-    private static volatile float sKRefr = 1.21f;
-    private static volatile float sKBand = 0.70f;
-    private static volatile float sKDisp = 0.0128f;
-    private static volatile float sKBlur = 6.0f;
-    private static volatile float sKRim = 1.15f;
-    private static volatile float sKDepth = 0.60f;
-    private static volatile float sKEdge = 0.076f;
-    private static volatile float sKTint = 0.08f;
-    private static volatile float sKVib = 1.25f;
-
     private Kyant0ClockRenderer() {}
 
     private static void refreshCacheIfNeeded() {
@@ -743,30 +730,6 @@ public final class Kyant0ClockRenderer {
         sNEdge = clamp(0.036f + (nSoftRaw / 6f) * 0.134f, 0.036f, 0.17f);
         sNTint = clamp(nTintRaw, 0f, 0.45f);
         sNVib = clamp(nVibRaw, 0.8f, 2.0f);
-
-        // Keypad & PIN Input Field (independent sliders + elastic stretch!)
-        sKeypadEnabled = masterLs
-                && FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_KEYPAD_ENABLED, FlagshipPrefs.DEF_KYANT_KEYPAD_ENABLED);
-        sKeypadElastic = FlagshipPrefs.isEnabled(FlagshipPrefs.KYANT_KEYPAD_ELASTIC, FlagshipPrefs.DEF_KYANT_KEYPAD_ELASTIC);
-        float kAmt = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_KEYPAD_REFRACTION_AMOUNT);
-        float kH = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_KEYPAD_REFRACTION_HEIGHT);
-        float kCa = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_KEYPAD_CHROMATIC_ABERRATION);
-        float kBlurRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_KEYPAD_BLUR_RADIUS);
-        float kRimRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_KEYPAD_RIM_INTENSITY);
-        float kDepthRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_DEPTH_STRENGTH, FlagshipPrefs.DEF_KYANT_KEYPAD_DEPTH_STRENGTH);
-        float kSoftRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_KEYPAD_EDGE_SOFTNESS);
-        float kTintRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_KEYPAD_TINT_OPACITY);
-        float kVibRaw = FlagshipPrefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_VIBRANCE, FlagshipPrefs.DEF_KYANT_KEYPAD_VIBRANCE);
-
-        sKRefr = clamp(kAmt / 28f, 0f, 2.0f);
-        sKBand = clamp(0.14f + (kH / 40f) * 0.86f, 0.14f, 1.0f);
-        sKDisp = clamp(kCa * 0.0032f, 0f, 0.036f);
-        sKBlur = clamp(kBlurRaw, 0f, 32f);
-        sKRim = clamp(kRimRaw, 0f, 2.4f);
-        sKDepth = clamp(kDepthRaw, 0f, 1.0f);
-        sKEdge = clamp(0.036f + (kSoftRaw / 6f) * 0.134f, 0.036f, 0.17f);
-        sKTint = clamp(kTintRaw, 0f, 0.45f);
-        sKVib = clamp(kVibRaw, 0.8f, 2.0f);
     }
 
     // ---- Fast Cached Live Getters ----
@@ -795,27 +758,6 @@ public final class Kyant0ClockRenderer {
         refreshCacheIfNeeded();
         return sNotifEnabled;
     }
-
-    public static boolean isKeypadEnabled() {
-        refreshCacheIfNeeded();
-        return sKeypadEnabled;
-    }
-
-    public static boolean isKeypadElasticEnabled() {
-        refreshCacheIfNeeded();
-        return sKeypadEnabled && sKeypadElastic;
-    }
-
-    // Keypad & PIN Input Field getters (independent!)
-    public static float getKeypadRefractionFactor() { refreshCacheIfNeeded(); return sKRefr; }
-    public static float getKeypadBevelBand()        { refreshCacheIfNeeded(); return sKBand; }
-    public static float getKeypadDispersionUv()     { refreshCacheIfNeeded(); return sKDisp; }
-    public static float getKeypadBlurPx()           { refreshCacheIfNeeded(); return sKBlur; }
-    public static float getKeypadRimStrength()      { refreshCacheIfNeeded(); return sKRim; }
-    public static float getKeypadDepthStrength()    { refreshCacheIfNeeded(); return sKDepth; }
-    public static float getKeypadEdgeWidth()        { refreshCacheIfNeeded(); return sKEdge; }
-    public static float getKeypadTintOpacity()      { refreshCacheIfNeeded(); return sKTint; }
-    public static float getKeypadVibrance()         { refreshCacheIfNeeded(); return sKVib; }
 
     // Clock getters
     public static float getRefractionFactor() { refreshCacheIfNeeded(); return sRefr; }

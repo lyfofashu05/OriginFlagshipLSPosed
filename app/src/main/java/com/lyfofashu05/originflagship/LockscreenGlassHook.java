@@ -4,7 +4,6 @@ import android.animation.ValueAnimator;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.graphics.Canvas;
-import android.os.Build;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -22,7 +21,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -1375,179 +1373,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     });
                     hooks++;
                 } catch (Throwable ignored) {}
-            }
-
-            // 2a-3. ZERO-LAG Bouncer Full-Screen Blur Controller (0..32 px slider; keypad 100% stock!)
-            // IMPORTANT: NO global android.view.View.class hooks (those caused massive SystemUI lag!).
-            // Hook ONLY VivoPinViewComplex (fires once when PIN keypad opens) and control
-            // keyguard_bouncer_blur_container via alpha + visibility (WITHOUT destroying its drawable
-            // so moving slider from 0px -> 16px -> 32px works live without restarting SystemUI!).
-            final AtomicInteger bouncerBlurLogCount = new AtomicInteger(0);
-            final int[] bouncerBlurResId = new int[]{0};
-            final java.lang.ref.WeakReference<View>[] bouncerBlurViewRef =
-                    new java.lang.ref.WeakReference[]{new java.lang.ref.WeakReference<>(null)};
-
-            final java.util.function.DoubleSupplier getBouncerBlurNorm = () -> {
-                if (!Kyant0ClockRenderer.isKeypadEnabled()) return 1.0; // disabled = stock full blur
-                float px = Kyant0ClockRenderer.getKeypadBlurPx();
-                if (px <= 0.5f) return 0.0;
-                return Math.min(1.0, px / 32.0);
-            };
-
-            final java.util.function.Consumer<View> syncBouncerBlurFromAnchor = anchor -> {
-                if (anchor == null) return;
-                try {
-                    View blurView = bouncerBlurViewRef[0].get();
-                    if (blurView == null || !blurView.isAttachedToWindow()) {
-                        int id = bouncerBlurResId[0];
-                        if (id == 0 && anchor.getResources() != null && anchor.getContext() != null) {
-                            id = anchor.getResources().getIdentifier(
-                                    "keyguard_bouncer_blur_container", "id",
-                                    anchor.getContext().getPackageName());
-                            if (id == 0) {
-                                id = anchor.getResources().getIdentifier(
-                                        "keyguard_bouncer_blur_container", "id", "com.android.systemui");
-                            }
-                            bouncerBlurResId[0] = id;
-                        }
-                        if (id != 0) {
-                            View root = anchor.getRootView();
-                            if (root != null) {
-                                blurView = root.findViewById(id);
-                                bouncerBlurViewRef[0] = new java.lang.ref.WeakReference<>(blurView);
-                            }
-                        }
-                    }
-                    if (blurView == null) return;
-                    float norm = (float) getBouncerBlurNorm.getAsDouble();
-                    if (norm <= 0f) {
-                        blurView.setAlpha(0f);
-                        if (blurView.getVisibility() != View.INVISIBLE) {
-                            blurView.setVisibility(View.INVISIBLE);
-                        }
-                    } else {
-                        if (blurView.getVisibility() != View.VISIBLE) {
-                            blurView.setVisibility(View.VISIBLE);
-                        }
-                        blurView.setAlpha(norm);
-                    }
-                    if (bouncerBlurLogCount.getAndIncrement() < 24) {
-                        Kyant0ClockRenderer.logDiag(anchor.getContext(),
-                                "BOUNCER_BLUR_SYNC norm=" + norm
-                                        + " vis=" + blurView.getVisibility()
-                                        + " bg=" + (blurView.getBackground() != null));
-                    }
-                } catch (Throwable ignored) {}
-            };
-
-            // A) Hook ONLY VivoPinViewComplex lifecycle (zero overhead everywhere else in SystemUI!)
-            Class<?> pinComplexCls = XposedHelpers.findClassIfExists(
-                    "com.android.keyguard.vivo.bouncer.VivoPinViewComplex", cl);
-            if (pinComplexCls != null) {
-                final Set<View> watchedPinViews =
-                        Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<View, Boolean>()));
-                final java.util.function.Consumer<View> watchPinComplex = v -> {
-                    if (v == null) return;
-                    syncBouncerBlurFromAnchor.accept(v);
-                    if (!watchedPinViews.add(v)) return;
-                    try {
-                        v.post(() -> {
-                            syncBouncerBlurFromAnchor.accept(v);
-                            try {
-                                android.view.ViewTreeObserver vto = v.getViewTreeObserver();
-                                if (vto != null && vto.isAlive()) {
-                                    vto.addOnWindowFocusChangeListener(hasFocus -> {
-                                        if (hasFocus) syncBouncerBlurFromAnchor.accept(v);
-                                    });
-                                }
-                            } catch (Throwable ignored) {}
-                        });
-                    } catch (Throwable ignored) {}
-                };
-                try {
-                    XposedBridge.hookAllConstructors(pinComplexCls, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            if (param.thisObject instanceof View) {
-                                watchPinComplex.accept((View) param.thisObject);
-                            }
-                        }
-                    });
-                    hooks++;
-                } catch (Throwable ignored) {}
-                for (String mName : new String[]{"onAttachedToWindow", "onVisibilityChanged", "onWindowFocusChanged", "onFinishInflate"}) {
-                    try {
-                        XposedBridge.hookAllMethods(pinComplexCls, mName, new XC_MethodHook() {
-                            @Override
-                            protected void afterHookedMethod(MethodHookParam param) {
-                                if (!(param.thisObject instanceof View)) return;
-                                watchPinComplex.accept((View) param.thisObject);
-                            }
-                        });
-                        hooks++;
-                    } catch (Throwable ignored) {}
-                }
-            }
-
-            // B) Scale native Vivo bouncer blur controller & manager args from slider (0 = off, 32 = full)
-            for (String bouncerBlurClsName : new String[]{
-                    "com.vivo.keyguard.bouncer.BouncerBlurController",
-                    "com.vivo.blur.VivoBouncerBlurManager"
-            }) {
-                Class<?> bCls = XposedHelpers.findClassIfExists(bouncerBlurClsName, cl);
-                if (bCls == null) continue;
-                final String shortName = bCls.getSimpleName();
-                for (Method m : bCls.getDeclaredMethods()) {
-                    if (m.isSynthetic() || m.isBridge()) continue;
-                    String mn = m.getName();
-                    String ml = mn.toLowerCase(Locale.ROOT);
-                    boolean isBlurAction = ml.contains("blur")
-                            && (ml.startsWith("set") || ml.startsWith("update") || ml.startsWith("apply")
-                            || ml.startsWith("add") || ml.startsWith("enable") || ml.startsWith("show"));
-                    if (!isBlurAction) continue;
-                    try {
-                        XposedBridge.hookMethod(m, new XC_MethodHook() {
-                            @Override
-                            protected void beforeHookedMethod(MethodHookParam param) {
-                                if (!Kyant0ClockRenderer.isKeypadEnabled()) return;
-                                float norm = (float) getBouncerBlurNorm.getAsDouble();
-                                boolean changed = false;
-                                if (param.args != null) {
-                                    for (int i = 0; i < param.args.length; i++) {
-                                        if (param.args[i] instanceof Float) {
-                                            float orig = (Float) param.args[i];
-                                            float scaled = norm <= 0f ? 0f : orig * norm;
-                                            if (scaled != orig) {
-                                                param.args[i] = scaled;
-                                                changed = true;
-                                            }
-                                        } else if (param.args[i] instanceof Integer) {
-                                            int val = (Integer) param.args[i];
-                                            if (val > 0 && !ml.contains("color")) {
-                                                int scaled = norm <= 0f ? 0 : Math.round(val * norm);
-                                                if (scaled != val) {
-                                                    param.args[i] = scaled;
-                                                    changed = true;
-                                                }
-                                            }
-                                        } else if (param.args[i] instanceof Boolean && (ml.startsWith("enable") || ml.startsWith("show"))) {
-                                            if (norm <= 0f && Boolean.TRUE.equals(param.args[i])) {
-                                                param.args[i] = Boolean.FALSE;
-                                                changed = true;
-                                            }
-                                        }
-                                    }
-                                }
-                                if (bouncerBlurLogCount.getAndIncrement() < 24) {
-                                    Kyant0ClockRenderer.logDiag(null,
-                                            "BOUNCER_BLUR_SCALE " + shortName + "." + mn
-                                                    + " norm=" + norm + " changed=" + changed);
-                                }
-                            }
-                        });
-                        hooks++;
-                    } catch (Throwable ignored) {}
-                }
             }
 
             // 2b. Heads-Up tint removal on ExpandableNotificationRow / ActivatableNotificationView

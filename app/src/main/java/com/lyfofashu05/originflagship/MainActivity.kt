@@ -803,10 +803,6 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
     var nTint by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_NOTIF_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_NOTIF_TINT_OPACITY)) }
     var nVib by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_NOTIF_VIBRANCE, FlagshipPrefs.DEF_KYANT_NOTIF_VIBRANCE)) }
 
-    // ── KEYPAD BOUNCER BLUR STATE ──
-    var kEnabled by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_KEYPAD_ENABLED, FlagshipPrefs.DEF_KYANT_KEYPAD_ENABLED)) }
-    var kBlur by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_BLUR_RADIUS, 0f)) }
-
     fun applyClockPreset(p: ClockPreset) {
         cRefraction = p.refraction
         cBevel = p.bevelDepth
@@ -912,15 +908,6 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
             FlagshipPrefs.KYANT_NOTIF_EDGE_SOFTNESS to nEdge,
             FlagshipPrefs.KYANT_NOTIF_TINT_OPACITY to nTint,
             FlagshipPrefs.KYANT_NOTIF_VIBRANCE to nVib
-        )
-    }
-
-    fun resetKeypadDefaults() {
-        kEnabled = FlagshipPrefs.DEF_KYANT_KEYPAD_ENABLED
-        kBlur = 0f
-        saveBatch(
-            FlagshipPrefs.KYANT_KEYPAD_ENABLED to kEnabled,
-            FlagshipPrefs.KYANT_KEYPAD_BLUR_RADIUS to kBlur
         )
     }
 
@@ -1244,28 +1231,6 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                     }
                 }
                 StudioResetButton("Reset Notification Defaults", isDark, titleColor) { resetNotifDefaults() }
-            }
-
-            // 5) KEYPAD BOUNCER BLUR ACCORDION (blur control only, stock keys)
-            StudioAccordionSection(
-                title = "Keypad Blur",
-                subtitle = "${kBlur.roundToInt()}px background blur · Stock keys",
-                icon = Icons.Rounded.GridView,
-                accent = Color(0xFF10B981),
-                enabled = kEnabled,
-                expanded = openSection == "keypad",
-                isDark = isDark,
-                onToggleExpand = { openSection = if (openSection == "keypad") null else "keypad" },
-                onEnabledChange = {
-                    kEnabled = it
-                    saveBatch(FlagshipPrefs.KYANT_KEYPAD_ENABLED to it)
-                }
-            ) {
-                ExpressivePillSlider("Background Blur", "${kBlur.roundToInt()} px", kBlur, 0f..32f, Color(0xFF6366F1), isDark, { kBlur = it.roundToInt().toFloat() }) {
-                    val exact = kBlur.roundToInt().toFloat(); kBlur = exact
-                    saveBatch(FlagshipPrefs.KYANT_KEYPAD_BLUR_RADIUS to exact)
-                }
-                StudioResetButton("Reset Blur Default (0 px)", isDark, titleColor) { resetKeypadDefaults() }
             }
         }
     }
