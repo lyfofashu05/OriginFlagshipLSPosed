@@ -17,22 +17,20 @@ import java.util.concurrent.atomic.AtomicInteger;
 import de.robv.android.xposed.XposedBridge;
 
 /**
- * Port of {@code liquid_glass_widgets} (pub.dev / sdegenaar/liquid_glass_widgets)
- * specifically for Vivo Lockscreen Widgets (3-channel R/G/B vibrancy mask).
+ * Best-in-class Apple iOS 26/27 Physical Liquid Glass renderer for Vivo Lockscreen Widgets
+ * (3-channel R/G/B vibrancy mask), inspired by QWEA0/Liquid-Glass-Android & real optical physics.
  *
- * Ports:
- *  - {@code shaders/lightweight_glass.frag} (PATH A) to strict SkSL/AGSL:
- *      * {@code applyGlassColorLW} luminosity-preserving adaptive tint vs direct clear mix
- *      * {@code meniscusAbsorption} Beer-Lambert hemisphere rim darkening modulated by light
- *      * Dual-lobe specular + kick highlight ({@code soft} n=8, {@code medium} n=16, {@code sharp} n=32)
- *      * Thickness-aware rim balance + adaptive rim color + grazing Fresnel
- *      * Edge-zone refraction + edge-concentrated RGB chromatic aberration
- *      * Unified interactive radial touch glow
- *  - {@code LiquidGlassSettings} live-tunable uniforms & presets
- *  - {@code AnchorStretchSettings} + {@code LiquidStretch} organic drag resistance,
- *    elongation, volume-preserving squash, subtle translation & spring overshoot math
+ * Replaces the previous Flutter {@code sdegenaar/liquid_glass_widgets} {@code lightweight_glass.frag}
+ * port (which depended on {@code uLgwWidgetSize} and produced zero refraction when unset) with:
+ *  - Self-contained 2-ring isotropic mask SDF (tight 5px rim + wide 28px 6-tap hex convex dome)
+ *    that works 100% independently of {@code uLgwWidgetSize}!
+ *  - True Apple Superellipse (n=4) dome heightfield & 3D surface normal
+ *  - Exact Snell's Law refraction ({@code refract(I, N3D, 1/ior)}) across the FULL widget (center + bevel)
+ *  - Physical 3-channel RGB spectral dispersion along the curved meniscus bevel
+ *  - Schlick Fresnel specular reflection & Beer-Lambert optical edge absorption
+ *  - Dual-lobe Apple key + caustic bounce highlights (zero pow(), zero inversesqrt())
  *
- * Zero Kyant0 code or uniforms used by widgets.
+ * Keeps ALL existing UI controls, presets, and elastic stretch physics intact.
  * Clock, Shortcuts, Notifications, Dynamic Island, Heads-Up Popup, Launcher/Recents stay untouched.
  */
 public final class LiquidGlassWidgetsRenderer {
@@ -43,12 +41,11 @@ public final class LiquidGlassWidgetsRenderer {
     /**
      * Exact AGSL drop-in replacement for vivo-res.apk {@code res/raw/shader_vibrancy_effect.agsl}.
      *  - Keeps ALL 13 native Vivo uniforms & uType == 0 / 1 completely stock
-     *  - Replaces uType == 2 (sepVibrancyEffect) with {@code liquid_glass_widgets}'s
-     *    {@code lightweight_glass.frag} PATH A pipeline
+     *  - Replaces uType == 2 (sepVibrancyEffect) with Apple iOS 26/27 Physical Snell's Law Liquid Glass
      *  - Strictly AGSL 1.0 / SkSL safe: zero pow(), zero inversesqrt(), zero reversed smoothstep()
      */
     public static final String WIDGET_AGSL =
-            "// " + SHADER_MARKER + " v1.0-pubdev\n" +
+            "// " + SHADER_MARKER + " v2.0-apple-snell\n" +
             "uniform shader uContext;\n" +
             "uniform shader uBackground;\n" +
             "uniform int uType;\n" +
@@ -263,60 +260,65 @@ public final class LiquidGlassWidgetsRenderer {
             "        return saturate(uDimmingFilter.eval(fgOnly));\n" +
             "    }\n" +
             "\n" +
-            "    // ---- liquid_glass_widgets: glass-body mask edge & surface normal ----\n" +
-            "    half nR = lgwBodyMask(fragcoord + float2( 4.0,  0.0));\n" +
-            "    half nL = lgwBodyMask(fragcoord + float2(-4.0,  0.0));\n" +
-            "    half nD = lgwBodyMask(fragcoord + float2( 0.0,  4.0));\n" +
-            "    half nU = lgwBodyMask(fragcoord + float2( 0.0, -4.0));\n" +
+            "    // ---- APPLE iOS 26/27 PHYSICAL LIQUID GLASS (v2.0-apple-snell) ----\n" +
+            "    // Self-contained 2-ring mask SDF (works 100% independently of uLgwWidgetSize!):\n" +
+            "    //   * Tight r=5px cardinal taps -> razor-clean outer hairline rim normal\n" +
+            "    //   * Wide r=28px 6-tap hexagonal ring -> isotropic 3D convex dome curvature\n" +
+            "    half nR = lgwBodyMask(fragcoord + float2( 5.0,  0.0));\n" +
+            "    half nL = lgwBodyMask(fragcoord + float2(-5.0,  0.0));\n" +
+            "    half nD = lgwBodyMask(fragcoord + float2( 0.0,  5.0));\n" +
+            "    half nU = lgwBodyMask(fragcoord + float2( 0.0, -5.0));\n" +
             "    half nearAvg = (nR + nL + nD + nU) * half(0.25);\n" +
             "    float2 gNear = float2(nR - nL, nD - nU);\n" +
             "\n" +
-            "    half rR  = lgwBodyMask(fragcoord + float2( 12.0,   0.0));\n" +
-            "    half rL  = lgwBodyMask(fragcoord + float2(-12.0,   0.0));\n" +
-            "    half rD  = lgwBodyMask(fragcoord + float2(  0.0,  12.0));\n" +
-            "    half rU  = lgwBodyMask(fragcoord + float2(  0.0, -12.0));\n" +
-            "    half rTR = lgwBodyMask(fragcoord + float2(  8.5,  -8.5));\n" +
-            "    half rTL = lgwBodyMask(fragcoord + float2( -8.5,  -8.5));\n" +
-            "    half rBR = lgwBodyMask(fragcoord + float2(  8.5,   8.5));\n" +
-            "    half rBL = lgwBodyMask(fragcoord + float2( -8.5,   8.5));\n" +
-            "    half midAvg = (rR + rL + rD + rU + rTR + rTL + rBR + rBL) * half(0.125);\n" +
-            "    float2 gMid = float2((rR - rL) * 1.4 + (rTR + rBR) - (rTL + rBL),\n" +
-            "                         (rD - rU) * 1.4 + (rBL + rBR) - (rTL + rTR));\n" +
+            "    half hx0 = lgwBodyMask(fragcoord + float2( 28.0,    0.0));\n" +
+            "    half hx1 = lgwBodyMask(fragcoord + float2(-28.0,    0.0));\n" +
+            "    half hx2 = lgwBodyMask(fragcoord + float2( 14.0,  24.25));\n" +
+            "    half hx3 = lgwBodyMask(fragcoord + float2(-14.0,  24.25));\n" +
+            "    half hx4 = lgwBodyMask(fragcoord + float2( 14.0, -24.25));\n" +
+            "    half hx5 = lgwBodyMask(fragcoord + float2(-14.0, -24.25));\n" +
+            "    half hxAvg = (hx0 + hx1 + hx2 + hx3 + hx4 + hx5) * half(0.1666667);\n" +
+            "    float2 gWide = float2((hx0 - hx1) + (hx2 + hx4 - hx3 - hx5) * 0.5,\n" +
+            "                          (hx2 + hx3 - hx4 - hx5) * 0.8660254);\n" +
             "\n" +
-            "    float2 gMix = gNear * 1.2 + gMid * 0.8;\n" +
+            "    float2 gMix = gNear * 0.70 + gWide * 1.30;\n" +
             "    float gLen = length(gMix);\n" +
             "    float2 surfaceNormal = gLen > 0.002 ? (-gMix / gLen) : float2(0.0, -1.0);\n" +
+            "    float rimLen = length(gNear);\n" +
+            "    float2 rimNormal = rimLen > 0.002 ? (-gNear / rimLen) : surfaceNormal;\n" +
             "\n" +
-            "    // Normalized edge proximity: rimFade = 1 at outer edge -> 0 inside\n" +
-            "    float rimFade = clamp((1.0 - float(nearAvg)) * 2.1, 0.0, 1.0);\n" +
-            "    float edgeMask = clamp((1.0 - float(midAvg)) * 1.8, 0.0, 1.0);\n" +
-            "    float edgeInfluence = edgeMask * edgeMask;\n" +
-            "    float distNorm = clamp(1.0 - edgeMask, 0.0, 1.0);\n" +
-            "    float borderMask = smoothstep(0.10, 0.82, rimFade);\n" +
+            "    // Continuous edge proximity: 1.0 at border -> 0.0 seamlessly in center\n" +
+            "    float rimFade = clamp((1.0 - float(nearAvg)) * 2.30, 0.0, 1.0);\n" +
+            "    float domeEdge = clamp((1.0 - float(hxAvg)) * 1.95, 0.0, 1.0);\n" +
+            "    float distNorm = clamp(1.0 - domeEdge, 0.0, 1.0);\n" +
             "\n" +
+            "    // Apple Superellipse (n=4) dome profile: h(t) = (1 - (1 - t)^4)^0.25 (smooth squircle lens!)\n" +
+            "    float de2 = domeEdge * domeEdge;\n" +
+            "    float de4 = de2 * de2;\n" +
+            "    float sqH = sqrt(sqrt(max(0.0, 1.0 - de4)));\n" +
+            "    // Analytic dome slope (zero division, bounded cleanly!)\n" +
+            "    float domeSlope = clamp((de2 * domeEdge) / max(sqH, 0.18), 0.0, 2.2);\n" +
+            "    float3 N3 = normalize(float3(surfaceNormal * (domeSlope * 0.85 + rimFade * 0.35), 1.0));\n" +
+            "\n" +
+            "    // ---- Exact Snell's Law Refraction (n1=1.0 air -> n2=ior glass) ----\n" +
             "    float thickness = clamp(uLgwThickness, 0.0, 40.0);\n" +
-            "    float thicknessOffset = (thickness - K_THICKNESS_REF) * 0.05;\n" +
             "    float ior = clamp(uLgwRefractiveIndex, 1.0, 2.0);\n" +
-            "    float lightInt = clamp(uLgwLightIntensity, 0.0, 2.0);\n" +
-            "    float2 lightDir = float2(uLgwLightDirX, uLgwLightDirY);\n" +
-            "    float lLen = length(lightDir);\n" +
-            "    lightDir = lLen > 0.001 ? (lightDir / lLen) : float2(-0.7071, 0.7071);\n" +
+            "    float eta = 1.0 / max(ior, 1.001);\n" +
+            "    float3 incident = float3(0.0, 0.0, -1.0);\n" +
+            "    float3 refrVec = refract(incident, N3, eta);\n" +
+            "    // Scale ray displacement physically by lens thickness & IOR (works even at small ior!)\n" +
+            "    float rayScale = clamp(thickness * (0.45 + (ior - 1.0) * 1.85), 0.0, 42.0);\n" +
+            "    // Smooth center convexity + crisp outer meniscus bend (ZERO dead flat center!)\n" +
+            "    float2 lensShift = refrVec.xy * rayScale;\n" +
+            "    float2 bevelShift = surfaceNormal * (domeEdge * rayScale * 0.38);\n" +
+            "    float2 refrCoord = fragcoord + lensShift - bevelShift;\n" +
             "\n" +
-            "    // ---- PATH A: Edge-zone refraction + edge-concentrated chromatic aberration ----\n" +
-            "    float refractionStrength = clamp(thickness * (ior - 1.0) * 4.0, 0.0, 40.0);\n" +
-            "    float2 halfView = max(uLgwWidgetSize * 0.5, float2(1.0));\n" +
-            "    float2 lensPos = (fragcoord - halfView) / halfView;\n" +
-            "    float lensRadius = clamp(length(lensPos), 0.0, 1.0);\n" +
-            "    float2 lensDir = normalize(fragcoord - halfView + float2(0.001));\n" +
-            "    float convexProfile = 4.0 * lensRadius * (1.0 - lensRadius);\n" +
-            "    float2 convexOffset = lensDir * (convexProfile * refractionStrength);\n" +
-            "    float2 edgeOffset = surfaceNormal * (edgeInfluence * refractionStrength);\n" +
-            "    float2 refrCoord = fragcoord - convexOffset - edgeOffset;\n" +
             "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
             "    half edgeSafe = smoothstep(half(0.15), half(0.85), warped.a);\n" +
             "    half3 bgRgb = mix(baseTex.rgb, warped.rgb, edgeSafe);\n" +
             "\n" +
-            "    float caAmt = clamp(uLgwChromaticAberration, 0.0, 2.0) * edgeInfluence * thickness * 0.18;\n" +
+            "    // Physical 3-channel RGB spectral dispersion along the refracted ray normal\n" +
+            "    float caAmt = clamp(uLgwChromaticAberration, 0.0, 2.0) * (de2 * 0.65 + rimFade * 0.35) * rayScale * 0.16;\n" +
             "    if (caAmt > 0.35) {\n" +
             "        half4 rTap = half4(uBackground.eval(refrCoord + surfaceNormal * caAmt));\n" +
             "        half4 bTap = half4(uBackground.eval(refrCoord - surfaceNormal * caAmt));\n" +
@@ -325,13 +327,12 @@ public final class LiquidGlassWidgetsRenderer {
             "        bgRgb = half3(mix(bgRgb.r, rTap.r, rSafe), bgRgb.g, mix(bgRgb.b, bTap.b, bSafe));\n" +
             "    }\n" +
             "\n" +
-            "    // Saturation + ambient darkening (lightweight_glass.frag)\n" +
+            "    // Optical saturation + adaptive clear/frosted body tint\n" +
             "    half bgLuma = dot(bgRgb, LGW_LUMA);\n" +
             "    half3 satBg = clamp(mix(half3(bgLuma), bgRgb, half(clamp(uLgwSaturation, 0.4, 2.5))), half3(0.0), half3(1.0));\n" +
-            "    float ambientDarken = clamp(uLgwAmbientStrength * 0.25 + 0.04, 0.0, 0.55);\n" +
+            "    float ambientDarken = clamp(uLgwAmbientStrength * 0.18, 0.0, 0.40);\n" +
             "    half3 darkenedBg = satBg * half(1.0 - ambientDarken);\n" +
             "\n" +
-            "    // Body mode: 0 = adaptive (luminosity-preserving), 1 = clear (direct alpha-composite)\n" +
             "    half tintA = half(clamp(uLgwTintOpacity, 0.0, 0.65));\n" +
             "    half3 bodyColor;\n" +
             "    if (uLgwBodyMode > 0.5) {\n" +
@@ -340,52 +341,48 @@ public final class LiquidGlassWidgetsRenderer {
             "        bodyColor = lgwApplyGlassColor(darkenedBg, LGW_GLASS_RGB, tintA);\n" +
             "    }\n" +
             "\n" +
-            "    // ---- Dual-lobe specular + kick highlight (soft n=8, medium n=16, sharp n=32) ----\n" +
-            "    float lightCatch = max(0.0, dot(surfaceNormal, lightDir));\n" +
-            "    float kickCatch = max(0.0, dot(surfaceNormal, -lightDir));\n" +
+            "    // Beer-Lambert meniscus absorption (subtle optical thickness shadow on unlit curve)\n" +
+            "    float lightInt = clamp(uLgwLightIntensity, 0.0, 2.0);\n" +
+            "    float2 lightDir = float2(uLgwLightDirX, uLgwLightDirY);\n" +
+            "    float lLen = length(lightDir);\n" +
+            "    lightDir = lLen > 0.001 ? (lightDir / lLen) : float2(-0.7071, -0.7071);\n" +
+            "    float absorb = lgwMeniscusAbsorption(distNorm, surfaceNormal, lightDir, clamp(uLgwEdgeAbsorption, 0.0, 0.6));\n" +
+            "    half3 finalColor = bodyColor * half(absorb);\n" +
+            "\n" +
+            "    // Schlick Fresnel grazing reflection (F0 from real IOR, zero pow()!)\n" +
+            "    float f0Sqrt = (ior - 1.0) / max(ior + 1.0, 1.0);\n" +
+            "    float f0 = f0Sqrt * f0Sqrt;\n" +
+            "    float omCos = clamp(1.0 - N3.z, 0.0, 1.0);\n" +
+            "    float om2 = omCos * omCos; float om4 = om2 * om2; float om5 = om4 * omCos;\n" +
+            "    float schlick = f0 + (1.0 - f0) * om5;\n" +
+            "    float fresnelAmt = schlick * clamp(uLgwFresnelStrength, 0.0, 2.5);\n" +
+            "    finalColor += half3(0.90, 0.96, 1.0) * half(fresnelAmt * (0.28 + 0.55 * rimFade));\n" +
+            "\n" +
+            "    // Dual-lobe Apple specular hairline (TL key + BR caustic bounce, zero pow()!)\n" +
+            "    float lightCatch = max(0.0, dot(rimNormal, lightDir));\n" +
+            "    float kickCatch = max(0.0, dot(rimNormal, -lightDir));\n" +
             "    float keySpec;\n" +
             "    float kickSpec;\n" +
             "    if (uLgwSpecularSharpness < 0.5) {\n" +
+            "        float lc2 = lightCatch * lightCatch; keySpec = lc2 * lc2;\n" +
+            "        float kc2 = kickCatch * kickCatch; kickSpec = kc2 * kc2;\n" +
+            "    } else if (uLgwSpecularSharpness < 1.5) {\n" +
             "        float lc2 = lightCatch * lightCatch; float lc4 = lc2 * lc2; keySpec = lc4 * lc4;\n" +
             "        float kc2 = kickCatch * kickCatch; float kc4 = kc2 * kc2; kickSpec = kc4 * kc4;\n" +
-            "    } else if (uLgwSpecularSharpness < 1.5) {\n" +
+            "    } else {\n" +
             "        float lc2 = lightCatch * lightCatch; float lc4 = lc2 * lc2; float lc8 = lc4 * lc4; keySpec = lc8 * lc8;\n" +
             "        float kc2 = kickCatch * kickCatch; float kc4 = kc2 * kc2; float kc8 = kc4 * kc4; kickSpec = kc8 * kc8;\n" +
-            "    } else {\n" +
-            "        float lc2 = lightCatch * lightCatch; float lc4 = lc2 * lc2; float lc8 = lc4 * lc4; float lc16 = lc8 * lc8; keySpec = lc16 * lc16;\n" +
-            "        float kc2 = kickCatch * kickCatch; float kc4 = kc2 * kc2; float kc8 = kc4 * kc4; float kc16 = kc8 * kc8; kickSpec = kc16 * kc16;\n" +
             "    }\n" +
-            "    float totalSpec = (keySpec + kickSpec * K_KICK_INTENSITY) * lightInt;\n" +
+            "    float borderMask = smoothstep(0.18, 0.90, rimFade);\n" +
+            "    float rimSpec = (keySpec * 0.95 + kickSpec * 0.65) * lightInt;\n" +
+            "    half3 rimCol = mix(half3(0.84, 0.95, 1.0), half3(1.0, 0.99, 0.98), half(lightCatch));\n" +
+            "    finalColor += rimCol * half(borderMask * (0.14 + rimSpec * 0.72));\n" +
             "\n" +
-            "    // ---- Rim & bevel composite (lightweight_glass.frag STAGE 6 & 7) ----\n" +
-            "    float normalDotLight = max(0.0, dot(surfaceNormal, lightDir));\n" +
-            "    float normalDotOpp = max(0.0, dot(surfaceNormal, -lightDir));\n" +
-            "    float dirInfl = normalDotLight + normalDotOpp * 0.8;\n" +
-            "    dirInfl = dirInfl * dirInfl;\n" +
-            "\n" +
-            "    float rimAlpha = K_RIM_ALPHA_BASE * rimFade + 0.15 * dirInfl * lightInt;\n" +
-            "    rimAlpha = rimAlpha * ior + totalSpec * K_RIM_ALPHA_SPECULAR * rimFade;\n" +
-            "    rimAlpha = rimAlpha * (1.0 + thicknessOffset * K_THICKNESS_RIM_BOOST) * borderMask;\n" +
-            "    float rimBase = max(K_MIN_RIM_VISIBILITY, K_RIM_BASE_OPACITY * lightInt * K_RIM_INTENSITY_SCALE);\n" +
-            "    rimAlpha = clamp(rimAlpha * clamp(rimBase + totalSpec * K_RIM_SPECULAR_MIX, 0.0, 1.0), 0.0, 0.88);\n" +
-            "\n" +
-            "    half3 adaptiveRimColor = mix(bgRgb, half3(1.0), half(0.72));\n" +
-            "    half3 finalColor = mix(bodyColor, adaptiveRimColor, half(rimAlpha));\n" +
-            "\n" +
-            "    // Grazing Fresnel rim\n" +
-            "    float normalZ = sqrt(max(0.0, 1.0 - edgeInfluence * 0.85));\n" +
-            "    float fresnel = (1.0 - normalZ) * borderMask * 0.14 * clamp(uLgwFresnelStrength, 0.0, 2.5);\n" +
-            "    finalColor += half3(fresnel);\n" +
-            "\n" +
-            "    // Meniscus Beer-Lambert rim absorption\n" +
-            "    float absorb = lgwMeniscusAbsorption(distNorm, surfaceNormal, lightDir, clamp(uLgwEdgeAbsorption, 0.0, 0.6));\n" +
-            "    finalColor *= half(absorb);\n" +
-            "\n" +
-            "    // Unified interactive radial touch glow (glass_glow.dart)\n" +
+            "    // Interactive radial touch glow on press/drag\n" +
             "    if (uLgwTouchGlow > 0.004) {\n" +
             "        half gAmt = half(clamp(uLgwTouchGlow, 0.0, 1.0)) * half(clamp(uLgwGlowIntensity, 0.0, 1.5));\n" +
             "        half dirAlign = max(dot(half2(surfaceNormal), half2(uLgwTouchDirX, uLgwTouchDirY)), half(0.0));\n" +
-            "        finalColor += half3(1.0, 0.99, 0.98) * (gAmt * (half(0.10) + half(0.18) * dirAlign * half(edgeMask)));\n" +
+            "        finalColor += half3(1.0, 0.99, 0.98) * (gAmt * (half(0.08) + half(0.16) * dirAlign * half(domeEdge)));\n" +
             "    }\n" +
             "\n" +
             "    finalColor = clamp(finalColor, half3(0.0), half3(1.0));\n" +
@@ -587,7 +584,7 @@ public final class LiquidGlassWidgetsRenderer {
         for (int i = 0; i < UNIFORM_COUNT; i++) applied[i] = Float.NaN;
         TRACKED_SHADERS.put(rtShader, applied);
         applyUniformsInternal(rtShader, applied, null);
-        logDiag(null, "LGW_RT_OK(" + tag + ") v1.0 th=" + sThickness
+        logDiag(null, "LGW_RT_OK(" + tag + ") v2.0-apple-snell th=" + sThickness
                 + " ior=" + sIor + " blur=" + sBlur + " bodyMode=" + sBodyMode);
     }
 
