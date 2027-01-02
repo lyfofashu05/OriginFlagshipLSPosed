@@ -1375,123 +1375,105 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
 
-            // 2a-3. ZERO-LAG Bouncer Blur Controller (BouncerBlurView / FakeBouncerBlurView)
-            // Proven from bouncer_blur_deep dump:
-            //   * com.vivo.keyguard.bouncer.BouncerBlurView ("KeyguardView#bouncerBlurOnDraw")
-            //   * com.vivo.keyguard.bouncer.FakeBouncerBlurView
-            //   * com.vivo.keyguard.bouncer.BouncerBlurController
-            //   * com.vivo.blur.VivoBouncerBlurManager
-            // ZERO global android.view.View.class hooks. Keypad stays 100% stock!
-            final java.util.concurrent.atomic.AtomicInteger bouncerLogCount =
-                    new java.util.concurrent.atomic.AtomicInteger(0);
-
-            // One-shot reflection signature dump (runs ONCE on SystemUI load, <1ms)
-            for (String bClsName : new String[]{
-                    "com.vivo.keyguard.bouncer.BouncerBlurView",
-                    "com.vivo.keyguard.bouncer.FakeBouncerBlurView",
-                    "com.vivo.keyguard.bouncer.BouncerBlurController",
-                    "com.vivo.blur.VivoBouncerBlurManager"
-            }) {
-                Class<?> bCls = XposedHelpers.findClassIfExists(bClsName, cl);
-                if (bCls == null) continue;
-                final String shortName = bCls.getSimpleName();
+            // 2a-3. EXACT ZERO-LAG Bouncer Blur Controller (device-verified signatures!)
+            //   * BouncerBlurController: addBlur(ViewGroup), setBlurAlpha(float, boolean)
+            //   * FakeBouncerBlurView:   setNewBlurRadius(float)
+            //   * BouncerBlurView:       setAlpha(float), setVisibility(int)
+            // ZERO global View.class hooks, ZERO disk I/O, keypad stays 100% stock!
+            Class<?> bouncerCtrlCls = XposedHelpers.findClassIfExists(
+                    "com.vivo.keyguard.bouncer.BouncerBlurController", cl);
+            if (bouncerCtrlCls != null) {
                 try {
-                    StringBuilder sb = new StringBuilder();
-                    sb.append("BOUNCER_SIG ").append(shortName).append(" methods=[");
-                    int count = 0;
-                    for (Method m : bCls.getDeclaredMethods()) {
-                        if (m.isSynthetic() || m.isBridge()) continue;
-                        if (count++ > 0) sb.append(", ");
-                        sb.append(m.getName()).append('(');
-                        Class<?>[] pts = m.getParameterTypes();
-                        for (int i = 0; i < pts.length; i++) {
-                            if (i > 0) sb.append(',');
-                            sb.append(pts[i].getSimpleName());
-                        }
-                        sb.append(')');
-                        if (sb.length() > 1400) break;
-                    }
-                    sb.append(']');
-                    String sigLine = sb.toString();
-                    Kyant0ClockRenderer.logDiag(null, sigLine);
-                    try (java.io.FileWriter fw = new java.io.FileWriter(
-                            "/data/user_de/0/com.android.systemui/cache/bouncer_sig.txt", true)) {
-                        fw.write(sigLine);
-                        fw.write('\n');
-                    } catch (Throwable ignored) {}
-                } catch (Throwable ignored) {}
-
-                // Hook draw/onDraw ONLY on BouncerBlurView & FakeBouncerBlurView
-                if (shortName.endsWith("BlurView")) {
-                    for (String drawMethod : new String[]{"onDraw", "draw"}) {
-                        try {
-                            XposedBridge.hookAllMethods(bCls, drawMethod, new XC_MethodHook() {
-                                @Override
-                                protected void beforeHookedMethod(MethodHookParam param) {
-                                    if (!Kyant0ClockRenderer.isBouncerBlurEnabled()) return;
-                                    if (Kyant0ClockRenderer.getBouncerBlurPx() <= 0.5f) {
-                                        param.setResult(null);
-                                    }
-                                }
-                            });
-                            hooks++;
-                        } catch (Throwable ignored) {}
-                    }
-                }
-
-                // Scale blur/material setter arguments smoothly (0px -> 0, 32px -> full native)
-                for (Method m : bCls.getDeclaredMethods()) {
-                    if (m.isSynthetic() || m.isBridge()) continue;
-                    String mn = m.getName();
-                    String ml = mn.toLowerCase(Locale.ROOT);
-                    boolean isBlurSetter = (ml.contains("blur") || ml.contains("material"))
-                            && (ml.startsWith("set") || ml.startsWith("update") || ml.startsWith("apply")
-                            || ml.startsWith("enable") || ml.startsWith("show"));
-                    if (!isBlurSetter) continue;
-                    try {
-                        XposedBridge.hookMethod(m, new XC_MethodHook() {
-                            @Override
-                            protected void beforeHookedMethod(MethodHookParam param) {
-                                if (!Kyant0ClockRenderer.isBouncerBlurEnabled()) return;
-                                float px = Kyant0ClockRenderer.getBouncerBlurPx();
-                                float norm = px <= 0.5f ? 0f : Math.min(1f, px / 32f);
-                                boolean changed = false;
-                                if (param.args != null) {
-                                    for (int i = 0; i < param.args.length; i++) {
-                                        if (param.args[i] instanceof Float) {
-                                            float orig = (Float) param.args[i];
-                                            float scaled = norm <= 0f ? 0f : orig * norm;
-                                            if (scaled != orig) {
-                                                param.args[i] = scaled;
-                                                changed = true;
-                                            }
-                                        } else if (param.args[i] instanceof Integer) {
-                                            int val = (Integer) param.args[i];
-                                            if (val > 0 && !ml.contains("color") && !ml.contains("mode") && !ml.contains("type")) {
-                                                int scaled = norm <= 0f ? 0 : Math.round(val * norm);
-                                                if (scaled != val) {
-                                                    param.args[i] = scaled;
-                                                    changed = true;
-                                                }
-                                            }
-                                        } else if (param.args[i] instanceof Boolean && (ml.startsWith("enable") || ml.startsWith("show"))) {
-                                            if (norm <= 0f && Boolean.TRUE.equals(param.args[i])) {
-                                                param.args[i] = Boolean.FALSE;
-                                                changed = true;
-                                            }
-                                        }
-                                    }
-                                }
-                                if (bouncerLogCount.getAndIncrement() < 8) {
-                                    Kyant0ClockRenderer.logDiag(null,
-                                            "BOUNCER_CALL " + shortName + "." + mn
-                                                    + " norm=" + norm + " changed=" + changed);
-                                }
+                    XposedBridge.hookAllMethods(bouncerCtrlCls, "addBlur", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!Kyant0ClockRenderer.isBouncerBlurEnabled()) return;
+                            if (Kyant0ClockRenderer.getBouncerBlurPx() <= 0.5f) {
+                                // Skip adding native blur view completely -> 0 GPU cost!
+                                param.setResult(null);
                             }
-                        });
-                        hooks++;
-                    } catch (Throwable ignored) {}
-                }
+                        }
+                    });
+                    hooks++;
+                } catch (Throwable ignored) {}
+                try {
+                    XposedBridge.hookAllMethods(bouncerCtrlCls, "setBlurAlpha", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!Kyant0ClockRenderer.isBouncerBlurEnabled()) return;
+                            if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Float)) return;
+                            float px = Kyant0ClockRenderer.getBouncerBlurPx();
+                            if (px <= 0.5f) {
+                                param.args[0] = 0f;
+                                if (param.args.length > 1 && param.args[1] instanceof Boolean) {
+                                    param.args[1] = Boolean.FALSE;
+                                }
+                            } else {
+                                float norm = Math.min(1f, px / 32f);
+                                param.args[0] = ((Float) param.args[0]) * norm;
+                            }
+                        }
+                    });
+                    hooks++;
+                } catch (Throwable ignored) {}
+            }
+
+            Class<?> fakeBouncerBlurCls = XposedHelpers.findClassIfExists(
+                    "com.vivo.keyguard.bouncer.FakeBouncerBlurView", cl);
+            if (fakeBouncerBlurCls != null) {
+                try {
+                    XposedBridge.hookAllMethods(fakeBouncerBlurCls, "setNewBlurRadius", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!Kyant0ClockRenderer.isBouncerBlurEnabled()) return;
+                            if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Float)) return;
+                            float px = Kyant0ClockRenderer.getBouncerBlurPx();
+                            if (px <= 0.5f) {
+                                param.args[0] = 0f;
+                            } else {
+                                float norm = Math.min(1f, px / 32f);
+                                param.args[0] = ((Float) param.args[0]) * norm;
+                            }
+                        }
+                    });
+                    hooks++;
+                } catch (Throwable ignored) {}
+            }
+
+            Class<?> bouncerBlurViewCls = XposedHelpers.findClassIfExists(
+                    "com.vivo.keyguard.bouncer.BouncerBlurView", cl);
+            if (bouncerBlurViewCls != null) {
+                try {
+                    XposedBridge.hookAllMethods(bouncerBlurViewCls, "setAlpha", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!Kyant0ClockRenderer.isBouncerBlurEnabled()) return;
+                            if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Float)) return;
+                            float px = Kyant0ClockRenderer.getBouncerBlurPx();
+                            if (px <= 0.5f) {
+                                param.args[0] = 0f;
+                            } else {
+                                float norm = Math.min(1f, px / 32f);
+                                param.args[0] = ((Float) param.args[0]) * norm;
+                            }
+                        }
+                    });
+                    hooks++;
+                } catch (Throwable ignored) {}
+                try {
+                    XposedBridge.hookAllMethods(bouncerBlurViewCls, "setVisibility", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!Kyant0ClockRenderer.isBouncerBlurEnabled()) return;
+                            if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Integer)) return;
+                            if (Kyant0ClockRenderer.getBouncerBlurPx() <= 0.5f
+                                    && (Integer) param.args[0] == View.VISIBLE) {
+                                param.args[0] = View.INVISIBLE;
+                            }
+                        }
+                    });
+                    hooks++;
+                } catch (Throwable ignored) {}
             }
 
             // 2b. Heads-Up tint removal on ExpandableNotificationRow / ActivatableNotificationView
