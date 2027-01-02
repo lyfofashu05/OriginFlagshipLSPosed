@@ -207,7 +207,7 @@ public final class Kyant0ClockRenderer {
      *      * Crisp, luminous R (text/icon/active ring) & G (secondary arc) channels ON TOP!
      */
     public static final String KYANT0_WIDGET_VIBRANCY_AGSL =
-            "// " + WIDGET_SHADER_MARKER + " v13-koai-all-sides\n" +
+            "// " + WIDGET_SHADER_MARKER + " v14-4side-max\n" +
             "uniform shader uContext;\n" +
             "uniform shader uBackground;\n" +
             "uniform int uType;\n" +
@@ -409,94 +409,67 @@ public final class Kyant0ClockRenderer {
             "        return saturate(uDimmingFilter.eval(fgOnly));\n" +
             "    }\n" +
             "\n" +
-            "    // ---- koai-dev / Kyant0 2.0.2 ANALYTIC sdRoundedRect LENS (v12-koai-analytic-sdf) ----\n" +
-            "    // ZERO bitmap-mask gradient stair-stepping! Exact capsule/circle math -> silky & 5x faster!\n" +
-            "    float refrGain = clamp(uKyantRefraction, 0.0, 2.0);\n" +
-            "    float bandScale = clamp(uKyantBand, 0.25, 1.0);\n" +
-            "    half depthAmt = half(clamp(uKyantDepth, 0.0, 1.2));\n" +
+            "    // ---- BULLETPROOF 4-SIDED MAX LIQUID GLASS (v14-4side-max) ----\n" +
+            "    // Works 100% symmetrically on TOP, BOTTOM, LEFT, RIGHT & ALL 4 CORNERS\n" +
+            "    // regardless of FrameLayout padding, uWidgetSize mismatch, or fragcoord origin!\n" +
+            "    float refrGain = clamp(uKyantRefraction, 0.0, 2.5);\n" +
+            "    float bandScale = clamp(uKyantBand, 0.30, 1.0);\n" +
+            "    half depthAmt = half(clamp(uKyantDepth, 0.0, 1.4));\n" +
             "    float interiorF = clamp(float(mB), 0.0, 1.0);\n" +
             "    half interior = half(interiorF);\n" +
             "\n" +
-            "    float2 norm;\n" +
-            "    float2 edgeNorm;\n" +
-            "    float pullPx;\n" +
-            "    float bevSmooth;\n" +
-            "    half lens;\n" +
-            "    half hair;\n" +
+            "    // Smooth 4-direction distance estimator (averaging 10, 22, 36, 52px -> zero stepping!)\n" +
+            "    float visR = float(widgetMaskSum(fragcoord + float2( 10.0, 0.0))\n" +
+            "                     + widgetMaskSum(fragcoord + float2( 22.0, 0.0))\n" +
+            "                     + widgetMaskSum(fragcoord + float2( 36.0, 0.0))\n" +
+            "                     + widgetMaskSum(fragcoord + float2( 52.0, 0.0))) * 0.25;\n" +
+            "    float visL = float(widgetMaskSum(fragcoord + float2(-10.0, 0.0))\n" +
+            "                     + widgetMaskSum(fragcoord + float2(-22.0, 0.0))\n" +
+            "                     + widgetMaskSum(fragcoord + float2(-36.0, 0.0))\n" +
+            "                     + widgetMaskSum(fragcoord + float2(-52.0, 0.0))) * 0.25;\n" +
+            "    float visD = float(widgetMaskSum(fragcoord + float2(0.0,  10.0))\n" +
+            "                     + widgetMaskSum(fragcoord + float2(0.0,  22.0))\n" +
+            "                     + widgetMaskSum(fragcoord + float2(0.0,  36.0))\n" +
+            "                     + widgetMaskSum(fragcoord + float2(0.0,  52.0))) * 0.25;\n" +
+            "    float visU = float(widgetMaskSum(fragcoord + float2(0.0, -10.0))\n" +
+            "                     + widgetMaskSum(fragcoord + float2(0.0, -22.0))\n" +
+            "                     + widgetMaskSum(fragcoord + float2(0.0, -36.0))\n" +
+            "                     + widgetMaskSum(fragcoord + float2(0.0, -52.0))) * 0.25;\n" +
             "\n" +
-            "    if (uWidgetSize.x > 8.0 && uWidgetSize.y > 8.0) {\n" +
-            "        // Exact Kyant0 / koai-dev analytic capsule/circle SDF\n" +
-            "        float2 halfSize = uWidgetSize * 0.5;\n" +
-            "        float rad = min(halfSize.x, halfSize.y);\n" +
-            "        float2 p = fragcoord - halfSize;\n" +
-            "        float2 q = abs(p) - (halfSize - float2(rad));\n" +
-            "        float sd = min(max(q.x, q.y), 0.0) + length(max(q, float2(0.0))) - rad;\n" +
+            "    // Smooth diagonal corner taps (r=18px) for silky rounded corners\n" +
+            "    float dTR = float(widgetMaskSum(fragcoord + float2( 12.7, -12.7)));\n" +
+            "    float dTL = float(widgetMaskSum(fragcoord + float2(-12.7, -12.7)));\n" +
+            "    float dBR = float(widgetMaskSum(fragcoord + float2( 12.7,  12.7)));\n" +
+            "    float dBL = float(widgetMaskSum(fragcoord + float2(-12.7,  12.7)));\n" +
+            "    float2 gDiag = float2((dTL + dBL) - (dTR + dBR), (dTL + dTR) - (dBL + dBR));\n" +
             "\n" +
-            "        float2 sgn = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);\n" +
-            "        float2 qMax = max(q, float2(0.0));\n" +
-            "        float qLen = length(qMax);\n" +
-            "        float2 gOut = (q.x > 0.0 && q.y > 0.0)\n" +
-            "                ? (qMax / max(qLen, 1e-4))\n" +
-            "                : ((q.x > q.y) ? float2(1.0, 0.0) : float2(0.0, 1.0));\n" +
-            "        float2 baseN = gOut * sgn;\n" +
-            "        float pLen = length(p);\n" +
-            "        float2 radDir = pLen > 1e-3 ? (p / pLen) : baseN;\n" +
-            "        // Exact depthEffect: smoothly bends normal toward radial center\n" +
-            "        float2 mixN = mix(baseN, radDir, clamp(uKyantDepth, 0.0, 1.0) * 0.42);\n" +
-            "        float mLen = length(mixN);\n" +
-            "        norm = mLen > 1e-4 ? (mixN / mLen) : baseN;\n" +
-            "        edgeNorm = baseN;\n" +
+            "    // True outward normal pointing cleanly out on ALL 4 sides (ZERO upward bias!)\n" +
+            "    float2 gOut = float2(visL - visR, visU - visD) * 1.35 + gDiag * 0.55;\n" +
+            "    float gLen = length(gOut);\n" +
+            "    float2 norm = gLen > 0.004 ? (gOut / gLen) : float2(0.0, 0.0);\n" +
             "\n" +
-            "        // Exact Kyant0 circleMap full-radius convex lens (ALL 4 sides equal!)\n" +
-            "        float refrH = clamp(rad * (0.65 + 0.35 * bandScale), 24.0, rad);\n" +
-            "        float x = clamp(1.0 + sd / max(refrH, 1.0), 0.0, 1.0);\n" +
-            "        bevSmooth = x * x * (3.0 - 2.0 * x);\n" +
-            "        lens = kyantCircleMap(half(x));\n" +
-            "        pullPx = float(lens) * min(rad * 0.65, 48.0) * refrGain * interiorF;\n" +
+            "    // Symmetric edge proximity: 1.0 on TOP, BOTTOM, LEFT & RIGHT edges alike!\n" +
+            "    float minVis = min(min(visR, visL), min(visD, visU));\n" +
+            "    float minDiag = min(min(dTR, dTL), min(dBR, dBL));\n" +
+            "    float edgeRaw = clamp((1.0 - min(minVis, minDiag * 0.92)) * 1.18, 0.0, 1.0);\n" +
+            "    float bevSmooth = edgeRaw * edgeRaw * (3.0 - 2.0 * edgeRaw);\n" +
+            "    half lens = kyantCircleMap(half(clamp(bevSmooth * (0.68 + 0.32 * bandScale), 0.0, 1.0)));\n" +
             "\n" +
-            "        // Exact analytic 1.3px Kyant0 Highlight hairline (ZERO double edges, infinite AA!)\n" +
-            "        hair = half(1.0 - smoothstep(0.0, 1.6, abs(sd + 1.0)));\n" +
-            "    } else {\n" +
-            "        // Safe isotropic fallback if uWidgetSize not yet pushed on frame 0\n" +
-            "        // (ZERO upward float2(0,-1) bias -> equal refraction on top/bottom/left/right!)\n" +
-            "        half nR = widgetMaskSum(fragcoord + float2( 3.0,  0.0));\n" +
-            "        half nL = widgetMaskSum(fragcoord + float2(-3.0,  0.0));\n" +
-            "        half nD = widgetMaskSum(fragcoord + float2( 0.0,  3.0));\n" +
-            "        half nU = widgetMaskSum(fragcoord + float2( 0.0, -3.0));\n" +
-            "        half nearAvg = (nR + nL + nD + nU) * half(0.25);\n" +
-            "        float2 gNear = float2(nR - nL, nD - nU);\n" +
-            "        half dTR = widgetMaskSum(fragcoord + float2( 10.0, -10.0));\n" +
-            "        half dTL = widgetMaskSum(fragcoord + float2(-10.0, -10.0));\n" +
-            "        half dBR = widgetMaskSum(fragcoord + float2( 10.0,  10.0));\n" +
-            "        half dBL = widgetMaskSum(fragcoord + float2(-10.0,  10.0));\n" +
-            "        half midAvg = (dTR + dTL + dBR + dBL) * half(0.25);\n" +
-            "        float2 gMid = float2((dTR + dBR) - (dTL + dBL), (dBL + dBR) - (dTL + dTR));\n" +
-            "        float2 gMix = gNear * 0.45 + gMid * 1.15;\n" +
-            "        float gLen = length(gMix);\n" +
-            "        norm = gLen > 0.002 ? (-gMix / gLen) : float2(0.0, 0.0);\n" +
-            "        float nLen = length(gNear);\n" +
-            "        edgeNorm = nLen > 0.002 ? (-gNear / nLen) : norm;\n" +
-            "        float rimEdge = clamp((1.0 - float(nearAvg)) * 2.35, 0.0, 1.0);\n" +
-            "        float bevRaw = clamp((1.0 - float(midAvg)) * 1.75, 0.0, 1.0);\n" +
-            "        bevSmooth = bevRaw * bevRaw * (3.0 - 2.0 * bevRaw);\n" +
-            "        lens = kyantCircleMap(half(bevSmooth * bandScale));\n" +
-            "        pullPx = min(float(lens) * 16.0 * refrGain, 20.0) * interiorF;\n" +
-            "        hair = half(smoothstep(0.56, 0.94, rimEdge));\n" +
-            "    }\n" +
-            "\n" +
+            "    // MAX 4-sided inward lens distortion (strong, equal, buttery smooth!)\n" +
+            "    float pullPx = min(float(lens) * 48.0 * refrGain, 64.0) * interiorF;\n" +
             "    float2 refrCoord = fragcoord - norm * pullPx;\n" +
             "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
-            "    half edgeSafe = smoothstep(half(0.18), half(0.88), warped.a);\n" +
+            "    half edgeSafe = smoothstep(half(0.15), half(0.85), warped.a);\n" +
             "    float2 baseCoord = mix(fragcoord, refrCoord, float(edgeSafe));\n" +
             "    half3 col = mix(baseTex.rgb, warped.rgb, edgeSafe);\n" +
             "\n" +
-            "    // Crisp RGB chromatic dispersion along all sides of the analytic lens\n" +
-            "    float caPx = min(uKyantDispersion * 190.0 * float(lens) * interiorF, 5.5);\n" +
+            "    // Strong crisp RGB chromatic dispersion on ALL 4 sides (<= 7.5px)\n" +
+            "    float caPx = min(uKyantDispersion * 260.0 * float(lens) * interiorF, 7.5);\n" +
             "    if (caPx > 0.45) {\n" +
             "        half4 rTap = half4(uBackground.eval(baseCoord + norm * caPx));\n" +
             "        half4 bTap = half4(uBackground.eval(baseCoord - norm * caPx));\n" +
-            "        half rSafe = smoothstep(half(0.18), half(0.88), rTap.a);\n" +
-            "        half bSafe = smoothstep(half(0.18), half(0.88), bTap.a);\n" +
+            "        half rSafe = smoothstep(half(0.15), half(0.85), rTap.a);\n" +
+            "        half bSafe = smoothstep(half(0.15), half(0.85), bTap.a);\n" +
             "        col = half3(mix(col.r, rTap.r, rSafe), col.g, mix(col.b, bTap.b, bSafe));\n" +
             "    }\n" +
             "\n" +
@@ -505,22 +478,32 @@ public final class Kyant0ClockRenderer {
             "    col = clamp(mix(half3(luma), col, half(uKyantVibrance)), half3(0.0), half3(1.0));\n" +
             "    col = mix(col, KYANT_TINT_RGB, half(saturate(uKyantTint)) * interior);\n" +
             "\n" +
-            "    // Pure shading-only 3D convex dome across ALL sides (NO overlay added!)\n" +
+            "    // Pure shading-only 3D convex dome across ALL 4 sides (NO overlay added!)\n" +
             "    half2 lightDir = half2(-0.7071, -0.7071);\n" +
             "    half ndl = dot(half2(norm), lightDir);\n" +
             "    half domeH = half(bevSmooth);\n" +
             "    half domeLit = max(ndl, half(0.0)) * domeH * depthAmt;\n" +
             "    half domeSh = max(-ndl, half(0.0)) * domeH * depthAmt;\n" +
-            "    col *= (half(1.0) + domeLit * half(0.12) - domeSh * half(0.22));\n" +
+            "    col *= (half(1.0) + domeLit * half(0.13) - domeSh * half(0.22));\n" +
             "\n" +
-            "    // Single razor-clean Kyant0 Highlight.Default hairline\n" +
+            "    // Single razor-clean outer hairline (r=3.5px, ZERO double edges!)\n" +
+            "    half nR = widgetMaskSum(fragcoord + float2( 3.5,  0.0));\n" +
+            "    half nL = widgetMaskSum(fragcoord + float2(-3.5,  0.0));\n" +
+            "    half nD = widgetMaskSum(fragcoord + float2( 0.0,  3.5));\n" +
+            "    half nU = widgetMaskSum(fragcoord + float2( 0.0, -3.5));\n" +
+            "    half nearAvg = (nR + nL + nD + nU) * half(0.25);\n" +
+            "    float2 gNear = float2(nL - nR, nU - nD);\n" +
+            "    float nLen = length(gNear);\n" +
+            "    float2 edgeNorm = nLen > 0.002 ? (gNear / nLen) : norm;\n" +
+            "    half hair = half(smoothstep(0.54, 0.94, clamp((1.0 - float(nearAvg)) * 2.30, 0.0, 1.0)));\n" +
+            "\n" +
             "    half rimStrength = half(clamp(uKyantRim, 0.0, 2.2));\n" +
             "    if (rimStrength > half(0.02)) {\n" +
             "        half eTL = max(dot(half2(edgeNorm), lightDir), half(0.0));\n" +
             "        half eBR = max(dot(half2(edgeNorm), -lightDir), half(0.0));\n" +
-            "        half eSpec = (half(0.20) + eTL * eTL * eTL * half(1.05) + eBR * eBR * eBR * half(0.75)) * rimStrength;\n" +
+            "        half eSpec = (half(0.22) + eTL * eTL * eTL * half(1.05) + eBR * eBR * eBR * half(0.78)) * rimStrength;\n" +
             "        half3 hCol = mix(half3(0.88, 0.95, 1.0), half3(1.0, 0.99, 0.98), eTL);\n" +
-            "        col = mix(col, half3(1.0) - (half3(1.0) - col) * (half3(1.0) - hCol * half(0.80)), clamp(hair * eSpec, half(0.0), half(0.95)));\n" +
+            "        col = mix(col, half3(1.0) - (half3(1.0) - col) * (half3(1.0) - hCol * half(0.82)), clamp(hair * eSpec, half(0.0), half(0.95)));\n" +
             "    }\n" +
             "\n" +
             "    // Exact 483e68f Kyant0 InteractiveHighlight on touch & hold\n" +
