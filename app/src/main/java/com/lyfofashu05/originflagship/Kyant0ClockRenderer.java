@@ -207,7 +207,7 @@ public final class Kyant0ClockRenderer {
      *      * Crisp, luminous R (text/icon/active ring) & G (secondary arc) channels ON TOP!
      */
     public static final String KYANT0_WIDGET_VIBRANCY_AGSL =
-            "// " + WIDGET_SHADER_MARKER + " v12-koai-analytic-sdf\n" +
+            "// " + WIDGET_SHADER_MARKER + " v13-koai-all-sides\n" +
             "uniform shader uContext;\n" +
             "uniform shader uBackground;\n" +
             "uniform int uType;\n" +
@@ -447,39 +447,40 @@ public final class Kyant0ClockRenderer {
             "        norm = mLen > 1e-4 ? (mixN / mLen) : baseN;\n" +
             "        edgeNorm = baseN;\n" +
             "\n" +
-            "        // Exact Kyant0 circleMap lens bezel (wide 38%-90% radius curved glass rim!)\n" +
-            "        float refrH = clamp(rad * (0.38 + 0.52 * bandScale), 20.0, rad);\n" +
+            "        // Exact Kyant0 circleMap full-radius convex lens (ALL 4 sides equal!)\n" +
+            "        float refrH = clamp(rad * (0.65 + 0.35 * bandScale), 24.0, rad);\n" +
             "        float x = clamp(1.0 + sd / max(refrH, 1.0), 0.0, 1.0);\n" +
             "        bevSmooth = x * x * (3.0 - 2.0 * x);\n" +
             "        lens = kyantCircleMap(half(x));\n" +
-            "        pullPx = float(lens) * min(rad * 0.62, 46.0) * refrGain * interiorF;\n" +
+            "        pullPx = float(lens) * min(rad * 0.65, 48.0) * refrGain * interiorF;\n" +
             "\n" +
             "        // Exact analytic 1.3px Kyant0 Highlight hairline (ZERO double edges, infinite AA!)\n" +
             "        hair = half(1.0 - smoothstep(0.0, 1.6, abs(sd + 1.0)));\n" +
             "    } else {\n" +
-            "        // Safe fallback if uWidgetSize not yet pushed on frame 0\n" +
+            "        // Safe isotropic fallback if uWidgetSize not yet pushed on frame 0\n" +
+            "        // (ZERO upward float2(0,-1) bias -> equal refraction on top/bottom/left/right!)\n" +
             "        half nR = widgetMaskSum(fragcoord + float2( 3.0,  0.0));\n" +
             "        half nL = widgetMaskSum(fragcoord + float2(-3.0,  0.0));\n" +
             "        half nD = widgetMaskSum(fragcoord + float2( 0.0,  3.0));\n" +
             "        half nU = widgetMaskSum(fragcoord + float2( 0.0, -3.0));\n" +
             "        half nearAvg = (nR + nL + nD + nU) * half(0.25);\n" +
             "        float2 gNear = float2(nR - nL, nD - nU);\n" +
-            "        half dTR = widgetMaskSum(fragcoord + float2( 8.5, -8.5));\n" +
-            "        half dTL = widgetMaskSum(fragcoord + float2(-8.5, -8.5));\n" +
-            "        half dBR = widgetMaskSum(fragcoord + float2( 8.5,  8.5));\n" +
-            "        half dBL = widgetMaskSum(fragcoord + float2(-8.5,  8.5));\n" +
+            "        half dTR = widgetMaskSum(fragcoord + float2( 10.0, -10.0));\n" +
+            "        half dTL = widgetMaskSum(fragcoord + float2(-10.0, -10.0));\n" +
+            "        half dBR = widgetMaskSum(fragcoord + float2( 10.0,  10.0));\n" +
+            "        half dBL = widgetMaskSum(fragcoord + float2(-10.0,  10.0));\n" +
             "        half midAvg = (dTR + dTL + dBR + dBL) * half(0.25);\n" +
             "        float2 gMid = float2((dTR + dBR) - (dTL + dBL), (dBL + dBR) - (dTL + dTR));\n" +
             "        float2 gMix = gNear * 0.45 + gMid * 1.15;\n" +
             "        float gLen = length(gMix);\n" +
-            "        norm = gLen > 0.002 ? (-gMix / gLen) : float2(0.0, -1.0);\n" +
+            "        norm = gLen > 0.002 ? (-gMix / gLen) : float2(0.0, 0.0);\n" +
             "        float nLen = length(gNear);\n" +
             "        edgeNorm = nLen > 0.002 ? (-gNear / nLen) : norm;\n" +
             "        float rimEdge = clamp((1.0 - float(nearAvg)) * 2.35, 0.0, 1.0);\n" +
             "        float bevRaw = clamp((1.0 - float(midAvg)) * 1.75, 0.0, 1.0);\n" +
             "        bevSmooth = bevRaw * bevRaw * (3.0 - 2.0 * bevRaw);\n" +
             "        lens = kyantCircleMap(half(bevSmooth * bandScale));\n" +
-            "        pullPx = min(float(lens) * 14.0 * refrGain, 18.0) * interiorF;\n" +
+            "        pullPx = min(float(lens) * 16.0 * refrGain, 20.0) * interiorF;\n" +
             "        hair = half(smoothstep(0.56, 0.94, rimEdge));\n" +
             "    }\n" +
             "\n" +
@@ -489,7 +490,7 @@ public final class Kyant0ClockRenderer {
             "    float2 baseCoord = mix(fragcoord, refrCoord, float(edgeSafe));\n" +
             "    half3 col = mix(baseTex.rgb, warped.rgb, edgeSafe);\n" +
             "\n" +
-            "    // Crisp RGB chromatic dispersion along the analytic lens bezel\n" +
+            "    // Crisp RGB chromatic dispersion along all sides of the analytic lens\n" +
             "    float caPx = min(uKyantDispersion * 190.0 * float(lens) * interiorF, 5.5);\n" +
             "    if (caPx > 0.45) {\n" +
             "        half4 rTap = half4(uBackground.eval(baseCoord + norm * caPx));\n" +
@@ -504,12 +505,13 @@ public final class Kyant0ClockRenderer {
             "    col = clamp(mix(half3(luma), col, half(uKyantVibrance)), half3(0.0), half3(1.0));\n" +
             "    col = mix(col, KYANT_TINT_RGB, half(saturate(uKyantTint)) * interior);\n" +
             "\n" +
-            "    // Pure shading-only 3D convex depth (NO white overlay, NO blurry double edge!)\n" +
+            "    // Pure shading-only 3D convex dome across ALL sides (NO overlay added!)\n" +
             "    half2 lightDir = half2(-0.7071, -0.7071);\n" +
             "    half ndl = dot(half2(norm), lightDir);\n" +
-            "    half bevH = half(bevSmooth);\n" +
-            "    col *= (half(1.0) + max(ndl, half(0.0)) * bevH * half(0.09) * depthAmt\n" +
-            "                      - max(-ndl, half(0.0)) * bevH * half(0.22) * depthAmt);\n" +
+            "    half domeH = half(bevSmooth);\n" +
+            "    half domeLit = max(ndl, half(0.0)) * domeH * depthAmt;\n" +
+            "    half domeSh = max(-ndl, half(0.0)) * domeH * depthAmt;\n" +
+            "    col *= (half(1.0) + domeLit * half(0.12) - domeSh * half(0.22));\n" +
             "\n" +
             "    // Single razor-clean Kyant0 Highlight.Default hairline\n" +
             "    half rimStrength = half(clamp(uKyantRim, 0.0, 2.2));\n" +
