@@ -1377,43 +1377,56 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
 
-            // 2a-3. Bouncer Full-Screen Native Blur Removal ONLY (keypad stays 100% stock!)
-            // Proven from device dump:
-            //   * keyguard_bouncer_blur_container (WrapFrameLayout, 0,0-1080,2400) holds full-screen blur
-            //   * com.vivo.keyguard.bouncer.BouncerBlurController & com.vivo.blur.VivoBouncerBlurManager
-            //     drive the native bouncer background blur
-            //   * VivoNumKeyBg, VivoNumKeyAmbientBg, VivoNumPadKey, VivoNumKeyBoardLightView,
-            //     vivo_pin_edittext are intentionally NOT touched.
+            // 2a-3. Bouncer Full-Screen Native Blur Controller (0..32 px slider; keypad stays 100% stock!)
             final AtomicInteger bouncerBlurLogCount = new AtomicInteger(0);
             final int[] bouncerBlurResId = new int[]{0};
             final ThreadLocal<Boolean> inBouncerBlurKill = new ThreadLocal<>();
 
-            final java.util.function.Consumer<View> killBouncerBlurView = v -> {
+            final java.util.function.DoubleSupplier getBouncerBlurNorm = () -> {
+                float px = Kyant0ClockRenderer.getKeypadBlurPx();
+                if (px <= 0.5f) return 0.0;
+                return Math.min(1.0, px / 32.0);
+            };
+
+            final java.util.function.Consumer<View> applyBouncerBlurState = v -> {
                 if (v == null || !Kyant0ClockRenderer.isKeypadEnabled()) return;
                 if (Boolean.TRUE.equals(inBouncerBlurKill.get())) return;
                 inBouncerBlurKill.set(Boolean.TRUE);
                 try {
-                    if (v.getAlpha() != 0f) v.setAlpha(0f);
-                    if (v.getVisibility() == View.VISIBLE) v.setVisibility(View.INVISIBLE);
-                    if (v.getBackground() != null) v.setBackground(null);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        v.setRenderEffect(null);
-                    }
-                    if (v instanceof ViewGroup) {
-                        ViewGroup vg = (ViewGroup) v;
-                        for (int i = 0, n = vg.getChildCount(); i < n; i++) {
-                            View c = vg.getChildAt(i);
-                            if (c == null) continue;
-                            if (c.getAlpha() != 0f) c.setAlpha(0f);
-                            if (c.getBackground() != null) c.setBackground(null);
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                c.setRenderEffect(null);
+                    float norm = (float) getBouncerBlurNorm.getAsDouble();
+                    if (norm <= 0f) {
+                        if (v.getAlpha() != 0f) v.setAlpha(0f);
+                        if (v.getVisibility() == View.VISIBLE) v.setVisibility(View.INVISIBLE);
+                        if (v.getBackground() != null) v.setBackground(null);
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            v.setRenderEffect(null);
+                        }
+                        if (v instanceof ViewGroup) {
+                            ViewGroup vg = (ViewGroup) v;
+                            for (int i = 0, n = vg.getChildCount(); i < n; i++) {
+                                View c = vg.getChildAt(i);
+                                if (c == null) continue;
+                                if (c.getAlpha() != 0f) c.setAlpha(0f);
+                                if (c.getBackground() != null) c.setBackground(null);
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    c.setRenderEffect(null);
+                                }
+                            }
+                        }
+                    } else {
+                        if (v.getAlpha() != norm) v.setAlpha(norm);
+                        if (v instanceof ViewGroup) {
+                            ViewGroup vg = (ViewGroup) v;
+                            for (int i = 0, n = vg.getChildCount(); i < n; i++) {
+                                View c = vg.getChildAt(i);
+                                if (c == null) continue;
+                                if (c.getAlpha() != 1f) c.setAlpha(1f);
                             }
                         }
                     }
                     if (bouncerBlurLogCount.getAndIncrement() < 24) {
                         Kyant0ClockRenderer.logDiag(v.getContext(),
-                                "BOUNCER_BLUR_VIEW_KILLED " + v.getClass().getSimpleName());
+                                "BOUNCER_BLUR_VIEW norm=" + norm + " view=" + v.getClass().getSimpleName());
                     }
                 } catch (Throwable ignored) {
                 } finally {
@@ -1440,7 +1453,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 return false;
             };
 
-            // A) Neutralize keyguard_bouncer_blur_container visibility, alpha, background & RenderEffect
+            // A) Control keyguard_bouncer_blur_container visibility, alpha & background from slider
             try {
                 XposedBridge.hookAllMethods(View.class, "setVisibility", new XC_MethodHook() {
                     @Override
@@ -1450,11 +1463,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Integer)) return;
                         View v = (View) param.thisObject;
                         if (isBouncerBlurContainer.test(v)) {
-                            int vis = (Integer) param.args[0];
-                            if (vis == View.VISIBLE) {
+                            float norm = (float) getBouncerBlurNorm.getAsDouble();
+                            if (norm <= 0f && (Integer) param.args[0] == View.VISIBLE) {
                                 param.args[0] = View.INVISIBLE;
                             }
-                            killBouncerBlurView.accept(v);
+                            applyBouncerBlurState.accept(v);
                         }
                     }
                 });
@@ -1466,11 +1479,13 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (!Kyant0ClockRenderer.isKeypadEnabled()) return;
+                        if (Boolean.TRUE.equals(inBouncerBlurKill.get())) return;
                         if (!(param.thisObject instanceof View)) return;
                         if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Float)) return;
                         View v = (View) param.thisObject;
                         if (isBouncerBlurContainer.test(v)) {
-                            param.args[0] = 0f;
+                            float norm = (float) getBouncerBlurNorm.getAsDouble();
+                            param.args[0] = ((Float) param.args[0]) * norm;
                         }
                     }
                 });
@@ -1486,8 +1501,11 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         if (param.args == null || param.args.length == 0) return;
                         View v = (View) param.thisObject;
                         if (isBouncerBlurContainer.test(v)) {
-                            param.args[0] = null;
-                            killBouncerBlurView.accept(v);
+                            float norm = (float) getBouncerBlurNorm.getAsDouble();
+                            if (norm <= 0f) {
+                                param.args[0] = null;
+                            }
+                            applyBouncerBlurState.accept(v);
                         }
                     }
                 });
@@ -1502,14 +1520,14 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         if (!(param.thisObject instanceof View)) return;
                         View v = (View) param.thisObject;
                         if (isBouncerBlurContainer.test(v)) {
-                            killBouncerBlurView.accept(v);
+                            applyBouncerBlurState.accept(v);
                         }
                     }
                 });
                 hooks++;
             } catch (Throwable ignored) {}
 
-            // B) Intercept native Vivo bouncer blur controller & manager methods (full-screen blur only)
+            // B) Scale native Vivo bouncer blur controller & manager args from slider (0 = killed, 32 = full)
             for (String bouncerBlurClsName : new String[]{
                     "com.vivo.keyguard.bouncer.BouncerBlurController",
                     "com.vivo.blur.VivoBouncerBlurManager"
@@ -1530,22 +1548,28 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) {
                                 if (!Kyant0ClockRenderer.isKeypadEnabled()) return;
+                                float norm = (float) getBouncerBlurNorm.getAsDouble();
                                 boolean changed = false;
                                 if (param.args != null) {
                                     for (int i = 0; i < param.args.length; i++) {
                                         if (param.args[i] instanceof Float) {
-                                            if ((Float) param.args[i] != 0f) {
-                                                param.args[i] = 0f;
+                                            float orig = (Float) param.args[i];
+                                            float scaled = norm <= 0f ? 0f : orig * norm;
+                                            if (scaled != orig) {
+                                                param.args[i] = scaled;
                                                 changed = true;
                                             }
                                         } else if (param.args[i] instanceof Integer) {
                                             int val = (Integer) param.args[i];
                                             if (val > 0 && !ml.contains("color")) {
-                                                param.args[i] = 0;
-                                                changed = true;
+                                                int scaled = norm <= 0f ? 0 : Math.round(val * norm);
+                                                if (scaled != val) {
+                                                    param.args[i] = scaled;
+                                                    changed = true;
+                                                }
                                             }
                                         } else if (param.args[i] instanceof Boolean && (ml.startsWith("enable") || ml.startsWith("show"))) {
-                                            if (Boolean.TRUE.equals(param.args[i])) {
+                                            if (norm <= 0f && Boolean.TRUE.equals(param.args[i])) {
                                                 param.args[i] = Boolean.FALSE;
                                                 changed = true;
                                             }
@@ -1554,7 +1578,8 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                                 }
                                 if (bouncerBlurLogCount.getAndIncrement() < 24) {
                                     Kyant0ClockRenderer.logDiag(null,
-                                            "BOUNCER_BLUR_KILL " + shortName + "." + mn + " changed=" + changed);
+                                            "BOUNCER_BLUR_SCALE " + shortName + "." + mn
+                                                    + " norm=" + norm + " changed=" + changed);
                                 }
                             }
                         });

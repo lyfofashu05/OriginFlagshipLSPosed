@@ -803,18 +803,9 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
     var nTint by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_NOTIF_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_NOTIF_TINT_OPACITY)) }
     var nVib by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_NOTIF_VIBRANCE, FlagshipPrefs.DEF_KYANT_NOTIF_VIBRANCE)) }
 
-    // ── KEYPAD & PIN INPUT FIELD STATE ──
+    // ── KEYPAD BOUNCER BLUR STATE ──
     var kEnabled by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_KEYPAD_ENABLED, FlagshipPrefs.DEF_KYANT_KEYPAD_ENABLED)) }
-    var kElastic by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.KYANT_KEYPAD_ELASTIC, FlagshipPrefs.DEF_KYANT_KEYPAD_ELASTIC)) }
-    var kRefraction by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_REFRACTION_AMOUNT, FlagshipPrefs.DEF_KYANT_KEYPAD_REFRACTION_AMOUNT)) }
-    var kBevel by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_REFRACTION_HEIGHT, FlagshipPrefs.DEF_KYANT_KEYPAD_REFRACTION_HEIGHT)) }
-    var kDisp by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_CHROMATIC_ABERRATION, FlagshipPrefs.DEF_KYANT_KEYPAD_CHROMATIC_ABERRATION)) }
-    var kBlur by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_BLUR_RADIUS, FlagshipPrefs.DEF_KYANT_KEYPAD_BLUR_RADIUS)) }
-    var kRim by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_RIM_INTENSITY, FlagshipPrefs.DEF_KYANT_KEYPAD_RIM_INTENSITY)) }
-    var kDepth by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_DEPTH_STRENGTH, FlagshipPrefs.DEF_KYANT_KEYPAD_DEPTH_STRENGTH)) }
-    var kEdge by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_EDGE_SOFTNESS, FlagshipPrefs.DEF_KYANT_KEYPAD_EDGE_SOFTNESS)) }
-    var kTint by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_KEYPAD_TINT_OPACITY)) }
-    var kVib by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_VIBRANCE, FlagshipPrefs.DEF_KYANT_KEYPAD_VIBRANCE)) }
+    var kBlur by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_KEYPAD_BLUR_RADIUS, 0f)) }
 
     fun applyClockPreset(p: ClockPreset) {
         cRefraction = p.refraction
@@ -926,28 +917,10 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
 
     fun resetKeypadDefaults() {
         kEnabled = FlagshipPrefs.DEF_KYANT_KEYPAD_ENABLED
-        kElastic = FlagshipPrefs.DEF_KYANT_KEYPAD_ELASTIC
-        kRefraction = FlagshipPrefs.DEF_KYANT_KEYPAD_REFRACTION_AMOUNT
-        kBevel = FlagshipPrefs.DEF_KYANT_KEYPAD_REFRACTION_HEIGHT
-        kDisp = FlagshipPrefs.DEF_KYANT_KEYPAD_CHROMATIC_ABERRATION
-        kBlur = FlagshipPrefs.DEF_KYANT_KEYPAD_BLUR_RADIUS
-        kRim = FlagshipPrefs.DEF_KYANT_KEYPAD_RIM_INTENSITY
-        kDepth = FlagshipPrefs.DEF_KYANT_KEYPAD_DEPTH_STRENGTH
-        kEdge = FlagshipPrefs.DEF_KYANT_KEYPAD_EDGE_SOFTNESS
-        kTint = FlagshipPrefs.DEF_KYANT_KEYPAD_TINT_OPACITY
-        kVib = FlagshipPrefs.DEF_KYANT_KEYPAD_VIBRANCE
+        kBlur = 0f
         saveBatch(
             FlagshipPrefs.KYANT_KEYPAD_ENABLED to kEnabled,
-            FlagshipPrefs.KYANT_KEYPAD_ELASTIC to kElastic,
-            FlagshipPrefs.KYANT_KEYPAD_REFRACTION_AMOUNT to kRefraction,
-            FlagshipPrefs.KYANT_KEYPAD_REFRACTION_HEIGHT to kBevel,
-            FlagshipPrefs.KYANT_KEYPAD_CHROMATIC_ABERRATION to kDisp,
-            FlagshipPrefs.KYANT_KEYPAD_BLUR_RADIUS to kBlur,
-            FlagshipPrefs.KYANT_KEYPAD_RIM_INTENSITY to kRim,
-            FlagshipPrefs.KYANT_KEYPAD_DEPTH_STRENGTH to kDepth,
-            FlagshipPrefs.KYANT_KEYPAD_EDGE_SOFTNESS to kEdge,
-            FlagshipPrefs.KYANT_KEYPAD_TINT_OPACITY to kTint,
-            FlagshipPrefs.KYANT_KEYPAD_VIBRANCE to kVib
+            FlagshipPrefs.KYANT_KEYPAD_BLUR_RADIUS to kBlur
         )
     }
 
@@ -1273,10 +1246,10 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                 StudioResetButton("Reset Notification Defaults", isDark, titleColor) { resetNotifDefaults() }
             }
 
-            // 5) KEYPAD & PIN INPUT FIELD ACCORDION
+            // 5) KEYPAD BOUNCER BLUR ACCORDION (blur control only, stock keys)
             StudioAccordionSection(
-                title = "Keypad & Input",
-                subtitle = "${((kRefraction / 28f) * 100f).roundToInt()}% refr · ${kBlur.roundToInt()}px blur · Keys + PIN",
+                title = "Keypad Blur",
+                subtitle = "${kBlur.roundToInt()}px background blur · Stock keys",
                 icon = Icons.Rounded.GridView,
                 accent = Color(0xFF10B981),
                 enabled = kEnabled,
@@ -1288,46 +1261,11 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                     saveBatch(FlagshipPrefs.KYANT_KEYPAD_ENABLED to it)
                 }
             ) {
-                ExpressiveOptionToggleRow(
-                    Icons.Rounded.Bolt,
-                    "Elastic Key Stretch",
-                    "Spring press stretch on keys (keeps stock tap glow)",
-                    kElastic,
-                    Color(0xFF10B981),
-                    isDark
-                ) {
-                    kElastic = it
-                    saveBatch(FlagshipPrefs.KYANT_KEYPAD_ELASTIC to it)
-                }
-                ExpressivePillSlider("Refraction Lens", "${((kRefraction / 28f) * 100f).roundToInt()}%", kRefraction, 0f..56f, Color(0xFF10B981), isDark, { kRefraction = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_KEYPAD_REFRACTION_AMOUNT to kRefraction)
-                }
-                ExpressivePillSlider("Frost Blur", "${kBlur.roundToInt()} px", kBlur, 0f..32f, Color(0xFF6366F1), isDark, { kBlur = it.roundToInt().toFloat() }) {
+                ExpressivePillSlider("Background Blur", "${kBlur.roundToInt()} px", kBlur, 0f..32f, Color(0xFF6366F1), isDark, { kBlur = it.roundToInt().toFloat() }) {
                     val exact = kBlur.roundToInt().toFloat(); kBlur = exact
                     saveBatch(FlagshipPrefs.KYANT_KEYPAD_BLUR_RADIUS to exact)
                 }
-                ExpressivePillSlider("Specular Rim", "${(kRim * 100f).roundToInt()}%", kRim, 0f..2.2f, Color(0xFF06B6D4), isDark, { kRim = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_KEYPAD_RIM_INTENSITY to kRim)
-                }
-                ExpressivePillSlider("Lens Bevel Depth", "${(((kBevel - 2f) / 38f) * 100f).roundToInt().coerceIn(0, 100)}%", kBevel, 2f..40f, Color(0xFF00B4D8), isDark, { kBevel = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_KEYPAD_REFRACTION_HEIGHT to kBevel)
-                }
-                ExpressivePillSlider("Chromatic Dispersion", "${((kDisp / 12f) * 100f).roundToInt()}%", kDisp, 0f..12f, Color(0xFFEC4899), isDark, { kDisp = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_KEYPAD_CHROMATIC_ABERRATION to kDisp)
-                }
-                ExpressivePillSlider("3D Inner Depth", "${(kDepth * 100f).roundToInt()}%", kDepth, 0f..1f, Color(0xFF8B5CF6), isDark, { kDepth = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_KEYPAD_DEPTH_STRENGTH to kDepth)
-                }
-                ExpressivePillSlider("Edge Softness", String.format(java.util.Locale.US, "%.1f", kEdge), kEdge, 0.5f..6.0f, Color(0xFF14B8A6), isDark, { kEdge = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_KEYPAD_EDGE_SOFTNESS to kEdge)
-                }
-                ExpressivePillSlider("Glass Tint Veil", "${(kTint * 100f).roundToInt()}%", kTint, 0f..0.45f, Color(0xFF64748B), isDark, { kTint = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_KEYPAD_TINT_OPACITY to kTint)
-                }
-                ExpressivePillSlider("Color Vibrance", "${(kVib * 100f).roundToInt()}%", kVib, 0.8f..2.0f, Color(0xFFF59E0B), isDark, { kVib = it }) {
-                    saveBatch(FlagshipPrefs.KYANT_KEYPAD_VIBRANCE to kVib)
-                }
-                StudioResetButton("Reset Keypad Defaults", isDark, titleColor) { resetKeypadDefaults() }
+                StudioResetButton("Reset Blur Default (0 px)", isDark, titleColor) { resetKeypadDefaults() }
             }
         }
     }
