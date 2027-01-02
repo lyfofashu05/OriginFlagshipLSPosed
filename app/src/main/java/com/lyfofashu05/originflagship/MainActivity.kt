@@ -803,13 +803,6 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
     var nTint by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_NOTIF_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_NOTIF_TINT_OPACITY)) }
     var nVib by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_NOTIF_VIBRANCE, FlagshipPrefs.DEF_KYANT_NOTIF_VIBRANCE)) }
 
-    // ── ORIGINOS 7 VARIABLE CLOCK FONT STATE ──
-    var fEnabled by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.OS7_CLOCK_FONT_ENABLED, FlagshipPrefs.DEF_OS7_CLOCK_FONT_ENABLED)) }
-    var fId by remember { mutableStateOf(prefs.getString(FlagshipPrefs.OS7_CLOCK_FONT_ID, FlagshipPrefs.DEF_OS7_CLOCK_FONT_ID) ?: FlagshipPrefs.DEF_OS7_CLOCK_FONT_ID) }
-    var fWght by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.OS7_CLOCK_FONT_WGHT, FlagshipPrefs.DEF_OS7_CLOCK_FONT_WGHT)) }
-    var fYtde by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.OS7_CLOCK_FONT_YTDE, FlagshipPrefs.DEF_OS7_CLOCK_FONT_YTDE)) }
-    var fSlnt by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.OS7_CLOCK_FONT_SLNT, FlagshipPrefs.DEF_OS7_CLOCK_FONT_SLNT)) }
-
     fun applyClockPreset(p: ClockPreset) {
         cRefraction = p.refraction
         cBevel = p.bevelDepth
@@ -1238,109 +1231,6 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                     }
                 }
                 StudioResetButton("Reset Notification Defaults", isDark, titleColor) { resetNotifDefaults() }
-            }
-
-            // 5) ORIGINOS 7 VARIABLE CLOCK FONT (uses native /system/fonts/vivoSans*VF.ttf)
-            val os7Fonts = remember {
-                listOf(
-                    "6" to "HA Stretch",
-                    "7" to "HA Serif",
-                    "0" to "Clock",
-                    "1" to "Rounded",
-                    "2" to "Stencil",
-                    "3" to "Serif",
-                    "4" to "Slab",
-                    "5" to "Inline",
-                    "cond" to "Cond",
-                    "comp" to "Comp",
-                    "exp" to "Exp",
-                    "cam" to "Camera"
-                )
-            }
-            val isHaFont = fId == "6" || fId == "7"
-            val hasSlant = fId in listOf("0", "1", "2", "3", "4", "5")
-            val activeFontLabel = os7Fonts.firstOrNull { it.first == fId }?.second ?: "HA Stretch"
-            val fontSub = if (isHaFont) {
-                "$activeFontLabel · ytde ${fYtde.roundToInt()}"
-            } else {
-                "$activeFontLabel · wght ${fWght.roundToInt()}" + if (hasSlant) " · slnt ${fSlnt.roundToInt()}" else ""
-            }
-            StudioAccordionSection(
-                title = "OS7 Clock Font",
-                subtitle = fontSub,
-                icon = Icons.Rounded.AutoAwesome,
-                accent = Color(0xFFEC4899),
-                enabled = fEnabled,
-                expanded = openSection == "os7_font",
-                isDark = isDark,
-                onToggleExpand = { openSection = if (openSection == "os7_font") null else "os7_font" },
-                onEnabledChange = {
-                    fEnabled = it
-                    saveBatch(FlagshipPrefs.OS7_CLOCK_FONT_ENABLED to it)
-                }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    os7Fonts.forEach { (id, label) ->
-                        val selected = fId == id
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (selected) Color(0xFFEC4899) else if (isDark) Color(0xFF232732) else Color(0xFFECEFF6))
-                                .clickable {
-                                    fId = id
-                                    saveBatch(
-                                        FlagshipPrefs.OS7_CLOCK_FONT_ENABLED to true,
-                                        FlagshipPrefs.OS7_CLOCK_FONT_ID to id
-                                    )
-                                    fEnabled = true
-                                }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (selected) Color.White else titleColor,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-                if (isHaFont) {
-                    ExpressivePillSlider("Vertical Stretch (ytde)", "${fYtde.roundToInt()}", fYtde, 0f..100f, Color(0xFFEC4899), isDark, { fYtde = it.roundToInt().toFloat() }) {
-                        val exact = fYtde.roundToInt().toFloat(); fYtde = exact
-                        saveBatch(FlagshipPrefs.OS7_CLOCK_FONT_YTDE to exact)
-                    }
-                } else {
-                    ExpressivePillSlider("Font Weight (wght)", "${fWght.roundToInt()}", fWght, 100f..850f, Color(0xFFEC4899), isDark, { fWght = (it / 10f).roundToInt() * 10f }) {
-                        val exact = (fWght / 10f).roundToInt() * 10f; fWght = exact
-                        saveBatch(FlagshipPrefs.OS7_CLOCK_FONT_WGHT to exact)
-                    }
-                    if (hasSlant) {
-                        ExpressivePillSlider("Slant (slnt)", "${fSlnt.roundToInt()}", fSlnt, 0f..10f, Color(0xFF8B5CF6), isDark, { fSlnt = it.roundToInt().toFloat() }) {
-                            val exact = fSlnt.roundToInt().toFloat(); fSlnt = exact
-                            saveBatch(FlagshipPrefs.OS7_CLOCK_FONT_SLNT to exact)
-                        }
-                    }
-                }
-                StudioResetButton("Reset OS7 Font Defaults", isDark, titleColor) {
-                    fEnabled = FlagshipPrefs.DEF_OS7_CLOCK_FONT_ENABLED
-                    fId = FlagshipPrefs.DEF_OS7_CLOCK_FONT_ID
-                    fWght = FlagshipPrefs.DEF_OS7_CLOCK_FONT_WGHT
-                    fYtde = FlagshipPrefs.DEF_OS7_CLOCK_FONT_YTDE
-                    fSlnt = FlagshipPrefs.DEF_OS7_CLOCK_FONT_SLNT
-                    saveBatch(
-                        FlagshipPrefs.OS7_CLOCK_FONT_ENABLED to fEnabled,
-                        FlagshipPrefs.OS7_CLOCK_FONT_ID to fId,
-                        FlagshipPrefs.OS7_CLOCK_FONT_WGHT to fWght,
-                        FlagshipPrefs.OS7_CLOCK_FONT_YTDE to fYtde,
-                        FlagshipPrefs.OS7_CLOCK_FONT_SLNT to fSlnt
-                    )
-                }
             }
         }
     }

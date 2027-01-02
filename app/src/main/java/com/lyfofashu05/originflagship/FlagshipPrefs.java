@@ -138,19 +138,6 @@ public final class FlagshipPrefs {
     public static final float DEF_KYANT_NOTIF_RIM_INTENSITY = 1.00f;
     public static final float DEF_KYANT_NOTIF_EDGE_SOFTNESS = 1.8f;
 
-    // ── OriginOS 7 Variable Clock Font Injector (uses native /system/fonts/vivoSans*VF.ttf) ──
-    public static final String OS7_CLOCK_FONT_ENABLED = "os7_clock_font_enabled";
-    public static final String OS7_CLOCK_FONT_ID = "os7_clock_font_id";
-    public static final String OS7_CLOCK_FONT_WGHT = "os7_clock_font_wght";
-    public static final String OS7_CLOCK_FONT_YTDE = "os7_clock_font_ytde";
-    public static final String OS7_CLOCK_FONT_SLNT = "os7_clock_font_slnt";
-
-    public static final boolean DEF_OS7_CLOCK_FONT_ENABLED = false;
-    public static final String DEF_OS7_CLOCK_FONT_ID = "6"; // vivoSansClockHAVF (stretchable!)
-    public static final float DEF_OS7_CLOCK_FONT_WGHT = 400f;
-    public static final float DEF_OS7_CLOCK_FONT_YTDE = 50f;
-    public static final float DEF_OS7_CLOCK_FONT_SLNT = 0f;
-
     private static final Map<String, String> RAW_CACHE = new ConcurrentHashMap<>();
     private static volatile long sLastSyncMs = 0L;
     private static volatile boolean sSyncing = false;
@@ -265,12 +252,6 @@ public final class FlagshipPrefs {
         } catch (Throwable ignored) {
             return defaultValue;
         }
-    }
-
-    public static String getString(String key, String defaultValue) {
-        maybeSync();
-        String raw = RAW_CACHE.get(key);
-        return (raw == null || raw.isEmpty()) ? defaultValue : raw.trim();
     }
 
     private static void maybeSync() {
