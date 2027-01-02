@@ -206,7 +206,7 @@ public final class Kyant0ClockRenderer {
      *      * Crisp, luminous R (text/icon/active ring) & G (secondary arc) channels ON TOP!
      */
     public static final String KYANT0_WIDGET_VIBRANCY_AGSL =
-            "// " + WIDGET_SHADER_MARKER + " v10-kyant-button-dome\n" +
+            "// " + WIDGET_SHADER_MARKER + " v11-kyant-cc-button\n" +
             "uniform shader uContext;\n" +
             "uniform shader uBackground;\n" +
             "uniform int uType;\n" +
@@ -407,106 +407,90 @@ public final class Kyant0ClockRenderer {
             "        return saturate(uDimmingFilter.eval(fgOnly));\n" +
             "    }\n" +
             "\n" +
-            "    // ---- KYANT0 LIQUID BUTTON CONVEX DOME (v10-kyant-button-dome) ----\n" +
-            "    // Pure B-channel outer capsule mask -> ZERO double-edges around inner text/icons!\n" +
-            "    // 1) Razor-tight r=3.5px cardinal ring -> SINGLE crisp 1px Kyant0 Highlight edge\n" +
-            "    half nR = widgetMaskSum(fragcoord + float2( 3.5,  0.0));\n" +
-            "    half nL = widgetMaskSum(fragcoord + float2(-3.5,  0.0));\n" +
-            "    half nD = widgetMaskSum(fragcoord + float2( 0.0,  3.5));\n" +
-            "    half nU = widgetMaskSum(fragcoord + float2( 0.0, -3.5));\n" +
+            "    // ---- KYANT0 CONTROL CENTER BUTTON (v11-kyant-cc-button) ----\n" +
+            "    // Exact clean look of Kyant0/AndroidLiquidGlass pill & circle buttons:\n" +
+            "    //   * ZERO r=26/52 rings that cross the center and cause grainy line-line artifacts!\n" +
+            "    //   * Pure B-channel outer mask -> 100% uniform, zero ghosting around text/icons!\n" +
+            "    // 1) Razor-tight r=3.0px cardinal taps -> SINGLE crisp Kyant0 Highlight hairline\n" +
+            "    half nR = widgetMaskSum(fragcoord + float2( 3.0,  0.0));\n" +
+            "    half nL = widgetMaskSum(fragcoord + float2(-3.0,  0.0));\n" +
+            "    half nD = widgetMaskSum(fragcoord + float2( 0.0,  3.0));\n" +
+            "    half nU = widgetMaskSum(fragcoord + float2( 0.0, -3.0));\n" +
             "    half nearAvg = (nR + nL + nD + nU) * half(0.25);\n" +
             "    float2 gNear = float2(nR - nL, nD - nU);\n" +
             "\n" +
-            "    // 2) Smooth isotropic r=26px ring -> uniform convex dome slope\n" +
-            "    half rR  = widgetMaskSum(fragcoord + float2( 26.0,   0.0));\n" +
-            "    half rL  = widgetMaskSum(fragcoord + float2(-26.0,   0.0));\n" +
-            "    half rD  = widgetMaskSum(fragcoord + float2(  0.0,  26.0));\n" +
-            "    half rU  = widgetMaskSum(fragcoord + float2(  0.0, -26.0));\n" +
-            "    half rTR = widgetMaskSum(fragcoord + float2( 18.4, -18.4));\n" +
-            "    half rTL = widgetMaskSum(fragcoord + float2(-18.4, -18.4));\n" +
-            "    half rBR = widgetMaskSum(fragcoord + float2( 18.4,  18.4));\n" +
-            "    half rBL = widgetMaskSum(fragcoord + float2(-18.4,  18.4));\n" +
-            "    half midAvg = (rR + rL + rD + rU + rTR + rTL + rBR + rBL) * half(0.125);\n" +
-            "    float2 gMid = float2((rR - rL) * 1.4 + (rTR + rBR) - (rTL + rBL),\n" +
-            "                         (rD - rU) * 1.4 + (rBL + rBR) - (rTL + rTR));\n" +
+            "    // 2) Smooth non-crossing r=12px 4-tap diagonal ring -> silky meniscus bezel (ZERO stepping!)\n" +
+            "    half dTR = widgetMaskSum(fragcoord + float2( 8.5, -8.5));\n" +
+            "    half dTL = widgetMaskSum(fragcoord + float2(-8.5, -8.5));\n" +
+            "    half dBR = widgetMaskSum(fragcoord + float2( 8.5,  8.5));\n" +
+            "    half dBL = widgetMaskSum(fragcoord + float2(-8.5,  8.5));\n" +
+            "    half midAvg = (dTR + dTL + dBR + dBL) * half(0.25);\n" +
+            "    float2 gMid = float2((dTR + dBR) - (dTL + dBL), (dBL + dBR) - (dTL + dTR));\n" +
             "\n" +
-            "    // 3) Deep r=52px cardinal ring -> smooth full-capsule dome crown (ZERO flat dead zone!)\n" +
-            "    half wR = widgetMaskSum(fragcoord + float2( 52.0,   0.0));\n" +
-            "    half wL = widgetMaskSum(fragcoord + float2(-52.0,   0.0));\n" +
-            "    half wD = widgetMaskSum(fragcoord + float2(  0.0,  52.0));\n" +
-            "    half wU = widgetMaskSum(fragcoord + float2(  0.0, -52.0));\n" +
-            "    half wideAvg = (wR + wL + wD + wU) * half(0.25);\n" +
-            "    float2 gWide = float2(wR - wL, wD - wU);\n" +
-            "\n" +
-            "    float2 gDome = gMid * 0.90 + gWide * 1.40;\n" +
-            "    float dLen = length(gDome);\n" +
-            "    float2 domeNorm = dLen > 0.002 ? (-gDome / dLen) : float2(0.0, -1.0);\n" +
+            "    float2 gMix = gNear * 0.45 + gMid * 1.15;\n" +
+            "    float gLen = length(gMix);\n" +
+            "    float2 norm = gLen > 0.002 ? (-gMix / gLen) : float2(0.0, -1.0);\n" +
             "    float nLen = length(gNear);\n" +
-            "    float2 edgeNorm = nLen > 0.002 ? (-gNear / nLen) : domeNorm;\n" +
+            "    float2 edgeNorm = nLen > 0.002 ? (-gNear / nLen) : norm;\n" +
             "\n" +
-            "    // Continuous convex dome height profile (smooth monotone, zero banding!)\n" +
-            "    float bandScale = clamp(uKyantBand, 0.25, 1.0);\n" +
-            "    float rimEdge = clamp((1.0 - float(nearAvg)) * 2.25, 0.0, 1.0);\n" +
-            "    float bevelT = clamp((1.0 - float(midAvg)) * 1.65, 0.0, 1.0);\n" +
-            "    float crownT = clamp((1.0 - float(wideAvg)) * 1.35, 0.0, 1.0);\n" +
-            "    float bRaw = clamp(bevelT * 0.55 + crownT * 0.55 * bandScale, 0.0, 1.0);\n" +
-            "    half bVal = half(bRaw * bRaw * (3.0 - 2.0 * bRaw));\n" +
+            "    // Continuous smooth Hermite meniscus (ZERO banding, ZERO center crossing!)\n" +
+            "    float rimEdge = clamp((1.0 - float(nearAvg)) * 2.35, 0.0, 1.0);\n" +
+            "    float bevRaw = clamp((1.0 - float(midAvg)) * 1.75, 0.0, 1.0);\n" +
+            "    float bevSmooth = bevRaw * bevRaw * (3.0 - 2.0 * bevRaw);\n" +
             "    float interiorF = clamp(float(mB), 0.0, 1.0);\n" +
             "    half interior = half(interiorF);\n" +
             "\n" +
-            "    // 1. Uniform Kyant0 circleMap convex lens refraction\n" +
+            "    // 1. Clean Kyant0 Control Center circleMap lens refraction (capped <= 13px -> ZERO ghost text!)\n" +
             "    float refrGain = clamp(uKyantRefraction, 0.0, 2.0);\n" +
-            "    half cosB = kyantCosCurve(bVal);\n" +
-            "    half lens = kyantCircleMap(cosB);\n" +
-            "    float pullPx = min(float(half(0.28) * cosB + half(0.72) * lens) * 32.0 * refrGain, 34.0) * interiorF;\n" +
-            "    float2 refrCoord = fragcoord - domeNorm * pullPx;\n" +
+            "    float bandScale = clamp(uKyantBand, 0.25, 1.0);\n" +
+            "    half lens = kyantCircleMap(half(bevSmooth * bandScale));\n" +
+            "    float pullPx = min(float(lens) * 10.5 * refrGain, 13.0) * interiorF;\n" +
+            "    float2 refrCoord = fragcoord - norm * pullPx;\n" +
             "\n" +
             "    half4 warped = half4(uBackground.eval(refrCoord));\n" +
-            "    half edgeSafe = smoothstep(half(0.15), half(0.85), warped.a);\n" +
+            "    half edgeSafe = smoothstep(half(0.20), half(0.88), warped.a);\n" +
             "    float2 baseCoord = mix(fragcoord, refrCoord, float(edgeSafe));\n" +
             "    half3 col = mix(baseTex.rgb, warped.rgb, edgeSafe);\n" +
             "\n" +
-            "    // 2. Subtle chromatic dispersion along dome curvature\n" +
-            "    float caPx = min(uKyantDispersion * 150.0 * float(interior) * float(cosB), 4.0);\n" +
+            "    // 2. Crisp RGB dispersion strictly along the outer bezel (capped <= 2.4px!)\n" +
+            "    float caPx = min(uKyantDispersion * 110.0 * float(lens) * interiorF, 2.4);\n" +
             "    if (caPx > 0.45) {\n" +
-            "        half4 rTap = half4(uBackground.eval(baseCoord + domeNorm * caPx));\n" +
-            "        half4 bTap = half4(uBackground.eval(baseCoord - domeNorm * caPx));\n" +
-            "        half rSafe = smoothstep(half(0.15), half(0.85), rTap.a);\n" +
-            "        half bSafe = smoothstep(half(0.15), half(0.85), bTap.a);\n" +
+            "        half4 rTap = half4(uBackground.eval(baseCoord + norm * caPx));\n" +
+            "        half4 bTap = half4(uBackground.eval(baseCoord - norm * caPx));\n" +
+            "        half rSafe = smoothstep(half(0.20), half(0.88), rTap.a);\n" +
+            "        half bSafe = smoothstep(half(0.20), half(0.88), bTap.a);\n" +
             "        col = half3(mix(col.r, rTap.r, rSafe), col.g, mix(col.b, bTap.b, bSafe));\n" +
             "    }\n" +
             "\n" +
-            "    // 3. Crystal vibrance + subtle glass tint\n" +
+            "    // 3. Clean Kyant0 vibrancy + whisper-light glass tint (matches Control Center buttons!)\n" +
             "    half luma = dot(col, half3(0.2126, 0.7152, 0.0722));\n" +
             "    col = clamp(mix(half3(luma), col, half(uKyantVibrance)), half3(0.0), half3(1.0));\n" +
             "    col = mix(col, KYANT_TINT_RGB, half(saturate(uKyantTint)) * interior);\n" +
             "\n" +
-            "    // 4. PURE SHADING 3D CONVEX DOME (ZERO flat white overlays, ZERO thick double edges!)\n" +
+            "    // 4. Subtle shading-only 3D bezel depth (NO overlay, NO flat white wash!)\n" +
             "    half depthAmt = half(clamp(uKyantDepth, 0.0, 1.2));\n" +
             "    half2 lightDir = half2(-0.7071, -0.7071);\n" +
-            "    half ndl = dot(half2(domeNorm), lightDir);\n" +
-            "    half domeCurve = clamp(bVal, half(0.0), half(1.0));\n" +
-            "    // Smooth directional shading: bright top-left curve, rich shadow on bottom-right curve\n" +
-            "    half shadeUp = max(ndl, half(0.0)) * domeCurve * depthAmt;\n" +
-            "    half shadeDn = max(-ndl, half(0.0)) * domeCurve * depthAmt;\n" +
-            "    col *= (half(1.0) + shadeUp * half(0.10) - shadeDn * half(0.24));\n" +
+            "    half ndl = dot(half2(norm), lightDir);\n" +
+            "    half bevH = half(bevSmooth);\n" +
+            "    col *= (half(1.0) + max(ndl, half(0.0)) * bevH * half(0.07) * depthAmt\n" +
+            "                      - max(-ndl, half(0.0)) * bevH * half(0.20) * depthAmt);\n" +
             "\n" +
-            "    // 5. SINGLE razor-clean Kyant0 LiquidButton Highlight hairline (ONLY r=3.5px outer edge!)\n" +
+            "    // 5. SINGLE razor-clean Kyant0 Highlight hairline (EXACT Control Center pill/circle rim!)\n" +
             "    half rimStrength = half(clamp(uKyantRim, 0.0, 2.2));\n" +
             "    if (rimStrength > half(0.02)) {\n" +
-            "        half hair = half(smoothstep(0.54, 0.94, rimEdge));\n" +
+            "        half hair = half(smoothstep(0.56, 0.94, rimEdge));\n" +
             "        half eTL = max(dot(half2(edgeNorm), lightDir), half(0.0));\n" +
             "        half eBR = max(dot(half2(edgeNorm), -lightDir), half(0.0));\n" +
-            "        half eSpec = (half(0.16) + eTL * eTL * eTL * half(1.05) + eBR * eBR * eBR * half(0.75)) * rimStrength;\n" +
+            "        half eSpec = (half(0.18) + eTL * eTL * eTL * half(1.05) + eBR * eBR * eBR * half(0.75)) * rimStrength;\n" +
             "        half3 hCol = mix(half3(0.88, 0.95, 1.0), half3(1.0, 0.99, 0.98), eTL);\n" +
-            "        col = mix(col, half3(1.0) - (half3(1.0) - col) * (half3(1.0) - hCol * half(0.78)), clamp(hair * eSpec, half(0.0), half(0.95)));\n" +
+            "        col = mix(col, half3(1.0) - (half3(1.0) - col) * (half3(1.0) - hCol * half(0.76)), clamp(hair * eSpec, half(0.0), half(0.92)));\n" +
             "    }\n" +
             "\n" +
             "    // Exact 483e68f Kyant0 InteractiveHighlight on touch & hold\n" +
             "    if (uKyantHoldMilky > 0.004) {\n" +
             "        half glowAmt = half(clamp(uKyantHoldMilky, 0.0, 1.0));\n" +
             "        half2 touchDir = half2(uKyantTouchX, uKyantTouchY);\n" +
-            "        half dirAlign = max(dot(half2(domeNorm), touchDir), half(0.0));\n" +
+            "        half dirAlign = max(dot(half2(norm), touchDir), half(0.0));\n" +
             "        half iGlow = (half(0.08) + half(0.15) * dirAlign * lens) * interior;\n" +
             "        col += half3(1.0, 0.99, 0.98) * (glowAmt * iGlow);\n" +
             "    }\n" +
