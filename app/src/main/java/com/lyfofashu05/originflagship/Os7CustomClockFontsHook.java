@@ -179,6 +179,135 @@ public final class Os7CustomClockFontsHook {
                 });
             } catch (Throwable ignored) {}
         }
+
+        // 3. CRITICAL: Whitelist OS7 font paths in TimeComponent.getIndividuationFontPathList()
+        //    Without this, S7/S8/S9TimeComponent.updateFont() falls back to the default typeface!
+        final Class<?> timeCompCls = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.keyguard.time.style.TimeComponent", cl);
+        if (timeCompCls != null) {
+            try {
+                XposedBridge.hookAllMethods(timeCompCls, "getIndividuationFontPathList", new XC_MethodHook() {
+                    @Override
+                    @SuppressWarnings("unchecked")
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Context ctx = safeCurrentContext();
+                        if (ctx == null || !ensureFontsExtracted(ctx)) return;
+                        Object res = param.getResult();
+                        List<String> out = new ArrayList<>();
+                        if (res instanceof List) {
+                            for (Object o : (List<?>) res) {
+                                if (o instanceof String && !out.contains(o)) {
+                                    out.add((String) o);
+                                }
+                            }
+                        }
+                        String haPath = new File(sFontDir, FONT_HA_NAME).getAbsolutePath();
+                        String haSerifPath = new File(sFontDir, FONT_HA_SERIF_NAME).getAbsolutePath();
+                        String haSquarePath = new File(sFontDir, FONT_HA_SQUARE_NAME).getAbsolutePath();
+                        if (!out.contains(haPath)) out.add(haPath);
+                        if (!out.contains(haSerifPath)) out.add(haSerifPath);
+                        if (!out.contains(haSquarePath)) out.add(haSquarePath);
+                        param.setResult(out);
+                        logOnce(ctx, "whitelist_" + tag,
+                                "OS7_FONT_INJECT TimeComponent.getIndividuationFontPathList(" + tag + ") count=" + out.size());
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // 4. CRITICAL: Cross-process path remapping in ClockFont.getFontPath() & ClockFontStyle.getFontPath()
+        //    com.bbk.theme saves its own cache path; SystemUI/plugin cannot read it (SELinux).
+        //    Always remap font_id 6/7/8 (or OS7 filenames) to THIS process's own readable cache copy.
+        final String[] fontModelClasses = {
+                "com.vivo.systemuiplugin.keyguard.time.model.ClockFont",
+                "com.vivo.systemuiplugin.keyguard.time.model.ClockFontStyle"
+        };
+        for (final String modelClsName : fontModelClasses) {
+            final Class<?> modelCls = XposedHelpers.findClassIfExists(modelClsName, cl);
+            if (modelCls == null) continue;
+            try {
+                XposedBridge.hookAllMethods(modelCls, "getFontPath", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Object origObj = param.getResult();
+                        String orig = origObj instanceof String ? (String) origObj : "";
+                        String id = getFontId(param.thisObject);
+                        String mappedName = resolveOs7FontName(id, orig);
+                        if (mappedName == null) return;
+                        Context ctx = safeCurrentContext();
+                        if (ctx == null || !ensureFontsExtracted(ctx)) return;
+                        String localPath = new File(sFontDir, mappedName).getAbsolutePath();
+                        if (!localPath.equals(orig)) {
+                            param.setResult(localPath);
+                            logOnce(ctx, "remap_" + modelCls.getSimpleName() + "_" + id,
+                                    "OS7_FONT_INJECT remap " + modelCls.getSimpleName() + " id=" + id + " -> " + localPath);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // 5. Fix blank preview tile for font_id "8" in TimeConfigStyleHelper.getFontRes()
+        final Class<?> styleHelperCls = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.keyguard.settings.preview.time.TimeConfigStyleHelper", cl);
+        if (styleHelperCls != null) {
+            try {
+                XposedBridge.hookAllMethods(styleHelperCls, "getFontRes", new XC_MethodHook() {
+                    @Override
+                    @SuppressWarnings("unchecked")
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Object res = param.getResult();
+                        if (!(res instanceof java.util.Map)) return;
+                        java.util.Map<Object, Object> map = (java.util.Map<Object, Object>) res;
+                        if (!map.containsKey("8")) {
+                            Object fallback = map.get("6");
+                            if (fallback == null) fallback = map.get("7");
+                            if (fallback != null) {
+                                map.put("8", fallback);
+                                Context ctx = safeCurrentContext();
+                                if (ctx != null) {
+                                    logOnce(ctx, "fontres_" + tag,
+                                            "OS7_FONT_INJECT TimeConfigStyleHelper.getFontRes put 8->" + fallback);
+                                }
+                            }
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // 6. Lightweight diagnostic on PluginTypefaceManager.getTypeface for OS7 paths only
+        final Class<?> ptmCls = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.keyguard.util.PluginTypefaceManager", cl);
+        if (ptmCls != null) {
+            try {
+                XposedBridge.hookAllMethods(ptmCls, "getTypeface", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.args == null || param.args.length == 0 || param.args[0] == null) return;
+                        String p = String.valueOf(param.args[0]);
+                        if (!p.contains("os7_fonts") && !p.contains("HASquare") && !p.contains("OS7")) return;
+                        Context ctx = safeCurrentContext();
+                        if (ctx == null) return;
+                        Object tf = param.getResult();
+                        String key = "ptm_" + p + "_" + (tf != null);
+                        logOnce(ctx, key, "OS7_FONT_INJECT PluginTypefaceManager.getTypeface path=" + p + " ok=" + (tf != null));
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static String resolveOs7FontName(String fontId, String path) {
+        if ("6".equals(fontId)) return FONT_HA_NAME;
+        if ("7".equals(fontId)) return FONT_HA_SERIF_NAME;
+        if ("8".equals(fontId)) return FONT_HA_SQUARE_NAME;
+        if (path != null) {
+            if (path.endsWith(FONT_HA_NAME)) return FONT_HA_NAME;
+            if (path.endsWith(FONT_HA_SERIF_NAME)) return FONT_HA_SERIF_NAME;
+            if (path.endsWith(FONT_HA_SQUARE_NAME)) return FONT_HA_SQUARE_NAME;
+        }
+        return null;
     }
 
     private static boolean isCustomTabList(List<?> list) {
