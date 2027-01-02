@@ -416,6 +416,9 @@ public final class Os7CustomClockFontsHook {
         return w;
     }
 
+    private static volatile Method sCreateVariationMethod = null;
+    private static volatile boolean sCreateVariationLookedUp = false;
+
     private static Typeface getOrCreateDualAxisTypeface(Typeface base, String id, int wght, int ytde) {
         // Snap weight to nearest 5 so slider drags stay buttery smooth with minimal allocations
         int snappedW = Math.round(wght / 5f) * 5;
@@ -426,7 +429,19 @@ public final class Os7CustomClockFontsHook {
             FontVariationAxis[] axes = FontVariationAxis.fromFontVariationSettings(
                     "'wght' " + snappedW + ", 'ytde' " + ytde);
             if (axes == null || axes.length == 0) return null;
-            Typeface tf = Typeface.createFromTypefaceWithVariation(base, Arrays.asList(axes));
+            if (!sCreateVariationLookedUp) {
+                sCreateVariationLookedUp = true;
+                try {
+                    sCreateVariationMethod = Typeface.class.getDeclaredMethod(
+                            "createFromTypefaceWithVariation", Typeface.class, List.class);
+                    sCreateVariationMethod.setAccessible(true);
+                } catch (Throwable ignored) {}
+            }
+            Typeface tf = null;
+            if (sCreateVariationMethod != null) {
+                Object res = sCreateVariationMethod.invoke(null, base, Arrays.asList(axes));
+                if (res instanceof Typeface) tf = (Typeface) res;
+            }
             if (tf != null) {
                 if (DUAL_AXIS_CACHE.size() > 256) {
                     DUAL_AXIS_CACHE.clear();
