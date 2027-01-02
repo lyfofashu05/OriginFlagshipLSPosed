@@ -769,14 +769,40 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        // Concrete VivoBlurRender: SpaceSystem & Glass enabled normally
+        // Concrete VivoBlurRender: only force flagship SpaceSystem v2 when Clock/Widget glass is active
         try {
             Class<?> vivoBlurRender = XposedHelpers.findClassIfExists("android.view.blur.VivoBlurRender", cl);
             if (vivoBlurRender != null) {
-                try { XposedBridge.hookAllMethods(vivoBlurRender, "isSupportGlassEffect", XC_MethodReplacement.returnConstant(Boolean.TRUE)); } catch (Throwable ignored) {}
-                try { XposedBridge.hookAllMethods(vivoBlurRender, "isSpaceSystemEnabled", XC_MethodReplacement.returnConstant(Boolean.TRUE)); } catch (Throwable ignored) {}
-                try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemVersion", XC_MethodReplacement.returnConstant(2)); } catch (Throwable ignored) {}
-                try { XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemLevel", XC_MethodReplacement.returnConstant(1)); } catch (Throwable ignored) {}
+                XC_MethodHook forceTrueIfGlass = new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (Kyant0ClockRenderer.isEnabled() || Kyant0ClockRenderer.isWidgetEnabled()) {
+                            param.setResult(Boolean.TRUE);
+                        }
+                    }
+                };
+                try { XposedBridge.hookAllMethods(vivoBlurRender, "isSupportGlassEffect", forceTrueIfGlass); } catch (Throwable ignored) {}
+                try { XposedBridge.hookAllMethods(vivoBlurRender, "isSpaceSystemEnabled", forceTrueIfGlass); } catch (Throwable ignored) {}
+                try {
+                    XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemVersion", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (Kyant0ClockRenderer.isEnabled() || Kyant0ClockRenderer.isWidgetEnabled()) {
+                                param.setResult(2);
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {}
+                try {
+                    XposedBridge.hookAllMethods(vivoBlurRender, "getSpaceSystemLevel", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (Kyant0ClockRenderer.isEnabled() || Kyant0ClockRenderer.isWidgetEnabled()) {
+                                param.setResult(1);
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {}
                 try {
                     XposedBridge.hookAllMethods(vivoBlurRender, "initInputLRSync", new XC_MethodHook() {
                         @Override
@@ -793,13 +819,14 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
         } catch (Throwable ignored) {}
 
-        // FtFeature: answer glass feature keys normally everywhere
+        // FtFeature: answer glass feature keys only when Clock/Widget glass is enabled
         try {
             Class<?> ftFeature = XposedHelpers.findClassIfExists("android.util.FtFeature", cl);
             if (ftFeature != null) {
                 XposedBridge.hookAllMethods(ftFeature, "isFeatureSupport", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!Kyant0ClockRenderer.isEnabled() && !Kyant0ClockRenderer.isWidgetEnabled()) return;
                         if (param.args == null || param.args.length == 0 || param.args[0] == null) return;
                         String key = String.valueOf(param.args[0]).toLowerCase(Locale.ROOT);
                         if (key.contains("glass")) {
@@ -1146,9 +1173,21 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         patchFrameworkLiquidGlass(cl);
         int hooks = 0;
 
-        // Enable Liquid Fusion in both Editor and SystemUIPlugin
+        // Enable Liquid Fusion only when Clock/Widget glass is active
         Class<?> vFeatureUtils = XposedHelpers.findClassIfExists("com.originui.core.utils.VFeatureUtils", cl);
-        if (vFeatureUtils != null) hooks += hookBooleanMethod(vFeatureUtils, "isLiquidFusionEnabled", true);
+        if (vFeatureUtils != null) {
+            try {
+                XposedBridge.hookAllMethods(vFeatureUtils, "isLiquidFusionEnabled", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (Kyant0ClockRenderer.isEnabled() || Kyant0ClockRenderer.isWidgetEnabled()) {
+                            param.setResult(Boolean.TRUE);
+                        }
+                    }
+                });
+                hooks++;
+            } catch (Throwable ignored) {}
+        }
 
         // 1. THEME EDITOR (com.bbk.theme — zero QS/Notifications here)
         if (sIsThemeEditorProcess) {
