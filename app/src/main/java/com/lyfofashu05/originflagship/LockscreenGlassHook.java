@@ -1410,34 +1410,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                 } catch (Throwable ignored) {}
             }
 
-            // 2a-3. Unlock ALL 9 native clock fonts (origin, 0..7) directly inside device's Clock Custom tab!
-            // In OriginOS 6, ClockFontManager.getClockFontListByType(...) filters Custom tab styles
-            // (s7/s8/s9/s10) down to just 2 fonts (HAVF & HASerifVF). Returning the full getClockFonts()
-            // list exposes ALL 9 variable fonts right in the native editor Custom tab (zero UI bloat!).
-            Class<?> clockFontMgrCls = XposedHelpers.findClassIfExists(
-                    "com.vivo.systemuiplugin.keyguard.time.ClockFontManager", cl);
-            if (clockFontMgrCls != null) {
-                try {
-                    XposedBridge.hookAllMethods(clockFontMgrCls, "getClockFontListByType", new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            try {
-                                Object res = param.getResult();
-                                Object all = XposedHelpers.callMethod(param.thisObject, "getClockFonts");
-                                if (all instanceof List && !((List<?>) all).isEmpty()) {
-                                    List<?> allList = (List<?>) all;
-                                    if (!(res instanceof List) || ((List<?>) res).size() < allList.size()) {
-                                        // Return a fresh copy so callers cannot mutate the manager's internal cache
-                                        param.setResult(new ArrayList<>(allList));
-                                    }
-                                }
-                            } catch (Throwable ignored) {}
-                        }
-                    });
-                    hooks++;
-                } catch (Throwable ignored) {}
-            }
-
             // 2b. Heads-Up tint removal on ExpandableNotificationRow / ActivatableNotificationView
             for (String rowClsName : new String[]{
                     "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow",
