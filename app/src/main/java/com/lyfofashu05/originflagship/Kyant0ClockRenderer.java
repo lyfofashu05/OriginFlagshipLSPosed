@@ -619,10 +619,6 @@ public final class Kyant0ClockRenderer {
     private static volatile float sNTint = 0.14f;
     private static volatile float sNVib = 1.22f;
 
-    // ---- BOUNCER FULL-SCREEN BLUR (minimal controller) ----
-    private static volatile boolean sBouncerBlurEnabled = true;
-    private static volatile float sBouncerBlurPx = 0f;
-
     private Kyant0ClockRenderer() {}
 
     private static void refreshCacheIfNeeded() {
@@ -734,13 +730,6 @@ public final class Kyant0ClockRenderer {
         sNEdge = clamp(0.036f + (nSoftRaw / 6f) * 0.134f, 0.036f, 0.17f);
         sNTint = clamp(nTintRaw, 0f, 0.45f);
         sNVib = clamp(nVibRaw, 0.8f, 2.0f);
-
-        // Bouncer Full-Screen Background Blur (minimal)
-        sBouncerBlurEnabled = masterLs
-                && FlagshipPrefs.isEnabled(FlagshipPrefs.BOUNCER_BG_BLUR_ENABLED, FlagshipPrefs.DEF_BOUNCER_BG_BLUR_ENABLED);
-        sBouncerBlurPx = clamp(
-                FlagshipPrefs.getFloat(FlagshipPrefs.BOUNCER_BG_BLUR_RADIUS, FlagshipPrefs.DEF_BOUNCER_BG_BLUR_RADIUS),
-                0f, 32f);
     }
 
     // ---- Fast Cached Live Getters ----
@@ -768,16 +757,6 @@ public final class Kyant0ClockRenderer {
     public static boolean isNotifEnabled() {
         refreshCacheIfNeeded();
         return sNotifEnabled;
-    }
-
-    public static boolean isBouncerBlurEnabled() {
-        refreshCacheIfNeeded();
-        return sBouncerBlurEnabled;
-    }
-
-    public static float getBouncerBlurPx() {
-        refreshCacheIfNeeded();
-        return sBouncerBlurPx;
     }
 
     // Clock getters
