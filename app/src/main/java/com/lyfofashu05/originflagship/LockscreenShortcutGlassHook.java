@@ -1150,7 +1150,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
                 node.endRecording();
 
                 renderer.setContentRoot(node);
-                renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
+                renderer.createRenderRequest().setWaitForPresent(false).syncAndDraw();
 
                 Image img = reader.acquireLatestImage();
                 if (img != null) {
@@ -1253,7 +1253,7 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
             node.endRecording();
 
             renderer.setContentRoot(node);
-            renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
+            renderer.createRenderRequest().setWaitForPresent(false).syncAndDraw();
 
             Image img = reader.acquireLatestImage();
             if (img != null) {

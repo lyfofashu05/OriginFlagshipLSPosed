@@ -1412,7 +1412,13 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
                         if (sb.length() > 1400) break;
                     }
                     sb.append(']');
-                    Kyant0ClockRenderer.logDiag(null, sb.toString());
+                    String sigLine = sb.toString();
+                    Kyant0ClockRenderer.logDiag(null, sigLine);
+                    try (java.io.FileWriter fw = new java.io.FileWriter(
+                            "/data/user_de/0/com.android.systemui/cache/bouncer_sig.txt", true)) {
+                        fw.write(sigLine);
+                        fw.write('\n');
+                    } catch (Throwable ignored) {}
                 } catch (Throwable ignored) {}
 
                 // Hook draw/onDraw ONLY on BouncerBlurView & FakeBouncerBlurView
