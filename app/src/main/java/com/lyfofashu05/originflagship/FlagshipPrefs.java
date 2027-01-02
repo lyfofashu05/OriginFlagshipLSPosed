@@ -138,6 +138,12 @@ public final class FlagshipPrefs {
     public static final float DEF_KYANT_NOTIF_RIM_INTENSITY = 1.00f;
     public static final float DEF_KYANT_NOTIF_EDGE_SOFTNESS = 1.8f;
 
+    // ── Bouncer Full-Screen Background Blur ONLY (keypad stays 100% stock) ──
+    public static final String BOUNCER_BG_BLUR_ENABLED = "kyant_keypad_enabled";
+    public static final String BOUNCER_BG_BLUR_RADIUS = "kyant_keypad_blur_radius";
+    public static final boolean DEF_BOUNCER_BG_BLUR_ENABLED = true;
+    public static final float DEF_BOUNCER_BG_BLUR_RADIUS = 0f;
+
     private static final Map<String, String> RAW_CACHE = new ConcurrentHashMap<>();
     private static volatile long sLastSyncMs = 0L;
     private static volatile boolean sSyncing = false;

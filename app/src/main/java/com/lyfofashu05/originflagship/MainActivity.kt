@@ -803,6 +803,10 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
     var nTint by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_NOTIF_TINT_OPACITY, FlagshipPrefs.DEF_KYANT_NOTIF_TINT_OPACITY)) }
     var nVib by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.KYANT_NOTIF_VIBRANCE, FlagshipPrefs.DEF_KYANT_NOTIF_VIBRANCE)) }
 
+    // ── BOUNCER FULL-SCREEN BLUR STATE ──
+    var bEnabled by remember { mutableStateOf(prefs.getBoolean(FlagshipPrefs.BOUNCER_BG_BLUR_ENABLED, FlagshipPrefs.DEF_BOUNCER_BG_BLUR_ENABLED)) }
+    var bBlur by remember { mutableFloatStateOf(prefs.getFloat(FlagshipPrefs.BOUNCER_BG_BLUR_RADIUS, FlagshipPrefs.DEF_BOUNCER_BG_BLUR_RADIUS)) }
+
     fun applyClockPreset(p: ClockPreset) {
         cRefraction = p.refraction
         cBevel = p.bevelDepth
@@ -1231,6 +1235,35 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                     }
                 }
                 StudioResetButton("Reset Notification Defaults", isDark, titleColor) { resetNotifDefaults() }
+            }
+
+            // 5) BOUNCER FULL-SCREEN BLUR (blur slider only, keypad stays 100% stock)
+            StudioAccordionSection(
+                title = "Bouncer Blur",
+                subtitle = "${bBlur.roundToInt()}px background blur · Stock keys",
+                icon = Icons.Rounded.GridView,
+                accent = Color(0xFF6366F1),
+                enabled = bEnabled,
+                expanded = openSection == "bouncer_blur",
+                isDark = isDark,
+                onToggleExpand = { openSection = if (openSection == "bouncer_blur") null else "bouncer_blur" },
+                onEnabledChange = {
+                    bEnabled = it
+                    saveBatch(FlagshipPrefs.BOUNCER_BG_BLUR_ENABLED to it)
+                }
+            ) {
+                ExpressivePillSlider("Background Blur", "${bBlur.roundToInt()} px", bBlur, 0f..32f, Color(0xFF6366F1), isDark, { bBlur = it.roundToInt().toFloat() }) {
+                    val exact = bBlur.roundToInt().toFloat(); bBlur = exact
+                    saveBatch(FlagshipPrefs.BOUNCER_BG_BLUR_RADIUS to exact)
+                }
+                StudioResetButton("Reset Blur Default (0 px)", isDark, titleColor) {
+                    bEnabled = FlagshipPrefs.DEF_BOUNCER_BG_BLUR_ENABLED
+                    bBlur = 0f
+                    saveBatch(
+                        FlagshipPrefs.BOUNCER_BG_BLUR_ENABLED to bEnabled,
+                        FlagshipPrefs.BOUNCER_BG_BLUR_RADIUS to bBlur
+                    )
+                }
             }
         }
     }
