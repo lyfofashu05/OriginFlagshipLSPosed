@@ -523,6 +523,41 @@ public class LockscreenShortcutGlassHook implements IXposedHookLoadPackage {
         }
     }
 
+    /**
+     * Drawable-based Kyant0 Liquid Glass for Vivo PIN Keypad discs (VivoNumKeyBg)
+     * and PIN input capsule (vivo_pin_edittext). Works 100% reliably whether or not
+     * the target View overrides onDraw(), and automatically renders BEHIND PIN dots
+     * and VivoNumKeyBoardLightView tap glow!
+     */
+    public static final class Kyant0KeypadGlassDrawable extends android.graphics.drawable.Drawable {
+        private final java.lang.ref.WeakReference<View> viewRef;
+        private final boolean isCircle;
+
+        public Kyant0KeypadGlassDrawable(View view, boolean isCircle) {
+            this.viewRef = new java.lang.ref.WeakReference<>(view);
+            this.isCircle = isCircle;
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            View v = viewRef.get();
+            if (v == null || canvas == null) return;
+            drawKyant0KeypadGlass(v, canvas, isCircle);
+        }
+
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(android.graphics.ColorFilter colorFilter) {}
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    public static void applyKeypadGlassBackground(View v, boolean isCircle) {
+        if (v == null) return;
+        try {
+            if (v.getBackground() instanceof Kyant0KeypadGlassDrawable) return;
+            v.setBackground(new Kyant0KeypadGlassDrawable(v, isCircle));
+        } catch (Throwable ignored) {}
+    }
+
     private static RuntimeShader getRefractionShader() {
         initShadersIfNeeded();
         return sRefractionShader;
