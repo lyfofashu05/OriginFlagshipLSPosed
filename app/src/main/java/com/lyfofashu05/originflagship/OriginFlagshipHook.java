@@ -78,6 +78,9 @@ public class OriginFlagshipHook implements IXposedHookZygoteInit, IXposedHookLoa
 
     @Override
     public void initZygote(StartupParam startupParam) {
+        if (startupParam != null) {
+            Os7CustomClockFontsHook.setModulePath(startupParam.modulePath);
+        }
         try {
             Class<?> ftBuild = XposedHelpers.findClassIfExists("android.os.FtBuild", null);
             if (ftBuild != null) hookIntMethod(ftBuild, "getTierLevel", 1);

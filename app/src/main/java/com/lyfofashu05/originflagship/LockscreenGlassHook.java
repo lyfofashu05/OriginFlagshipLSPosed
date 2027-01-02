@@ -1167,6 +1167,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         }
 
         patchFrameworkLiquidGlass(cl);
+        Os7CustomClockFontsHook.installClassLoaderHooks(cl, tag);
         int hooks = 0;
 
         // Enable Liquid Fusion only when Clock/Widget glass is active
@@ -1760,6 +1761,7 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
         }
 
         XposedBridge.log("LockscreenGlassHook -> handleLoadPackage: " + pkg);
+        Os7CustomClockFontsHook.installAssetHook();
         installLockscreenFrameworkHooks(lpparam.classLoader, isSystemUi);
         patchLockscreenClassLoader(lpparam.classLoader, pkg + ":main", isSystemUi);
 

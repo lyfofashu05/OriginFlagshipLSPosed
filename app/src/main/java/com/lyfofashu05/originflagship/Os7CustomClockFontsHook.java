@@ -1,0 +1,511 @@
+package com.lyfofashu05.originflagship;
+
+import android.app.AndroidAppHelper;
+import android.content.Context;
+import android.content.res.AssetManager;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.FileWriter;
+import java.io.InputStream;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+
+/**
+ * Injects December 2026 OriginOS 7 Custom-tab clock fonts directly into the
+ * device's native SystemUIPlugin / Theme Editor Custom tab:
+ *   - Upgraded font_id "6": vivoSansClockHAVF-OS7.ttf (wght 100..850 + ytde 1..100)
+ *   - Upgraded font_id "7": vivoSansClockHASerifVF-OS7.ttf (wght 100..850 + ytde 1..100)
+ *   - New      font_id "8": vivoSansClockHASquareVF.ttf (wght 100..850 + ytde 1..100)
+ *
+ * Classic tab fonts (origin, 0..5) are left completely untouched.
+ * Zero module UI and zero hot-path overhead.
+ */
+public final class Os7CustomClockFontsHook {
+
+    private static final String MODULE_PKG = "com.lyfofashu05.originflagship";
+    private static final String ASSET_DIR = "os7_fonts/";
+    private static final String FONT_HA_NAME = "vivoSansClockHAVF-OS7.ttf";
+    private static final String FONT_HA_SERIF_NAME = "vivoSansClockHASerifVF-OS7.ttf";
+    private static final String FONT_HA_SQUARE_NAME = "vivoSansClockHASquareVF.ttf";
+    private static final String FONT_SILK_NAME = "vivoSansClockSilkVF.ttf";
+
+    private static final String[] BUNDLED_FONTS = {
+            FONT_HA_NAME,
+            FONT_HA_SERIF_NAME,
+            FONT_HA_SQUARE_NAME,
+            FONT_SILK_NAME
+    };
+
+    private static volatile String sModulePath = null;
+    private static volatile boolean sAssetHookInstalled = false;
+    private static volatile File sFontDir = null;
+    private static volatile boolean sFontsExtracted = false;
+    private static volatile Object sCachedSquareStyle = null;
+    private static final Set<ClassLoader> PATCHED_CLS =
+            Collections.newSetFromMap(new WeakHashMap<>());
+    private static final Set<String> LOGGED_KEYS =
+            Collections.synchronizedSet(new HashSet<>());
+
+    private Os7CustomClockFontsHook() {}
+
+    public static void setModulePath(String path) {
+        if (path != null && !path.isEmpty()) {
+            sModulePath = path;
+        }
+    }
+
+    public static void installAssetHook() {
+        if (sAssetHookInstalled) return;
+        synchronized (Os7CustomClockFontsHook.class) {
+            if (sAssetHookInstalled) return;
+            sAssetHookInstalled = true;
+        }
+        try {
+            XposedHelpers.findAndHookMethod(
+                    AssetManager.class,
+                    "open",
+                    String.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.args == null || param.args.length == 0) return;
+                            if (!"clock_fonts.json".equals(param.args[0])) return;
+                            Context ctx = safeCurrentContext();
+                            if (ctx == null) return;
+                            if (!ensureFontsExtracted(ctx)) return;
+                            String json = buildUpgradedClockFontsJson(sFontDir);
+                            if (json == null) return;
+                            param.setResult(new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
+                            logOnce(ctx, "asset_json", "OS7_FONT_INJECT asset clock_fonts.json replaced dir=" + sFontDir.getAbsolutePath());
+                        }
+                    }
+            );
+        } catch (Throwable t) {
+            XposedBridge.log("Os7CustomClockFontsHook: AssetManager.open hook failed: " + t);
+        }
+    }
+
+    public static void installClassLoaderHooks(final ClassLoader cl, final String tag) {
+        if (cl == null) return;
+        synchronized (PATCHED_CLS) {
+            if (PATCHED_CLS.contains(cl)) return;
+            PATCHED_CLS.add(cl);
+        }
+
+        // 1. Hook ClockFontManager constructor to verify/upgrade loaded list and cache font_id "8"
+        final Class<?> mgrCls = XposedHelpers.findClassIfExists(
+                "com.vivo.systemuiplugin.keyguard.time.ClockFontManager", cl);
+        if (mgrCls != null) {
+            try {
+                XposedBridge.hookAllConstructors(mgrCls, new XC_MethodHook() {
+                    @Override
+                    @SuppressWarnings("unchecked")
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Context ctx = null;
+                        if (param.args != null && param.args.length > 0 && param.args[0] instanceof Context) {
+                            ctx = (Context) param.args[0];
+                        }
+                        if (ctx == null) ctx = safeCurrentContext();
+                        if (ctx == null || !ensureFontsExtracted(ctx)) return;
+                        try {
+                            Field f = XposedHelpers.findFieldIfExists(mgrCls, "clockFonts");
+                            if (f == null) return;
+                            Object val = f.get(param.thisObject);
+                            if (!(val instanceof List)) return;
+                            List<Object> list = (List<Object>) val;
+                            List<Object> updated = ensureOs7EntriesInList(list, cl, ctx, true);
+                            if (updated != list) {
+                                f.set(param.thisObject, updated);
+                            }
+                            logOnce(ctx, "mgr_" + tag, "OS7_FONT_INJECT ClockFontManager(" + tag + ") ids=" + describeIds(updated));
+                        } catch (Throwable t) {
+                            logOnce(ctx, "mgr_err_" + tag, "OS7_FONT_INJECT ClockFontManager err: " + t);
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+
+        // 2. Hook TimeEditableRepo.getClockFontListByType(int) & TimeEditableInteractor.getClockFontListByType(int)
+        final String[] listOwners = {
+                "com.vivo.systemuiplugin.keyguard.settings.preview.time.TimeEditableRepo",
+                "com.vivo.systemuiplugin.keyguard.settings.preview.time.TimeEditableInteractor"
+        };
+        for (final String owner : listOwners) {
+            final Class<?> cls = XposedHelpers.findClassIfExists(owner, cl);
+            if (cls == null) continue;
+            try {
+                XposedBridge.hookAllMethods(cls, "getClockFontListByType", new XC_MethodHook() {
+                    @Override
+                    @SuppressWarnings("unchecked")
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Object res = param.getResult();
+                        if (!(res instanceof List)) return;
+                        Context ctx = safeCurrentContext();
+                        if (ctx == null || !ensureFontsExtracted(ctx)) return;
+                        int type = (param.args != null && param.args.length > 0 && param.args[0] instanceof Integer)
+                                ? (Integer) param.args[0] : -1;
+                        List<Object> list = (List<Object>) res;
+                        String beforeIds = describeIds(list);
+                        boolean isCustom = isCustomTabList(list);
+                        logOnce(ctx, "bytype_" + owner + "_" + type,
+                                "OS7_FONT_INJECT " + cls.getSimpleName() + ".getClockFontListByType(" + type
+                                        + ") custom=" + isCustom + " before=" + beforeIds);
+                        if (!isCustom) return;
+                        List<Object> updated = ensureOs7EntriesInList(list, cl, ctx, false);
+                        if (updated != list) {
+                            param.setResult(updated);
+                        }
+                        logOnce(ctx, "bytype_after_" + owner + "_" + type,
+                                "OS7_FONT_INJECT " + cls.getSimpleName() + ".getClockFontListByType(" + type
+                                        + ") after=" + describeIds(updated));
+                    }
+                });
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static boolean isCustomTabList(List<?> list) {
+        if (list == null || list.isEmpty()) return false;
+        boolean hasHa = false;
+        boolean hasClassic = false;
+        for (Object item : list) {
+            String id = getFontId(item);
+            if ("6".equals(id) || "7".equals(id) || "8".equals(id)) {
+                hasHa = true;
+            } else if ("0".equals(id) || "1".equals(id) || "2".equals(id) || "origin".equals(id)) {
+                hasClassic = true;
+            }
+        }
+        return hasHa && !hasClassic;
+    }
+
+    private static List<Object> ensureOs7EntriesInList(List<Object> src, ClassLoader cl, Context ctx, boolean isFullList) {
+        if (src == null || sFontDir == null) return src;
+        File haFile = new File(sFontDir, FONT_HA_NAME);
+        File haSerifFile = new File(sFontDir, FONT_HA_SERIF_NAME);
+        File haSquareFile = new File(sFontDir, FONT_HA_SQUARE_NAME);
+        if (!haFile.isFile() || !haSerifFile.isFile() || !haSquareFile.isFile()) return src;
+
+        boolean modified = false;
+        boolean hasSquare = false;
+        List<Object> out = new ArrayList<>(src.size() + 1);
+        Object sampleStyle = null;
+
+        for (Object item : src) {
+            if (item == null) {
+                out.add(null);
+                continue;
+            }
+            if (sampleStyle == null) sampleStyle = item;
+            String id = getFontId(item);
+            if ("6".equals(id)) {
+                Object upgraded = cloneOrUpdateStyle(item, "6", haFile.getAbsolutePath(), 1, 100, 850, 550);
+                if (upgraded != item) modified = true;
+                out.add(upgraded);
+            } else if ("7".equals(id)) {
+                Object upgraded = cloneOrUpdateStyle(item, "7", haSerifFile.getAbsolutePath(), 1, 100, 850, 400);
+                if (upgraded != item) modified = true;
+                out.add(upgraded);
+            } else if ("8".equals(id)) {
+                hasSquare = true;
+                Object upgraded = cloneOrUpdateStyle(item, "8", haSquareFile.getAbsolutePath(), 1, 100, 850, 400);
+                sCachedSquareStyle = upgraded;
+                if (upgraded != item) modified = true;
+                out.add(upgraded);
+            } else {
+                out.add(item);
+            }
+        }
+
+        if (!hasSquare) {
+            Object square = sCachedSquareStyle;
+            if (square == null) {
+                square = createSquareStyle(cl, sampleStyle, haSquareFile.getAbsolutePath());
+                sCachedSquareStyle = square;
+            }
+            if (square != null) {
+                out.add(square);
+                modified = true;
+            } else {
+                logOnce(ctx, "sq_create_fail", "OS7_FONT_INJECT failed to create ClockFontStyle for id=8");
+            }
+        }
+
+        return modified ? out : src;
+    }
+
+    private static Object cloneOrUpdateStyle(Object orig, String id, String path,
+                                             int supportWeight, int wMin, int wMax, int wDefault) {
+        try {
+            Class<?> cls = orig.getClass();
+            Field pathField = XposedHelpers.findFieldIfExists(cls, "fontPath");
+            if (pathField != null && path.equals(pathField.get(orig))) {
+                Field swField = XposedHelpers.findFieldIfExists(cls, "supportWeight");
+                if (swField != null && swField.getInt(orig) == supportWeight) {
+                    return orig;
+                }
+            }
+            Method copy = null;
+            for (Method m : cls.getDeclaredMethods()) {
+                if ("copy".equals(m.getName()) && m.getParameterTypes().length == 8) {
+                    copy = m;
+                    break;
+                }
+            }
+            if (copy != null) {
+                copy.setAccessible(true);
+                int fontRes = getIntField(orig, "fontRes", 0);
+                boolean isSel = getBoolField(orig, "isSelected", false);
+                return copy.invoke(orig, id, path, fontRes, supportWeight, wMin, wMax, wDefault, isSel);
+            }
+            // Fallback: mutate fields directly
+            setFieldQuiet(orig, "fontPath", path);
+            setFieldQuiet(orig, "supportWeight", supportWeight);
+            setFieldQuiet(orig, "weightMin", wMin);
+            setFieldQuiet(orig, "weightMax", wMax);
+            setFieldQuiet(orig, "weightDefault", wDefault);
+            return orig;
+        } catch (Throwable ignored) {
+            return orig;
+        }
+    }
+
+    private static Object createSquareStyle(ClassLoader cl, Object sampleStyle, String path) {
+        if (sampleStyle != null) {
+            try {
+                Class<?> cls = sampleStyle.getClass();
+                for (Method m : cls.getDeclaredMethods()) {
+                    if ("copy".equals(m.getName()) && m.getParameterTypes().length == 8) {
+                        m.setAccessible(true);
+                        return m.invoke(sampleStyle, "8", path, 0, 1, 100, 850, 400, false);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        try {
+            Class<?> cls = XposedHelpers.findClassIfExists(
+                    "com.vivo.systemuiplugin.keyguard.time.model.ClockFontStyle", cl);
+            if (cls == null) return null;
+            Constructor<?> c = cls.getDeclaredConstructor(
+                    String.class, String.class, int.class, int.class, int.class, int.class, int.class, boolean.class);
+            c.setAccessible(true);
+            return c.newInstance("8", path, 0, 1, 100, 850, 400, false);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String buildUpgradedClockFontsJson(File dir) {
+        if (dir == null) return null;
+        String haPath = new File(dir, FONT_HA_NAME).getAbsolutePath();
+        String haSerifPath = new File(dir, FONT_HA_SERIF_NAME).getAbsolutePath();
+        String haSquarePath = new File(dir, FONT_HA_SQUARE_NAME).getAbsolutePath();
+        return "[\n"
+                + entry("origin", "/system/fonts/vivoSansCondVF.ttf", 1, 100, 850, 400) + ",\n"
+                + entry("0", "/system/fonts/vivoSansClockVF.ttf", 1, 100, 850, 400) + ",\n"
+                + entry("1", "/system/fonts/vivoSansClockRoundedVF.ttf", 1, 100, 850, 600) + ",\n"
+                + entry("2", "/system/fonts/vivoSansClockStencilVF.ttf", 1, 100, 850, 600) + ",\n"
+                + entry("3", "/system/fonts/vivoSansClockSerifVF.ttf", 1, 100, 850, 400) + ",\n"
+                + entry("4", "/system/fonts/vivoSansClockSlabVF.ttf", 1, 100, 850, 400) + ",\n"
+                + entry("5", "/system/fonts/vivoSansClockInlineVF.ttf", 1, 100, 850, 600) + ",\n"
+                + entry("6", haPath, 1, 100, 850, 550) + ",\n"
+                + entry("7", haSerifPath, 1, 100, 850, 400) + ",\n"
+                + entry("8", haSquarePath, 1, 100, 850, 400) + "\n"
+                + "]";
+    }
+
+    private static String entry(String id, String path, int sw, int wMin, int wMax, int wDef) {
+        return "  {\n"
+                + "    \"font_id\": \"" + id + "\",\n"
+                + "    \"font_path\": \"" + path + "\",\n"
+                + "    \"support_weight\": " + sw + ",\n"
+                + "    \"weight_min\": " + wMin + ",\n"
+                + "    \"weight_max\": " + wMax + ",\n"
+                + "    \"weight_default\": " + wDef + "\n"
+                + "  }";
+    }
+
+    private static synchronized boolean ensureFontsExtracted(Context ctx) {
+        if (sFontsExtracted && sFontDir != null && new File(sFontDir, FONT_HA_SQUARE_NAME).isFile()) {
+            return true;
+        }
+        try {
+            File baseCache = ctx.getCacheDir();
+            if (baseCache == null) return false;
+            File outDir = new File(baseCache, "os7_fonts");
+            if (!outDir.exists() && !outDir.mkdirs()) return false;
+            outDir.setReadable(true, false);
+            outDir.setExecutable(true, false);
+
+            String apkPath = sModulePath;
+            if (apkPath == null || !new File(apkPath).isFile()) {
+                try {
+                    apkPath = ctx.getPackageManager().getApplicationInfo(MODULE_PKG, 0).sourceDir;
+                } catch (Throwable ignored) {}
+            }
+
+            boolean ok = false;
+            if (apkPath != null && new File(apkPath).isFile()) {
+                ok = extractFromZip(apkPath, outDir);
+            }
+            if (!ok) {
+                ok = extractFromPackageContext(ctx, outDir);
+            }
+            if (ok) {
+                sFontDir = outDir;
+                sFontsExtracted = true;
+                logOnce(ctx, "extract_ok", "OS7_FONT_INJECT extracted 4 OS7 fonts to " + outDir.getAbsolutePath());
+                return true;
+            }
+            logOnce(ctx, "extract_fail", "OS7_FONT_INJECT extract failed apkPath=" + apkPath);
+        } catch (Throwable t) {
+            logOnce(ctx, "extract_err", "OS7_FONT_INJECT extract err: " + t);
+        }
+        return false;
+    }
+
+    private static boolean extractFromZip(String apkPath, File outDir) {
+        try (ZipFile zf = new ZipFile(apkPath)) {
+            for (String name : BUNDLED_FONTS) {
+                ZipEntry ze = zf.getEntry("assets/" + ASSET_DIR + name);
+                if (ze == null) return false;
+                File dst = new File(outDir, name);
+                if (dst.isFile() && dst.length() == ze.getSize()) {
+                    dst.setReadable(true, false);
+                    continue;
+                }
+                try (InputStream in = zf.getInputStream(ze);
+                     FileOutputStream out = new FileOutputStream(dst)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                }
+                dst.setReadable(true, false);
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean extractFromPackageContext(Context ctx, File outDir) {
+        try {
+            Context modCtx = ctx.createPackageContext(MODULE_PKG, Context.CONTEXT_IGNORE_SECURITY);
+            AssetManager am = modCtx.getAssets();
+            for (String name : BUNDLED_FONTS) {
+                File dst = new File(outDir, name);
+                try (InputStream in = am.open(ASSET_DIR + name);
+                     FileOutputStream out = new FileOutputStream(dst)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                }
+                dst.setReadable(true, false);
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static Context safeCurrentContext() {
+        try {
+            return AndroidAppHelper.currentApplication();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String getFontId(Object obj) {
+        if (obj == null) return "";
+        try {
+            Field f = XposedHelpers.findFieldIfExists(obj.getClass(), "fontId");
+            if (f != null) {
+                Object v = f.get(obj);
+                if (v != null) return String.valueOf(v);
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    private static String describeIds(List<?> list) {
+        if (list == null) return "null";
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(",");
+            Object o = list.get(i);
+            sb.append(getFontId(o));
+            if (o != null) {
+                try {
+                    Field f = XposedHelpers.findFieldIfExists(o.getClass(), "fontPath");
+                    if (f != null) {
+                        String p = String.valueOf(f.get(o));
+                        int slash = p.lastIndexOf('/');
+                        sb.append(":").append(slash >= 0 ? p.substring(slash + 1) : p);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        sb.append("]");
+        return sb.toString();
+    }
+
+    private static int getIntField(Object obj, String name, int def) {
+        try {
+            Field f = XposedHelpers.findFieldIfExists(obj.getClass(), name);
+            return f != null ? f.getInt(obj) : def;
+        } catch (Throwable ignored) {
+            return def;
+        }
+    }
+
+    private static boolean getBoolField(Object obj, String name, boolean def) {
+        try {
+            Field f = XposedHelpers.findFieldIfExists(obj.getClass(), name);
+            return f != null ? f.getBoolean(obj) : def;
+        } catch (Throwable ignored) {
+            return def;
+        }
+    }
+
+    private static void setFieldQuiet(Object obj, String name, Object val) {
+        try {
+            Field f = XposedHelpers.findFieldIfExists(obj.getClass(), name);
+            if (f != null) f.set(obj, val);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void logOnce(Context ctx, String key, String line) {
+        if (!LOGGED_KEYS.add(key)) return;
+        XposedBridge.log(line);
+        try {
+            if (ctx != null && ctx.getCacheDir() != null) {
+                File log = new File(ctx.getCacheDir(), "os7_font.log");
+                try (FileWriter fw = new FileWriter(log, true)) {
+                    fw.write(line + "\n");
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+}
