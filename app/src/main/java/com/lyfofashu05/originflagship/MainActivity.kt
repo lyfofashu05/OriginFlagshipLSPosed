@@ -1287,24 +1287,25 @@ private fun Kyant0ClockStudioCard(isDark: Boolean) {
                 ) {
                     os7Fonts.forEach { (id, label) ->
                         val selected = fId == id
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) Color(0xFFEC4899) else if (isDark) Color(0xFF232732) else Color(0xFFECEFF6),
-                            modifier = Modifier.clickable {
-                                fId = id
-                                saveBatch(
-                                    FlagshipPrefs.OS7_CLOCK_FONT_ENABLED to true,
-                                    FlagshipPrefs.OS7_CLOCK_FONT_ID to id
-                                )
-                                fEnabled = true
-                            }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (selected) Color(0xFFEC4899) else if (isDark) Color(0xFF232732) else Color(0xFFECEFF6))
+                                .clickable {
+                                    fId = id
+                                    saveBatch(
+                                        FlagshipPrefs.OS7_CLOCK_FONT_ENABLED to true,
+                                        FlagshipPrefs.OS7_CLOCK_FONT_ID to id
+                                    )
+                                    fEnabled = true
+                                }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             Text(
                                 text = label,
                                 color = if (selected) Color.White else titleColor,
                                 fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             )
                         }
                     }
