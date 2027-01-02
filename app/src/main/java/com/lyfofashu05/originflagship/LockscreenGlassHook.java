@@ -1376,26 +1376,14 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             }
 
             // 2a-3. EXACT ZERO-LAG Bouncer Blur Controller (device-verified signatures!)
-            //   * BouncerBlurController: addBlur(ViewGroup), setBlurAlpha(float, boolean)
-            //   * FakeBouncerBlurView:   setNewBlurRadius(float)
-            //   * BouncerBlurView:       setAlpha(float), setVisibility(int)
-            // ZERO global View.class hooks, ZERO disk I/O, keypad stays 100% stock!
+            //   * BouncerBlurController.setBlurAlpha(float, boolean) -> scaled ONCE by norm (px/32f)
+            //   * FakeBouncerBlurView.setNewBlurRadius(float)        -> scaled by norm (px/32f)
+            //   * BouncerBlurView.setVisibility(int)                 -> INVISIBLE at 0px, normal at >0px
+            // NOTE: Never skip addBlur() (else slider 0->16px stays blank until SystemUI restart!),
+            //       and never double-multiply alpha in both setBlurAlpha AND BouncerBlurView.setAlpha!
             Class<?> bouncerCtrlCls = XposedHelpers.findClassIfExists(
                     "com.vivo.keyguard.bouncer.BouncerBlurController", cl);
             if (bouncerCtrlCls != null) {
-                try {
-                    XposedBridge.hookAllMethods(bouncerCtrlCls, "addBlur", new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!Kyant0ClockRenderer.isBouncerBlurEnabled()) return;
-                            if (Kyant0ClockRenderer.getBouncerBlurPx() <= 0.5f) {
-                                // Skip adding native blur view completely -> 0 GPU cost!
-                                param.setResult(null);
-                            }
-                        }
-                    });
-                    hooks++;
-                } catch (Throwable ignored) {}
                 try {
                     XposedBridge.hookAllMethods(bouncerCtrlCls, "setBlurAlpha", new XC_MethodHook() {
                         @Override
@@ -1443,23 +1431,6 @@ public class LockscreenGlassHook implements IXposedHookLoadPackage {
             Class<?> bouncerBlurViewCls = XposedHelpers.findClassIfExists(
                     "com.vivo.keyguard.bouncer.BouncerBlurView", cl);
             if (bouncerBlurViewCls != null) {
-                try {
-                    XposedBridge.hookAllMethods(bouncerBlurViewCls, "setAlpha", new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!Kyant0ClockRenderer.isBouncerBlurEnabled()) return;
-                            if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Float)) return;
-                            float px = Kyant0ClockRenderer.getBouncerBlurPx();
-                            if (px <= 0.5f) {
-                                param.args[0] = 0f;
-                            } else {
-                                float norm = Math.min(1f, px / 32f);
-                                param.args[0] = ((Float) param.args[0]) * norm;
-                            }
-                        }
-                    });
-                    hooks++;
-                } catch (Throwable ignored) {}
                 try {
                     XposedBridge.hookAllMethods(bouncerBlurViewCls, "setVisibility", new XC_MethodHook() {
                         @Override
